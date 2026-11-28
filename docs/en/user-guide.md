@@ -80,7 +80,7 @@ In **Reserve if none of the nodes respond**, choose a manual connection, **Direc
 
 Under **Main connection** on **Overview**, **Auto — switch nodes on failure** follows the provider order and stays with a working node after failover. **Current** indicates the selected node and can appear alongside **Unavailable** after a failed check. A pinned node remains selected and uses its configured reserve if the node disappears. **Balancing by rotation**, **by site**, and **by session** distribute new connections across eligible nodes. [Selection and balancing](routing.md#subscription-reserve)
 
-KeenProxy accepts HTTPS Xray share lists in plain text or Base64, up to 2 MiB and 256 distinct nodes. If a refresh fails, it retains the last validated list and shows the refresh status. Keep subscription links private. A node name that repeats its own credentials is replaced with a numbered label. Subscription, provider rules and probe report requests send `User-Agent: KeenProxy/<version>`, for example `KeenProxy/0.12.0`; local builds without a release version send `KeenProxy/dev`.
+KeenProxy accepts HTTPS Xray share lists in plain text or Base64, up to 2 MiB and 256 distinct nodes. If a refresh fails, it retains the last validated list and shows the refresh status. Keep subscription links private. A node name that repeats its own credentials is replaced with a numbered label. Subscription, provider rules and probe report requests send `User-Agent: KeenProxy/<version>`, for example `KeenProxy/0.13.0`; local builds without a release version send `KeenProxy/dev`.
 
 ### Manage subscriptions { #manage-subscriptions }
 

@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+## 0.13.0
+
+This release writes configuration schema 3. The first save after the upgrade keeps the previous file as `config.v2.yaml`; installing an older release with the bootstrap restores the newest kept copy that release reads.
+
 - Rebuild routing around groups. Routing lists every group with a switch, a route (main VPN, direct, block or its own connection), its origin and size, and which group decides sites shared with another group or a subscription group. Groups that keep a specific connection can move to the main VPN in one step.
 - Restore the bundled preset catalog (KeenProxy Presets v0.2.1, 62 presets) with source attribution. Add groups from the catalog by category, name or site; a preset group references the catalog, follows its updates with releases and keeps your additions and exclusions. Make an own copy of a preset or delete a group from its card.
 - Choose a route for each subscription group (`provider_rules.overrides`); the choice survives refreshes and comes before the provider's defaults.
@@ -10,6 +14,7 @@
 - Write configuration schema 3: group `id`, `preset`, the `vpn` target and `provider_rules.overrides`. Schema 1 and 2 files load; groups that hold a whole preset become preset references without losing entries. The first save keeps the old file as `config.v<schema>.yaml`, and the installer restores the copy an older release reads on rollback.
 - Download provider category files through the subscription tunnel when the direct download fails, and record the cause of each failed attempt (`dns`, `timeout`, `tls`, `http <code>`, ...) in the audit journal without the URL.
 - Warn on Overview and Routing when provider categories lack their data, with the number of affected groups, where their traffic goes meanwhile, the next retry and a **Retry now** button. A pending rules note on Routing refreshes until the rules are evaluated.
+- Identify subscription, provider rule and probe report requests as `KeenProxy/<version>` instead of `KeenProxy/1`, so PasarGuard can tell client versions apart.
 - New setups and resets send remaining traffic as the subscription says (`default: profile`) instead of directly, so missing categories no longer push tunnel traffic past the VPN. Setup states the resulting route in one sentence. Saved choices are unchanged.
 
 ## 0.12.0
