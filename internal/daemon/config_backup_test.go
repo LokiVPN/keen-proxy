@@ -354,3 +354,41 @@ func TestRepeatedFailedFirstSaveDoesNotPileUpBackups(t *testing.T) {
 	}
 	assertSavedBytes(t, matches[0], original)
 }
+
+// A daemon started with the last working configuration keeps the broken file
+// aside at its first save, and every save records the last working copy.
+func TestFirstSaveKeepsABrokenFileAside(t *testing.T) {
+	cfg := quietConfig(t)
+	broken := []byte("schema_version: 3\ngroups: [{name: x, target: finland}]\n")
+	holdMemoryLimit(t)
+	baseline := int64(300) * memoryMiB
+	debug.SetMemoryLimit(baseline)
+	path := filepath.Join(t.TempDir(), "config.yaml")
+	if err := os.WriteFile(path, broken, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	d := newMemoryDaemon(t, path, &gateRunner{})
+	d.opt.Config = cfg
+	d.broken = &BrokenConfig{Problems: []model.ConfigProblem{{Line: 2, Text: "groups[0]: unknown target"}}}
+	runDaemon(t, d, baseline)
+	if got := d.BrokenConfig(); got == nil || got.Problems[0].Line != 2 {
+		t.Fatalf("broken status before a save = %+v", got)
+	}
+	assertSavedBytes(t, path, broken)
+	if err := d.Apply(context.Background(), d.Config()); err != nil {
+		t.Fatal(err)
+	}
+	kept, _ := filepath.Glob(filepath.Join(filepath.Dir(path), "config.broken.*.yaml"))
+	if len(kept) != 1 {
+		t.Fatalf("kept broken files = %v", kept)
+	}
+	assertSavedBytes(t, kept[0], broken)
+	saved, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	assertSavedBytes(t, LastGoodConfigPath(path), saved)
+	if d.BrokenConfig() != nil {
+		t.Fatal("the broken status outlived the save that replaced the file")
+	}
+}

@@ -139,7 +139,7 @@ func TestLoadOrResetCarriesSubscription(t *testing.T) {
 	}
 	assertFileBytes(t, backup, v010Config)
 	// One backup, the rollback copy of the previous save and no staged files.
-	assertDirNames(t, dir, "config.v1.yaml", "config.yaml", "config.yaml.previous")
+	assertDirNames(t, dir, "config.last-good.yaml", "config.v1.yaml", "config.yaml", "config.yaml.previous")
 	assertPrivate(t, path+".previous")
 }
 
