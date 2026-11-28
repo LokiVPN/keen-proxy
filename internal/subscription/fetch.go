@@ -35,6 +35,17 @@ type Fetcher struct {
 	slot           chan struct{}
 }
 
+// releaseVersion is the release tag linked by `make RELEASE_VERSION=...`; local builds leave it empty.
+var releaseVersion string
+
+// UserAgent identifies this client build to subscription providers, such as PasarGuard.
+func UserAgent() string {
+	if version := strings.TrimPrefix(releaseVersion, "v"); version != "" {
+		return "KeenProxy/" + version
+	}
+	return "KeenProxy/dev"
+}
+
 // NewFetcher uses direct, certificate-verified HTTPS unless a transport is supplied.
 func NewFetcher(identityPath string, transport http.RoundTripper) *Fetcher {
 	if transport == nil {
@@ -130,7 +141,7 @@ func (f *Fetcher) Fetch(ctx context.Context, source Source) Result {
 	if err != nil {
 		return failure(StateInvalid, "Invalid subscription request URL")
 	}
-	req.Header.Set("User-Agent", "KeenProxy/1")
+	req.Header.Set("User-Agent", UserAgent())
 	req.Header.Set("Accept", "text/plain, application/octet-stream")
 	sensitive := sourceDisplayRedactor(req.URL)
 	if source.SendHWID {

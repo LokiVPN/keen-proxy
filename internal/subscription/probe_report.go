@@ -166,7 +166,7 @@ func probeExchange(ctx context.Context, client *http.Client, method, target stri
 	if err != nil {
 		return errors.New("invalid probe report URL")
 	}
-	req.Header.Set("User-Agent", "KeenProxy/1")
+	req.Header.Set("User-Agent", UserAgent())
 	req.Header.Set("Accept", "application/json")
 	if body != nil {
 		req.Header.Set("Content-Type", "application/json")

@@ -407,7 +407,7 @@ func (d *Daemon) downloadGeoFile(ctx context.Context, name, url string) ([]byte,
 		return nil, failed
 	}
 	defer transport.CloseIdleConnections()
-	req.Header.Set("User-Agent", "KeenProxy/1")
+	req.Header.Set("User-Agent", subscription.UserAgent())
 	client := http.Client{Transport: transport, CheckRedirect: geoFileRedirect}
 	resp, err := client.Do(req)
 	if err != nil {
