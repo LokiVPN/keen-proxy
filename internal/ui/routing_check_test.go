@@ -34,7 +34,7 @@ func TestRoutingCheckShowsTheDecidingStep(t *testing.T) {
 	assertContains(t, w.Body.String(),
 		`<span class="chip ok">Through VPN</span><strong>Group Own sites through VPN</strong>`, "Manual connections · Office",
 		"Matches, but is off", "Decides: Through VPN Manual connections · Office", "YouTube (subscription)", "Matches, but comes later",
-		"Remaining traffic", "Subscription groups without data: 2.", `href="/routing/groups/own-vpn"`)
+		"Remaining traffic", "Not reached", "Subscription groups without data: 2.", `href="/routing/groups/own-vpn"`)
 
 	for _, bad := range []string{"/routing/check?q=*.example&source=192.0.2.34", "/routing/check?q=example.com&source=lan"} {
 		if w := setupRequest(h, bad, nil); w.Code != http.StatusUnprocessableEntity {

@@ -165,6 +165,8 @@ func (p pages) checkResult(cfg *model.Config, check AddressCheck, lang string) *
 			}
 		case step.Off:
 			row.Result = text["check_off_group"]
+		case decided && step.Remaining:
+			row.Result = text["check_unreached"]
 		case decided:
 			row.Result = text["check_later"]
 		}

@@ -55,7 +55,7 @@ func (p pages) groupNewCatalogPost(w http.ResponseWriter, r *http.Request) {
 		if slices.ContainsFunc(cfg.Groups, func(g model.Group) bool { return g.Preset == id }) {
 			continue
 		}
-		cfg.Groups = append(cfg.Groups, model.Group{Name: preset.Name, Preset: id, Target: draft.Target})
+		cfg.Groups = append(cfg.Groups, model.Group{Name: presetName(preset, localized(r)), Preset: id, Target: draft.Target})
 		added++
 	}
 	if added == 0 {

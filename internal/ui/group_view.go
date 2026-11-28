@@ -229,7 +229,7 @@ func (page *groupNewPage) setCatalog(cfg *model.Config, rules RoutingRules, draf
 		if draft.Category != "" && key != draft.Category || query != "" && !presetMatches(preset, query) {
 			continue
 		}
-		card := catalogCard{ID: preset.ID, Name: preset.Name, Meta: plural(lang, "group_entries", len(preset.Domains)+len(preset.Prefixes)),
+		card := catalogCard{ID: preset.ID, Name: presetName(preset, text), Meta: plural(lang, "group_entries", len(preset.Domains)+len(preset.Prefixes)),
 			Added: added[preset.ID], Checked: selected[preset.ID]}
 		switch {
 		case card.Added:
@@ -270,4 +270,13 @@ func categoryLabel(key string, text map[string]string) string {
 		return label
 	}
 	return key
+}
+
+// presetName is the preset's localized name when the locale has one, such
+// as for Russian service collections, otherwise its catalog name.
+func presetName(p catalog.Preset, text map[string]string) string {
+	if name := text["preset_name_"+strings.ReplaceAll(p.ID, "-", "_")]; name != "" {
+		return name
+	}
+	return p.Name
 }
