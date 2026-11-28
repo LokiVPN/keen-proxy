@@ -9,6 +9,7 @@ import (
 	"strings"
 	"syscall"
 	"testing"
+	"time"
 
 	"github.com/ordo-systems/keen-proxy/internal/journal"
 	"github.com/ordo-systems/keen-proxy/internal/model"
@@ -58,6 +59,9 @@ func TestGeoFileFailureIsJournalledWithoutTheURL(t *testing.T) {
 				t.Fatalf("journal shows the address: %q", entry.Details)
 			}
 		}
+	}
+	if retry := d.Subscriptions()[0].RulesRetry; retry == nil || !retry.After(time.Now()) {
+		t.Fatalf("status does not show the next geo file retry: %v", retry)
 	}
 	want := "direct: destination refused; tunnel: unavailable"
 	if len(details) != 2 || !strings.HasSuffix(details[0], want) {

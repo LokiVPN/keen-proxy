@@ -25,6 +25,7 @@ type overviewPage struct {
 	Choices                      []connectionGroup
 	Routing, RoutingDetail       string
 	Devices, NewDevices          string
+	RulesWarning                 *rulesWarning
 }
 
 type overviewChip struct{ Label, Class string }
@@ -61,6 +62,10 @@ func (p pages) renderOverview(w http.ResponseWriter, r *http.Request, code int, 
 	series := p.deps.TrafficSeries()
 	now := time.Now()
 	data.Overview = makeOverview(cfg, status, subscriptions, now, data.Lang)
+	if warning := providerRulesWarning(cfg, p.deps.ProviderRules(), subscriptions, status.Connections, data.Text); warning != nil {
+		warning.ViewOnly = data.ViewOnly
+		data.Overview.RulesWarning = warning
+	}
 	data.Traffic = overviewTraffic(series, now, data.Lang)
 	render(w, r, code, "overview", data)
 }

@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Download provider category files through the subscription tunnel when the direct download fails, and record the cause of each failed attempt (`dns`, `timeout`, `tls`, `http <code>`, ...) in the audit journal without the URL.
+- Warn on Overview and Routing when provider categories lack their data, with the number of affected groups, where their traffic goes meanwhile, the next retry and a **Retry now** button. A pending rules note on Routing refreshes until the rules are evaluated.
+- New setups and resets send remaining traffic as the subscription says (`default: profile`) instead of directly, so missing categories no longer push tunnel traffic past the VPN. Setup states the resulting route in one sentence. Saved choices are unchanged.
+
 ## 0.12.0
 
 - Send PasarGuard availability reports when a subscription response carries `Probe-Report: 1` and `Probe-Report-Url`. After a refresh, KeenProxy waits up to 10 minutes for node checks and posts only route IDs, verdicts and delays, without links, credentials, HWID or device details.

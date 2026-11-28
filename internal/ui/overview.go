@@ -91,7 +91,11 @@ func (p pages) overviewRefresh(w http.ResponseWriter, r *http.Request) {
 	case err != nil:
 		p.renderOverview(w, r, http.StatusServiceUnavailable, p.deps.Config(), "overview_refresh_error")
 	default:
-		redirectWithFlash(w, r, "/", "flash_subscription_refresh")
+		next := "/"
+		if r.PostForm.Get("next") == "routing" {
+			next = "/routing"
+		}
+		redirectWithFlash(w, r, next, "flash_subscription_refresh")
 	}
 }
 

@@ -64,6 +64,8 @@ type SubscriptionStatus struct {
 	// RulesState is the provider-rules state of the configured source, as
 	// ProviderRules reports it; empty for other sources.
 	RulesState ProviderRulesState `json:"rules_state,omitempty"`
+	// RulesRetry is when geo files the rules lack are downloaded again.
+	RulesRetry *time.Time `json:"rules_retry,omitempty"`
 	// RulesWithheld records the last successful fetch's rule availability,
 	// including while rule evaluation is disabled.
 	RulesWithheld bool `json:"-"`
@@ -264,6 +266,9 @@ func (d *Daemon) Subscriptions() []SubscriptionStatus {
 				status.RulesError = snapshot.Rules.Error
 			}
 			status.RulesState = snapshot.Rules.state()
+			if retry := state.rulesRetry; snapshot.Rules.retryable() && !retry.IsZero() {
+				status.RulesRetry = &retry
+			}
 			if status.RulesState == ProviderRulesFailed && status.RulesError == "" {
 				status.RulesError = "No provider rules are available"
 			}

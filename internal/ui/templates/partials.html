@@ -46,3 +46,23 @@
   <div class="chart-x" aria-hidden="true">{{range .Times}}<span>{{.}}</span>{{end}}</div>
 </div>
 {{end}}
+
+{{define "rules-warning"}}
+<div class="note rules-warning" role="alert">
+  <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 4 3 19.5h18L12 4Z"/><path d="M12 10v4.5M12 17h.01"/></svg>
+  <div>
+    <strong>{{.Title}}</strong>
+    <p>{{.Body}}</p>
+    <div class="row-btns">
+      <form method="post" action="/overview/refresh">
+        <input type="hidden" name="rev" value="{{.Rev}}">
+        <input type="hidden" name="source" value="{{.Source}}">
+        {{if .Next}}<input type="hidden" name="next" value="{{.Next}}">{{end}}
+        <button class="btn soft" type="submit"{{if .ViewOnly}} disabled{{end}}>{{.Retry}}</button>
+      </form>
+    </div>
+  </div>
+</div>
+{{end}}
+
+{{define "routing-rules-state"}}{{if .Message}}{{.Message}}{{else}}{{.Text.routing_rules_loaded}} <a href="/routing">{{.Text.routing_rules_reload}}</a>{{end}}{{end}}
