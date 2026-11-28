@@ -13,7 +13,7 @@ fail() { echo "FAIL: $*"; exit 1; }
 ok() { echo "ok   $*"; }
 
 update-alternatives --set iptables /usr/sbin/iptables-legacy >/dev/null 2>&1 || true
-update-alternatives --set ip6tables /usr/sbin/ip6tables-legacy >/dev/null 2>&1 || true
+# IPv6 keeps Debian's nftables backend: CI kernels may lack the legacy ip6table_nat module.
 echo 1 >/proc/sys/net/ipv4/ip_forward
 
 # --- Isolated LAN/router/WAN topology
