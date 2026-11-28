@@ -35,3 +35,27 @@ func ReadNeighbors6(iface string) (map[string][]netip.Addr, error) {
 	}
 	return GroupNeighbors6(entries), nil
 }
+
+// SystemInterfaces groups the host's addresses by interface from a single
+// netlink dump. The watchdog calls it every interval, so it avoids
+// net.Interfaces, which dumps the addresses once per interface.
+func SystemInterfaces() []InterfaceAddrs {
+	addrs, err := netlink.AddrList(nil, netlink.FAMILY_ALL)
+	if err != nil {
+		return nil
+	}
+	byLink := map[int]InterfaceAddrs{}
+	for _, a := range addrs {
+		ip, ok := netip.AddrFromSlice(a.IP)
+		if !ok || a.IPNet == nil {
+			continue
+		}
+		ones, _ := a.Mask.Size()
+		byLink[a.LinkIndex] = append(byLink[a.LinkIndex], netip.PrefixFrom(ip.Unmap(), ones))
+	}
+	out := make([]InterfaceAddrs, 0, len(byLink))
+	for _, list := range byLink {
+		out = append(out, list)
+	}
+	return out
+}

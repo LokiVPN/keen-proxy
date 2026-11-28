@@ -36,31 +36,6 @@ func LANPrefixes6(networks []netip.Prefix, interfaces []InterfaceAddrs) map[neti
 	return out
 }
 
-// SystemInterfaces reads every interface's addresses from the host.
-func SystemInterfaces() []InterfaceAddrs {
-	ifaces, err := net.Interfaces()
-	if err != nil {
-		return nil
-	}
-	var out []InterfaceAddrs
-	for _, iface := range ifaces {
-		addrs, err := iface.Addrs()
-		if err != nil {
-			continue
-		}
-		var list InterfaceAddrs
-		for _, a := range addrs {
-			if ipnet, ok := a.(*net.IPNet); ok {
-				ip, _ := netip.AddrFromSlice(ipnet.IP)
-				ones, _ := ipnet.Mask.Size()
-				list = append(list, netip.PrefixFrom(ip.Unmap(), ones))
-			}
-		}
-		out = append(out, list)
-	}
-	return out
-}
-
 // Neighbor6 is one IPv6 neighbor table entry.
 type Neighbor6 struct {
 	MAC  string
