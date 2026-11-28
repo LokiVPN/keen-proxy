@@ -3,6 +3,7 @@ package daemon
 import (
 	"bytes"
 	"context"
+	"crypto/tls"
 	"errors"
 	"io"
 	"maps"
@@ -10,6 +11,7 @@ import (
 	"net/http"
 	"net/netip"
 	"slices"
+	"strconv"
 	"strings"
 	"syscall"
 	"time"
@@ -289,7 +291,7 @@ func (d *Daemon) providerRulesLocked() map[string]compile.ProviderRules {
 // configured source. It downloads geo files and must run without d.mu.
 // previous is the source's current state: its data is reused for unchanged
 // files, and complete previous rules stay when this attempt fails.
-func (d *Daemon) evaluateProviderRules(ctx context.Context, result subscription.Result, previous *rulesSnapshot) *rulesSnapshot {
+func (d *Daemon) evaluateProviderRules(ctx context.Context, source string, result subscription.Result, previous *rulesSnapshot) *rulesSnapshot {
 	if previous != nil && previous.HWIDFingerprint != result.HWIDFingerprint {
 		previous = nil
 	}
@@ -307,13 +309,13 @@ func (d *Daemon) evaluateProviderRules(ctx context.Context, result subscription.
 	now := time.Now()
 	siteRefs, ipRefs := compile.ProviderRuleRefs(profile)
 	sites, siteFile, siteFailure := geoFile[geodata.Sites]{
-		name: "geosite", url: profile.GeositeURL, refs: siteRefs, extract: geodata.ExtractSites,
+		name: "geosite", url: profile.GeositeURL, source: source, refs: siteRefs, extract: geodata.ExtractSites,
 		reuse: func(r compile.ProviderRule) geodata.Sites {
 			return geodata.Sites{Suffix: r.Suffix, Full: r.Full, Keyword: r.Keyword, Regex: r.Regex}
 		},
 	}.load(ctx, d, previous, held.Geosite, now)
 	ips, ipFile, ipFailure := geoFile[[]netip.Prefix]{
-		name: "geoip", url: profile.GeoipURL, refs: ipRefs, extract: geodata.ExtractIPs,
+		name: "geoip", url: profile.GeoipURL, source: source, refs: ipRefs, extract: geodata.ExtractIPs,
 		reuse: func(r compile.ProviderRule) []netip.Prefix {
 			prefixes := make([]netip.Prefix, 0, len(r.CIDR))
 			for _, value := range r.CIDR {
@@ -355,6 +357,7 @@ func markUnavailable(rules *compile.ProviderRules, prefix, failure string) {
 type geoFile[T any] struct {
 	name    string // geosite or geoip: the entry prefix and the subject of failures
 	url     string
+	source  string // subscription ID whose tunnel carries the fallback download
 	refs    map[string]bool
 	extract func([]byte, map[string]bool, geodata.Limits) (map[string]T, error)
 	reuse   func(compile.ProviderRule) T
@@ -378,7 +381,7 @@ func (g geoFile[T]) load(ctx context.Context, d *Daemon, previous *rulesSnapshot
 		}
 		return data, held, ""
 	}
-	raw, failure := d.downloadGeoFile(ctx, g.name, g.url)
+	raw, failure := d.downloadGeoFile(ctx, g.name, g.url, g.source)
 	if failure != "" {
 		return nil, geoFileRecord{URL: g.url}, failure
 	}
@@ -393,43 +396,101 @@ func (g geoFile[T]) load(ctx context.Context, d *Daemon, previous *rulesSnapshot
 }
 
 // downloadGeoFile fetches one geo file directly over the subscription
-// transport: HTTPS only, at most maxGeoFileBytes, within geoFileTimeout, and
-// only from destinations geoDestination allows. Failures are fixed messages;
-// the URL may carry a token and is never shown.
-func (d *Daemon) downloadGeoFile(ctx context.Context, name, url string) ([]byte, string) {
-	failed := name + " file could not be downloaded"
-	tooLarge := name + " file is larger than 16 MiB"
+// transport and, when that fails, through the subscription's tunnel: HTTPS
+// only, at most maxGeoFileBytes, within geoFileTimeout for both attempts, and
+// directly only to destinations geoDestination allows. Failures are fixed
+// messages; the URL may carry a token and is never shown or logged, only the
+// class of each failed attempt.
+func (d *Daemon) downloadGeoFile(ctx context.Context, name, url, source string) ([]byte, string) {
 	ctx, cancel := context.WithTimeout(ctx, geoFileTimeout)
 	defer cancel()
+	direct := geoTransport(d.subscriptions.fetcher.Transport(), d.subscriptions.geoDestination)
+	data, failure, reason := fetchGeoFile(ctx, direct, name, url)
+	if failure == "" {
+		return data, ""
+	}
+	reasons := "direct: " + reason
+	if dial := d.geoTunnelDialer(source); dial != nil && ctx.Err() == nil {
+		data, failure, reason = fetchGeoFile(ctx, tunnelTransport(d.subscriptions.fetcher.Transport(), dial), name, url)
+		if failure == "" {
+			d.log.Info("provider geo file downloaded through the subscription tunnel", "file", name, "direct", reasons)
+			return data, ""
+		}
+		reasons += "; tunnel: " + reason
+	} else {
+		reasons += "; tunnel: unavailable"
+	}
+	d.log.Warn("provider geo file download failed", "file", name, "reasons", reasons)
+	d.audit("system", "Provider "+name+" file not downloaded", source, "warn", reasons)
+	return nil, failure
+}
+
+func (d *Daemon) geoTunnelDialer(source string) geoDialer {
+	if source == "" || d.subscriptions.geoTunnel == nil {
+		return nil
+	}
+	return d.subscriptions.geoTunnel(source)
+}
+
+// fetchGeoFile performs one download over transport. It returns the data, or
+// a fixed failure and the class of the cause for the journal.
+func fetchGeoFile(ctx context.Context, transport *http.Transport, name, url string) ([]byte, string, string) {
+	failed := name + " file could not be downloaded"
+	tooLarge := name + " file is larger than 16 MiB"
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
-	transport := geoTransport(d.subscriptions.fetcher.Transport(), d.subscriptions.geoDestination)
 	if err != nil || req.URL.Scheme != "https" || transport == nil {
-		return nil, failed
+		return nil, failed, "invalid request"
 	}
 	defer transport.CloseIdleConnections()
 	req.Header.Set("User-Agent", subscription.UserAgent())
 	client := http.Client{Transport: transport, CheckRedirect: geoFileRedirect}
 	resp, err := client.Do(req)
 	if err != nil {
-		return nil, failed
+		return nil, failed, geoFailureClass(err)
 	}
 	defer resp.Body.Close()
 	switch {
 	case resp.StatusCode != http.StatusOK:
-		return nil, failed
+		return nil, failed, "http " + strconv.Itoa(resp.StatusCode)
 	case resp.ContentLength > maxGeoFileBytes:
-		return nil, tooLarge
+		return nil, tooLarge, "too large"
 	}
 	// A known length is allocated once; MinRead leaves room to detect the end.
 	buf := bytes.NewBuffer(make([]byte, 0, max(0, resp.ContentLength)+bytes.MinRead))
 	_, err = buf.ReadFrom(io.LimitReader(resp.Body, maxGeoFileBytes+1))
 	switch {
 	case err != nil:
-		return nil, failed
+		return nil, failed, geoFailureClass(err)
 	case buf.Len() > maxGeoFileBytes:
-		return nil, tooLarge
+		return nil, tooLarge, "too large"
 	}
-	return buf.Bytes(), ""
+	return buf.Bytes(), "", ""
+}
+
+// geoFailureClass names the cause of a failed download without its text,
+// which can carry the URL.
+func geoFailureClass(err error) string {
+	var dnsErr *net.DNSError
+	var netErr net.Error
+	var certErr *tls.CertificateVerificationError
+	var recordErr tls.RecordHeaderError
+	switch {
+	case errors.Is(err, errGeoDestination):
+		return "destination refused"
+	case errors.Is(err, errGeoRedirect):
+		return "redirect refused"
+	case errors.As(err, &dnsErr):
+		return "dns"
+	case errors.Is(err, context.DeadlineExceeded), errors.As(err, &netErr) && netErr.Timeout():
+		return "timeout"
+	case errors.As(err, &certErr), errors.As(err, &recordErr), strings.Contains(err.Error(), "tls:"):
+		return "tls"
+	case errors.Is(err, syscall.ECONNREFUSED):
+		return "connection refused"
+	case errors.Is(err, syscall.ECONNRESET), errors.Is(err, io.EOF), errors.Is(err, io.ErrUnexpectedEOF):
+		return "connection reset"
+	}
+	return "network"
 }
 
 // geoTransport returns base, the subscription's direct transport, dialing
@@ -450,6 +511,22 @@ func geoTransport(base http.RoundTripper, allowed func(netip.AddrPort) bool) *ht
 		return nil
 	}}
 	t.Proxy, t.DialTLSContext, t.DialContext = nil, nil, dialer.DialContext
+	return t
+}
+
+// geoDialer opens a connection through a subscription tunnel.
+type geoDialer func(ctx context.Context, network, address string) (net.Conn, error)
+
+// tunnelTransport returns base, the subscription's direct transport with its
+// TLS settings, dialing every connection through dial. Names resolve on the
+// tunnel's side, so a resolver that refuses the host locally does not matter.
+func tunnelTransport(base http.RoundTripper, dial geoDialer) *http.Transport {
+	t, ok := base.(*http.Transport)
+	if !ok {
+		return nil
+	}
+	t = t.Clone()
+	t.Proxy, t.DialTLSContext, t.DialContext = nil, nil, dial
 	return t
 }
 

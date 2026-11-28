@@ -465,7 +465,7 @@ func TestGeoDownloadRedirects(t *testing.T) {
 			d.subscriptions.geoDestination = tc.allowed
 		}
 		before := otherRequests.Load()
-		data, failure := d.downloadGeoFile(t.Context(), "geosite", p.URL+tc.path)
+		data, failure := d.downloadGeoFile(t.Context(), "geosite", p.URL+tc.path, "")
 		if tc.ok != (failure == "" && slices.Equal(data, testGeositeData)) || !tc.ok && failure != "geosite file could not be downloaded" {
 			t.Errorf("%s: %d bytes, failure %q", tc.name, len(data), failure)
 		}
