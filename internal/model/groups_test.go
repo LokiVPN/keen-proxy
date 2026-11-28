@@ -182,3 +182,15 @@ func assertInvalid(t *testing.T, cfg *Config, wants ...string) {
 		}
 	}
 }
+
+// "new" is the path of the page that adds a group, so no group gets it.
+func TestGroupIDNewIsReserved(t *testing.T) {
+	cfg := &Config{Groups: []Group{{Name: "New", Target: TargetDirect}}}
+	cfg.AssignGroupIDs()
+	if cfg.Groups[0].ID == "new" {
+		t.Fatal("a group was given the reserved ID")
+	}
+	cfg = parseValid(t)
+	cfg.Groups[0].ID = "new"
+	assertInvalid(t, cfg, `id "new" must be`)
+}

@@ -453,7 +453,7 @@ func (c *Config) Defaults() {
 		c.SchemaVersion = SchemaVersion
 	}
 	c.GeoIP.defaults()
-	c.assignGroupIDs()
+	c.AssignGroupIDs()
 	for i := range c.Groups {
 		g := &c.Groups[i]
 		for _, labels := range [...][]string{g.Countries, g.Categories, g.DisabledCountries, g.DisabledCategories} {

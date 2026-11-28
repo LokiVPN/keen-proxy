@@ -884,3 +884,7 @@
 }
 
 .kp h2.grp-subhead { margin-top: 20px; }
+.group-switch { margin-top: 20px; }
+.group-entries summary { width: fit-content; margin-top: 8px; color: var(--accent-text); font-weight: 500; cursor: pointer; }
+.grp-offer .row-btns { margin-top: 10px; }
+.kp .grp-offer .btn { min-height: 32px; min-width: 0; padding-inline: 16px; }

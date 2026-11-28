@@ -16,10 +16,14 @@ const (
 
 var groupIDPattern = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{0,63}$`)
 
-// assignGroupIDs gives every group without an ID one derived from its name,
+// reservedGroupID is the path segment of the management page that adds a
+// group, so no group may use it.
+const reservedGroupID = "new"
+
+// AssignGroupIDs gives every group without an ID one derived from its name,
 // unique within the configuration. IDs already present are kept.
-func (c *Config) assignGroupIDs() {
-	taken := map[string]bool{}
+func (c *Config) AssignGroupIDs() {
+	taken := map[string]bool{reservedGroupID: true}
 	for _, g := range c.Groups {
 		if g.ID != "" {
 			taken[g.ID] = true
@@ -76,7 +80,7 @@ func (c *Config) validateGroupIdentity(add func(string, ...any)) {
 		case g.ID == "":
 			// Defaults assigns it; a group built in code may not have one yet.
 			continue
-		case !groupIDPattern.MatchString(g.ID):
+		case !groupIDPattern.MatchString(g.ID) || g.ID == reservedGroupID:
 			add("groups[%d] %q: id %q must be 1 to 64 lowercase letters, digits or hyphens", i, g.Name, g.ID)
 		case seen[g.ID]:
 			add("groups[%d] %q: duplicate id %q", i, g.Name, g.ID)

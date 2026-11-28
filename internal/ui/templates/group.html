@@ -1,0 +1,73 @@
+{{define "group"}}{{template "page-start" .}}
+      <a class="wizard-crumb" href="/routing">
+        <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="m14.5 6-6 6 6 6"/></svg>{{.Text.nav_routing}}
+      </a>
+      {{if .Flash}}<p class="note" role="status">{{.Flash}}</p>{{end}}
+      {{if .Message}}<p class="note" role="alert">{{.Message}}</p>{{end}}
+      {{with .Group}}
+      <div class="title-row detail-title"><h1 class="clip" title="{{.Title}}">{{.Title}}</h1><span class="badge {{.BadgeClass}}">{{.Badge}}</span></div>
+      <dl class="facts">
+        {{if .Source}}<dt>{{$.Text.group_source}}</dt><dd>{{.Source}}</dd>{{end}}
+        <dt>{{$.Text.group_size}}</dt><dd>{{.Count}}</dd>
+        {{if .Countries}}<dt>{{$.Text.group_countries}}</dt><dd>{{.Countries}}</dd>{{end}}
+      </dl>
+      <form method="post" action="/routing/groups/{{.ID}}" data-guard>
+        <input type="hidden" name="rev" value="{{.Revision}}">
+        <fieldset class="routing-fields"{{if or $.ViewOnly .ReadOnly}} disabled{{end}}>
+          <label class="tg group-switch"><input type="checkbox" role="switch" name="on" value="1"{{if .On}} checked{{end}}><span class="tg-track" aria-hidden="true"></span><span class="tg-label">{{$.Text.group_on}}</span></label>
+          <div class="grp-form-grid">
+            <div class="fld"><label for="group-name">{{$.Text.group_name}}</label><input id="group-name" name="name" value="{{.Name}}" maxlength="100" required></div>
+            <div class="fld"><label for="group-target">{{$.Text.groups_col_route}}</label>
+              <select id="group-target" name="target">{{$target := .Target}}{{range .Options}}<option value="{{.Target}}"{{if eq .Target $target}} selected{{end}}>{{.Label}}</option>{{end}}</select></div>
+          </div>
+          {{if .Preset}}
+          <section class="routing-section" aria-labelledby="group-catalog-title">
+            <div class="routing-section-head"><h2 id="group-catalog-title">{{$.Text.group_catalog_entries}}</h2><span class="muted small">{{len .PresetEntries}}</span></div>
+            <p class="hint">{{$.Text.group_catalog_hint}}</p>
+            <details class="group-entries"{{if le (len .PresetEntries) 12}} open{{end}}>
+              <summary>{{$.Text.group_catalog_show}}</summary>
+              <ul class="entries">
+                {{range .PresetEntries}}<li class="{{if not .Kept}}excluded{{end}}"><input type="checkbox" name="keep" value="{{.Value}}"{{if .Kept}} checked{{end}} aria-label="{{.Value}}"><span>{{.Value}}</span></li>{{end}}
+              </ul>
+            </details>
+          </section>
+          {{end}}
+          {{if not .ReadOnly}}
+          <section class="routing-section" aria-labelledby="group-own-title">
+            <h2 id="group-own-title">{{if .Preset}}{{$.Text.group_own_entries}}{{else}}{{$.Text.group_entries}}{{end}}</h2>
+            <div class="fld">
+              <label for="group-entries">{{$.Text.group_entries_hint}}</label>
+              <textarea id="group-entries" class="mono" name="entries" rows="8" spellcheck="false"{{if .InvalidLines}} aria-invalid="true" aria-describedby="group-entry-errors"{{end}}>
+{{.Entries}}</textarea>
+              {{if .InvalidLines}}<ul id="group-entry-errors" class="routing-errors" role="alert">{{range .InvalidLines}}<li>{{printf $.Text.routing_invalid_entry .}}</li>{{end}}</ul>{{end}}
+            </div>
+          </section>
+          {{end}}
+          {{if .Overlaps}}
+          <section class="routing-section" aria-labelledby="group-overlaps-title">
+            <h2 id="group-overlaps-title">{{$.Text.group_overlaps}}</h2>
+            <ul class="conflicts">{{range .Overlaps}}<li>{{.}}</li>{{end}}</ul>
+          </section>
+          {{end}}
+          {{if not .ReadOnly}}
+          <div class="actions detail-actions">
+            <button class="btn" type="submit">{{$.Text.overview_save}}</button>
+            <a class="btn soft" href="/routing">{{$.Text.setup_cancel}}</a>
+            {{if .Preset}}<button class="btn soft" type="submit" formaction="/routing/groups/{{.ID}}/copy" formnovalidate>{{$.Text.group_copy}}</button>{{end}}
+            <button class="btn detail-delete" type="submit" formaction="/routing/groups/{{.ID}}/delete" formnovalidate>{{$.Text.group_delete}}</button>
+          </div>
+          {{if .Preset}}<p class="hint">{{$.Text.group_copy_hint}}</p>{{end}}
+          {{end}}
+        </fieldset>
+      </form>
+      {{if and .ReadOnly (not $.ViewOnly)}}
+      <form method="post" action="/routing/groups/{{.ID}}/delete" class="actions">
+        <input type="hidden" name="rev" value="{{.Revision}}">
+        <p class="hint">{{$.Text.group_advanced_read_only}}</p>
+        <button class="btn detail-delete" type="submit">{{$.Text.group_delete}}</button>
+      </form>
+      {{end}}
+      {{else}}
+      <p class="note">{{.Text.group_not_found}}</p>
+      {{end}}
+{{template "page-end" .}}{{end}}

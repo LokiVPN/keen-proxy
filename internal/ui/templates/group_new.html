@@ -1,0 +1,64 @@
+{{define "group-new"}}{{template "page-start" .}}
+      {{$page := .GroupNew}}
+      <a class="wizard-crumb" href="/routing">
+        <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="m14.5 6-6 6 6 6"/></svg>{{.Text.nav_routing}}
+      </a>
+      <h1>{{.Title}}</h1>
+      {{if .Message}}<p class="note" role="alert">{{.Message}}</p>{{end}}
+      <nav class="wizard-methods" aria-label="{{.Text.group_new_method}}">
+        <a href="/routing/groups/new"{{if eq $page.Method "catalog"}} aria-current="page"{{end}}>{{.Text.group_new_catalog}}</a>
+        <a href="/routing/groups/new?method=own"{{if eq $page.Method "own"}} aria-current="page"{{end}}>{{.Text.group_new_own}}</a>
+      </nav>
+      {{if eq $page.Method "own"}}
+      <p class="lead wizard-lead">{{.Text.group_new_own_lead}}</p>
+      <form method="post" action="/routing/groups/new/own" data-guard>
+        <input type="hidden" name="rev" value="{{$page.Revision}}">
+        <fieldset class="routing-fields"{{if .ViewOnly}} disabled{{end}}>
+          <div class="grp-form-grid">
+            <div class="fld"><label for="group-name">{{.Text.group_name}}</label><input id="group-name" name="name" value="{{$page.Name}}" maxlength="100" required></div>
+            <div class="fld"><label for="group-target">{{.Text.groups_col_route}}</label>
+              <select id="group-target" name="target">{{range $page.Options}}<option value="{{.Target}}"{{if eq .Target $page.Target}} selected{{end}}>{{.Label}}</option>{{end}}</select></div>
+          </div>
+          <div class="fld">
+            <label for="group-entries">{{.Text.group_entries_hint}}</label>
+            <textarea id="group-entries" class="mono" name="entries" rows="8" spellcheck="false"{{if $page.InvalidLines}} aria-invalid="true" aria-describedby="group-entry-errors"{{end}}>
+{{$page.Entries}}</textarea>
+            {{if $page.InvalidLines}}<ul id="group-entry-errors" class="routing-errors" role="alert">{{range $page.InvalidLines}}<li>{{printf $.Text.routing_invalid_entry .}}</li>{{end}}</ul>{{end}}
+          </div>
+          <div class="actions"><button class="btn" type="submit">{{.Text.group_add}}</button><a class="btn soft" href="/routing">{{.Text.setup_cancel}}</a></div>
+        </fieldset>
+      </form>
+      {{else}}
+      <p class="lead wizard-lead">{{.Text.group_new_catalog_lead}}</p>
+      <form class="grp-toolbar" method="get" action="/routing/groups/new" role="search">
+        {{if $page.Category}}<input type="hidden" name="category" value="{{$page.Category}}">{{end}}
+        <div class="fld"><label for="catalog-search">{{.Text.catalog_search}}</label><input id="catalog-search" type="search" name="q" value="{{$page.Query}}" placeholder="steam, store.steampowered.com"></div>
+        <button class="btn soft" type="submit">{{.Text.catalog_find}}</button>
+      </form>
+      <nav class="cat-filters" aria-label="{{.Text.catalog_categories}}">
+        {{range $page.Filters}}<a class="cat-filter" href="{{.URL}}"{{if .Current}} aria-current="true"{{end}}>{{.Label}}</a>{{end}}
+      </nav>
+      <form method="post" action="/routing/groups/new/catalog">
+        <input type="hidden" name="rev" value="{{$page.Revision}}">
+        <fieldset class="routing-fields"{{if .ViewOnly}} disabled{{end}}>
+          {{range $page.Sections}}
+          <h2 class="grp-subhead">{{.Label}}</h2>
+          <div class="cat-grid">
+            {{range .Cards}}
+            <label class="cat-card"><input type="checkbox" name="preset" value="{{.ID}}"{{if .Added}} disabled checked{{else if .Checked}} checked{{end}}><strong>{{.Name}}</strong><span class="grp-meta">{{.Meta}}</span>{{if .Note}}<span class="grp-flag">{{.Note}}</span>{{end}}</label>
+            {{end}}
+          </div>
+          {{else}}
+          <p class="note">{{.Text.catalog_empty}}</p>
+          {{end}}
+          <p class="hint">{{$page.Footer}}</p>
+          <div class="cat-sum">
+            <div class="fld"><label for="catalog-target">{{.Text.catalog_route}}</label>
+              <select id="catalog-target" name="target">{{range $page.Options}}<option value="{{.Target}}"{{if eq .Target $page.Target}} selected{{end}}>{{.Label}}</option>{{end}}</select></div>
+            <button class="btn" type="submit">{{.Text.catalog_add}}</button>
+            <a class="btn soft" href="/routing">{{.Text.setup_cancel}}</a>
+          </div>
+        </fieldset>
+      </form>
+      {{end}}
+{{template "page-end" .}}{{end}}
