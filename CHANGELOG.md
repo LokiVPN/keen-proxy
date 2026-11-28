@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+## 0.13.1
+
+- Never pick a link-local address (169.254.x, fe80::) for a device. When the router sees several addresses for one device, KeenProxy prefers the one inside a policy network. A Windows computer with an APIPA address beside its DHCP lease no longer appears outside the home network, and its VPN switch works again.
+
 ## 0.13.0
 
 This release writes configuration schema 3. The first save after the upgrade keeps the previous file as `config.v2.yaml`; installing an older release with the bootstrap restores the newest kept copy that release reads.
