@@ -44,6 +44,8 @@
               </span>
               <input type="file" name="file" accept=".yaml,.yml">
             </label>
+            {{if $page.Checked}}<input type="hidden" name="checked" value="{{$page.Checked}}">{{end}}
+            {{if $page.Hidden}}<p class="hint" role="status">{{if $page.Checked}}{{printf .Text.config_kept $page.Hidden}}{{else}}{{printf .Text.config_not_shown $page.Hidden}}{{end}}</p>{{end}}
             <div class="fld"><label for="config-yaml">{{.Text.config_paste}}</label><textarea id="config-yaml" class="mono" name="yaml" rows="8" spellcheck="false">
 {{$page.YAML}}</textarea></div>
             <div class="row-btns">

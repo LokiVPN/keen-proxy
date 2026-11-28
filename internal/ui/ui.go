@@ -50,6 +50,7 @@ type pages struct {
 	setupDrafts       *setupDrafts
 	connectionDrafts  *connectionDrafts
 	diagnosticTickets *diagnosticTickets
+	configDrafts      *configDrafts
 	deviceFormKey     string
 }
 
@@ -57,7 +58,8 @@ type pages struct {
 func New(deps Deps, opts Options) http.Handler {
 	p := pages{
 		deps: deps, opts: opts, setupDrafts: &setupDrafts{},
-		connectionDrafts: &connectionDrafts{}, diagnosticTickets: &diagnosticTickets{}, deviceFormKey: rand.Text(),
+		connectionDrafts: &connectionDrafts{}, diagnosticTickets: &diagnosticTickets{}, configDrafts: &configDrafts{},
+		deviceFormKey: rand.Text(),
 	}
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /{$}", p.home)

@@ -64,14 +64,23 @@ uloop.run();
 ' & pids="$pids $!"
 mkdir -p /var/run/keenproxy
 chmod 755 /var/run/keenproxy
-KEENPROXY_LUCI_SOCKET=/var/run/keenproxy/luci/relay.sock /work/keenproxy -config /tmp/config.yaml \
-    -rule-sets /tmp/rules -iptables /bin/true -iptables-restore /bin/true >/tmp/daemon.log 2>&1 & pids="$pids $!"
+start_daemon() {
+    KEENPROXY_LUCI_SOCKET=/var/run/keenproxy/luci/relay.sock /work/keenproxy -config /tmp/config.yaml \
+        -rule-sets /tmp/rules -iptables /bin/true -iptables-restore /bin/true >>/tmp/daemon.log 2>&1 &
+    daemon=$!
+    pids="$pids $daemon"
+}
+wait_relay() {
+    for i in $(seq 1 30); do
+        [ -S /var/run/keenproxy/luci/relay.sock ] && curl -fsS -o /dev/null http://127.0.0.1/cgi-bin/luci/ 2>/dev/null && return 0
+        sleep 1
+    done
+    return 1
+}
+start_daemon
 /usr/sbin/uhttpd -f -h /www -r OpenWrt -x /cgi-bin -t 60 -T 30 -p 127.0.0.1:80 & pids="$pids $!"
 
-for i in $(seq 1 30); do
-    [ -S /var/run/keenproxy/luci/relay.sock ] && curl -fsS -o /dev/null http://127.0.0.1/cgi-bin/luci/ 2>/dev/null && break
-    sleep 1
-done
+wait_relay
 [ "$(ls -ld /var/run/keenproxy/luci | cut -c1-10)" = drwx------ ] || { echo "relay directory is not private" >&2; exit 1; }
 
 sh /work/luci/smoke.sh http://127.0.0.1 root-test viewer viewer-test
@@ -98,3 +107,44 @@ print(index(reply, "schema_version") >= 0 ? "leaked" : split(reply, " ")[1]);
 ')
 case "$status" in 400|403) echo "header smuggling: refused ($status)" ;;
     *) echo "header smuggling returned $status" >&2; exit 1 ;; esac
+
+base=http://127.0.0.1/cgi-bin/luci/admin/services/keenproxy
+jar=/tmp/admin.jar
+curl -s -c "$jar" -o /dev/null --data-urlencode luci_username=root --data-urlencode luci_password=root-test http://127.0.0.1/cgi-bin/luci/
+fail() { echo "FAIL: $*" >&2; exit 1; }
+
+# Pages are wrapped with no-store; downloads keep their length and framing.
+curl -s -b "$jar" -D /tmp/h -o /dev/null "$base/routing"
+grep -qi '^cache-control: no-store' /tmp/h || fail "wrapped page is cacheable"
+code=$(curl -s -b "$jar" -D /tmp/h -o /tmp/bundle.zip -w '%{http_code}' "$base/diagnostics/bundle.zip")
+size=$(wc -c </tmp/bundle.zip)
+[ "$code" = 200 ] && grep -qi "^content-length: $size" /tmp/h || fail "support archive HTTP $code, $size bytes, headers $(tr -d '\r' </tmp/h)"
+# A whole ZIP ends with its end-of-central-directory record.
+[ "$(tail -c 22 /tmp/bundle.zip | head -c 4 | od -An -c | tr -d ' ')" = 'PK00506' ] || fail "support archive is cut"
+echo "no-store and archive: ok"
+
+# Uploads over the relay limit get 413, not "not running".
+rev=$(curl -s -b "$jar" "$base/diagnostics/config" | sed -n 's/.*name="rev" value="\([^"]*\)".*/\1/p' | head -n 1)
+head -c 9000000 /dev/zero >/tmp/huge.yaml
+code=$(curl -s -b "$jar" -o /dev/null -w '%{http_code}' -F "rev=$rev" -F file=@/tmp/huge.yaml -F action=check "$base/diagnostics/config")
+[ "$code" = 413 ] || fail "9 MB upload returned HTTP $code, want 413"
+
+# A valid file of about 1 MB checks inside LuCI and applies from the kept copy.
+{ cat /tmp/config.yaml; i=0; while [ $i -lt 15000 ]; do echo "# padding line $i with \"quotes\" & <brackets>"; i=$((i + 1)); done; } >/tmp/large.yaml
+code=$(curl -s -b "$jar" -o /tmp/check.html -w '%{http_code}' -F "rev=$rev" -F file=@/tmp/large.yaml -F yaml= -F action=check "$base/diagnostics/config")
+[ "$code" = 200 ] && [ "$(wc -c </tmp/check.html)" -lt 200000 ] || fail "1 MB check returned HTTP $code with $(wc -c </tmp/check.html) bytes"
+checked=$(sed -n 's/.*name="checked" value="\([^"]*\)".*/\1/p' /tmp/check.html | head -n 1)
+code=$(curl -s -b "$jar" -o /dev/null -w '%{http_code}' -F "rev=$rev" -F "checked=$checked" -F yaml= -F action=apply "$base/diagnostics/config")
+[ "$code" = 303 ] || fail "applying the kept 1 MB file returned HTTP $code"
+echo "limits and large configuration: ok"
+
+# A killed daemon leaves its socket; LuCI reports it and recovers on restart.
+kill -9 "$daemon"
+sleep 1
+code=$(curl -s -b "$jar" -o /dev/null -w '%{http_code}' "$base/routing")
+[ "$code" = 502 ] || fail "LuCI with a dead daemon returned HTTP $code, want 502"
+start_daemon
+wait_relay || fail "relay socket not back after restart"
+code=$(curl -s -b "$jar" -o /dev/null -w '%{http_code}' "$base/routing")
+[ "$code" = 200 ] || fail "LuCI after restart returned HTTP $code"
+echo "restart: ok"

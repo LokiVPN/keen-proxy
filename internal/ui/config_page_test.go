@@ -2,6 +2,7 @@ package ui
 
 import (
 	"bytes"
+	"crypto/sha256"
 	"errors"
 	"mime/multipart"
 	"net/http"
@@ -107,4 +108,40 @@ func multipartPost(t *testing.T, h http.Handler, path string, fields map[string]
 	w := httptest.NewRecorder()
 	h.ServeHTTP(w, req)
 	return w
+}
+
+// A large valid file is not echoed into the form, which would multiply the
+// page size; the checked file stays on the router for Apply in the same session.
+func TestConfigPageKeepsALargeCheckedFileForApply(t *testing.T) {
+	f := newRoutingFixture()
+	opts := setupTestOptions(RoleManage)
+	opts.SessionKey = func(r *http.Request) [32]byte { return sha256.Sum256([]byte(r.Header.Get("X-Test-Session"))) }
+	h := New(f, opts)
+	large := uploadedConfig + strings.Repeat("# 'quoted' <comment> & more\n", (configShownSize/28)+4096)
+	rev := Revision(f.Config())
+	post := func(session string, form url.Values) *httptest.ResponseRecorder {
+		r := httptest.NewRequest(http.MethodPost, "/diagnostics/config", strings.NewReader(form.Encode()))
+		r.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+		r.Header.Set("X-Test-Session", session)
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, r)
+		return w
+	}
+	w := post("a", url.Values{"rev": {rev}, "action": {"check"}, "yaml": {large}})
+	body := w.Body.String()
+	if w.Code != http.StatusOK || len(body) > len(large)/2 || strings.Contains(body, "&lt;comment&gt;") {
+		t.Fatalf("check returned HTTP %d with %d bytes for a %d-byte file", w.Code, len(body), len(large))
+	}
+	assertContains(t, body, "The file passed the check", "too large to show here", `name="checked"`)
+	checked := formField(t, body, "checked")
+
+	if w := post("b", url.Values{"rev": {rev}, "action": {"apply"}, "checked": {checked}}); w.Code != http.StatusUnprocessableEntity || f.applies != 0 {
+		t.Fatalf("another session applied the kept file: HTTP %d, %d applies", w.Code, f.applies)
+	}
+	if w := post("a", url.Values{"rev": {rev}, "action": {"apply"}, "checked": {checked}}); w.Code != http.StatusSeeOther || f.applies != 1 {
+		t.Fatalf("apply of the kept file returned HTTP %d with %d applies", w.Code, f.applies)
+	}
+	if w := post("a", url.Values{"rev": {Revision(f.Config())}, "action": {"apply"}, "checked": {checked}}); w.Code != http.StatusUnprocessableEntity || f.applies != 1 {
+		t.Fatalf("a kept file applied twice: HTTP %d, %d applies", w.Code, f.applies)
+	}
 }

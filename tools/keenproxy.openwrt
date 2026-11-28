@@ -133,7 +133,12 @@ service_stopped() {
         echo 'KeenProxy: process did not stop cleanly' >&2
         return 1
     fi
-    rm -f "$keenproxy_startup_state" "$keenproxy_state/luci/relay.sock"
+    rm -f "$keenproxy_startup_state"
+    # Remove a socket left by a crashed daemon, but only while no daemon holds
+    # the relay lock: a live owner keeps its socket.
+    if [ -f "$keenproxy_state/luci/relay.lock" ]; then
+        flock -n "$keenproxy_state/luci/relay.lock" rm -f "$keenproxy_state/luci/relay.sock" 2>/dev/null || :
+    fi
 }
 
 # Lock before rc.common loads procd.sh and takes its flock. Taking this lock

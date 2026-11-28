@@ -11,18 +11,19 @@
 'use strict';
 
 import * as socket from 'socket';
-import { lstat } from 'fs';
+import { lstat, fdopen, mkstemp } from 'fs';
 
 const RUN_DIR = '/var/run/keenproxy';
 const RELAY_DIR = RUN_DIR + '/luci';
 const RELAY_SOCKET = RELAY_DIR + '/relay.sock';
 
-// uhttpd ends a script after 60 s without output; give up on the daemon first.
-const TIMEOUT_S = 55;
+// uhttpd stops a LuCI request 60 s after it starts, whatever it has sent;
+// the whole exchange with the daemon must end before that.
+const DEADLINE_S = 50;
 const MAX_BODY = 8 * 1024 * 1024;	// request bodies (configuration uploads)
 const MAX_HEAD = 64 * 1024;		// response status line and headers
 const MAX_PAGE = 4 * 1024 * 1024;	// HTML pages wrapped in the theme
-const MAX_DOWNLOAD = 32 * 1024 * 1024;	// archives without a declared length
+const MAX_DOWNLOAD = 32 * 1024 * 1024;	// archives spooled to /tmp without a declared length
 
 // The daemon's first path segments; LuCI routes nothing else here.
 const SEGMENTS = [ '', 'overview', 'routing', 'devices', 'connections', 'diagnostics',
@@ -35,7 +36,11 @@ const PASS_HEADERS = [
 	'etag', 'last-modified', 'location', 'set-cookie', 'vary'
 ];
 
+const TOO_LARGE = 'This KeenProxy page is too large to show inside LuCI.';
 const NOT_RUNNING = 'KeenProxy is not running or does not accept LuCI requests. Start the service and reload the page.';
+
+// Set when the request starts; every wait on the daemon ends by then.
+let deadline = 0;
 
 // Header values and request targets travel into a raw HTTP request. Accept
 // printable ASCII only: a control byte such as a bare LF, which some uhttpd
@@ -128,6 +133,13 @@ function upstream(sock) {
 		sock, buf: '', failed: false,
 
 		fill: function() {
+			let left = deadline - time();
+
+			if (left <= 0)
+				return false;
+
+			this.sock.setopt(socket.SOL_SOCKET, socket.SO_RCVTIMEO, { tv_sec: left, tv_usec: 0 });
+
 			let chunk = this.sock.recv(65536);
 
 			if (chunk == null || chunk == '') {
@@ -208,8 +220,14 @@ function exchange(method, path, headers, body) {
 	if (!sock)
 		return null;
 
-	sock.setopt(socket.SOL_SOCKET, socket.SO_RCVTIMEO, { tv_sec: TIMEOUT_S, tv_usec: 0 });
-	sock.setopt(socket.SOL_SOCKET, socket.SO_SNDTIMEO, { tv_sec: TIMEOUT_S, tv_usec: 0 });
+	// The directory checks already exclude other users; the peer's identity
+	// confirms the daemon itself answered before any header is sent.
+	if (sock.peercred()?.uid != 0) {
+		sock.close();
+		return null;
+	}
+
+	sock.setopt(socket.SOL_SOCKET, socket.SO_SNDTIMEO, { tv_sec: max(1, deadline - time()), tv_usec: 0 });
 
 	let req = `${method} ${path} HTTP/1.1\r\nHost: keenproxy\r\nConnection: close\r\n`;
 
@@ -299,7 +317,7 @@ function render_error(status, text) {
 	include('keenproxy', { body: `<div class="alert-message warning"><p>${entityencode(text)}</p></div>` });
 }
 
-// Read a whole body up to limit; null when it is cut or too large.
+// Read a whole body up to limit. Returns the body, or 'large' or 'cut'.
 function read_all(res, limit) {
 	let chunks = [], size = 0;
 	let complete = res.up.body(res, (piece) => {
@@ -312,16 +330,34 @@ function read_all(res, limit) {
 	});
 
 	res.up.sock.close();
-	return complete ? join('', chunks) : null;
+	return complete ? { body: join('', chunks) } : (size > limit ? 'large' : 'cut');
 }
 
-function pass_headers(res) {
+// Write a CGI response straight to uhttpd. LuCI captures everything a
+// controller prints until it returns, so a download would otherwise sit in
+// memory whole; the header and the pieces go out as they arrive instead.
+function stream_out(res, length, write_body) {
+	let out = fdopen(1, 'w');
+	let head = `Status: ${res.status} ${res.message}\r\n`;
+
 	for (let h in res.headers)
 		if (h[0] in PASS_HEADERS)
-			http.header(h[0], h[1]);
+			head += `${h[0]}: ${h[1]}\r\n`;
+
+	head += 'X-Content-Type-Options: nosniff\r\n';
+
+	if (length != null)
+		head += `Content-Length: ${length}\r\n`;
+
+	out.write(head + '\r\n');
+	out.flush();
+	write_body((piece) => { out.write(piece); out.flush(); });
+	http.eoh = true;
 }
 
 function action_proxy() {
+	deadline = time() + DEADLINE_S;
+
 	const base = dispatcher.build_url('admin', 'services', 'keenproxy');
 	const method = http.getenv('REQUEST_METHOD');
 	const path = daemon_path(base);
@@ -377,8 +413,8 @@ function action_proxy() {
 	if (header_value(res, 'x-keenproxy-frame') == 'page') {
 		let page = read_all(res, MAX_PAGE);
 
-		if (page == null)
-			return render_error(502, _(NOT_RUNNING));
+		if (type(page) != 'object')
+			return render_error(502, _(page == 'large' ? TOO_LARGE : NOT_RUNNING));
 
 		http.status(res.status, res.message);
 
@@ -388,36 +424,51 @@ function action_proxy() {
 
 		// Pages can show private connection parameters; keep them out of caches.
 		http.header('Cache-Control', 'no-store');
-		include('keenproxy', { body: page });
+		include('keenproxy', { body: page.body });
 		return;
 	}
 
-	// Without a declared length the browser could not tell a cut download
-	// from a whole one, so such bodies are read completely before sending.
-	if (res.length == null) {
-		let data = read_all(res, MAX_DOWNLOAD);
-
-		if (data == null)
-			return render_error(502, _(NOT_RUNNING));
-
-		http.status(res.status, res.message);
-		pass_headers(res);
-		http.header('Content-Length', `${length(data)}`);
-		print(data);
-		return;
+	if (method == 'HEAD') {
+		res.up.sock.close();
+		return stream_out(res, res.length, () => {});
 	}
 
 	// A declared length streams through: if the daemon stops early, the
 	// browser receives fewer bytes than announced and reports a failed download.
-	http.status(res.status, res.message);
-	pass_headers(res);
+	if (res.length != null) {
+		stream_out(res, res.length, (emit) => res.up.body(res, emit));
+		res.up.sock.close();
+		return;
+	}
 
-	if (method != 'HEAD')
-		http.header('Content-Length', `${res.length}`);
+	// Without a declared length the browser could not tell a cut download
+	// from a whole one: spool it to /tmp up to a limit, check the final chunk,
+	// then send it with its length.
+	let spool = mkstemp(), size = 0;
+	let complete = res.up.body(res, (piece) => {
+		size += length(piece);
 
-	http.write_headers();
-	res.up.body(res, (piece) => { http.output(piece); });
+		if (size > MAX_DOWNLOAD)
+			return false;
+
+		spool.write(piece);
+	});
+
 	res.up.sock.close();
+
+	if (!complete) {
+		spool.close();
+		return render_error(502, _(size > MAX_DOWNLOAD ? TOO_LARGE : NOT_RUNNING));
+	}
+
+	spool.seek(0);
+	stream_out(res, size, (emit) => {
+		let piece;
+
+		while ((piece = spool.read(65536)) != null && piece != '')
+			emit(piece);
+	});
+	spool.close();
 }
 
 // LuCI loads controllers with require(), which takes a returned object.

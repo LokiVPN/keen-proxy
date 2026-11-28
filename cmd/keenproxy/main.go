@@ -240,22 +240,37 @@ func serveAPI(ctx context.Context, cfg *model.Config, d managementDaemon, update
 		Handler:           management.Handler(),
 		ReadHeaderTimeout: 10 * time.Second,
 	}
-	ln, err := net.Listen("tcp", srv.Addr)
-	if err != nil {
-		return err
-	}
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
-	// The OpenWrt service names the luci-app-keenproxy relay socket.
+	// The OpenWrt service names the luci-app-keenproxy relay socket. LuCI does
+	// not depend on api.listen, so the socket starts first and survives a TCP
+	// address that cannot be bound.
 	relay := serveLuCIRelay(os.Getenv("KEENPROXY_LUCI_SOCKET"), management.RelayHandler(), log)
-	go func() {
-		<-ctx.Done()
+	shutdown := func(servers ...*http.Server) {
 		shutdownCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
-		srv.Shutdown(shutdownCtx)
-		if relay != nil {
-			relay.Shutdown(shutdownCtx)
+		for _, s := range servers {
+			if s != nil {
+				s.Shutdown(shutdownCtx)
+			}
 		}
+	}
+	ln, err := net.Listen("tcp", srv.Addr)
+	if err != nil {
+		if relay == nil {
+			return err
+		}
+		log.Error("web interface address unavailable; LuCI keeps working", "addr", cfg.API.Listen, "err", err)
+		if onListening != nil {
+			onListening(ctx)
+		}
+		<-ctx.Done()
+		shutdown(relay)
+		return nil
+	}
+	go func() {
+		<-ctx.Done()
+		shutdown(srv, relay)
 	}()
 	log.Info("web interface", "addr", "http://"+cfg.API.Listen)
 	if onListening != nil {

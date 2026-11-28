@@ -148,7 +148,7 @@ On OpenWrt, omit `-p 222` if SSH uses its default port. Keep the tunnel open and
 
 The Entware configuration is `/opt/etc/keenproxy/config.yaml`. Native OpenWrt uses `/etc/keenproxy/config.yaml`. Back it up privately before editing DNS, interfaces, the listener, or advanced rules. It contains subscription links and connection credentials. KeenProxy reads it at service startup.
 
-**Diagnostics → Configuration** downloads the applied file, checks an edited one without applying it, and applies it after a successful check. If `config.yaml` does not load at startup, KeenProxy starts with the last working configuration (`config.last-good.yaml`, kept at every save) and warns on Overview; managers see the file's problems on the Configuration page. The broken file stays as it is until you save settings; it is then kept as `config.broken.<unix seconds>.yaml`. [Installation paths and service commands](getting-started.md) · [Loopback control API](development.md#control-api)
+**Diagnostics → Configuration** downloads the applied file, checks an edited one without applying it, and applies it after a successful check. A checked file larger than 256 KiB is not shown in the form; KeenProxy keeps it for 15 minutes in the same session, and **Apply** uses it. If `config.yaml` does not load at startup, KeenProxy starts with the last working configuration (`config.last-good.yaml`, kept at every save) and warns on Overview; managers see the file's problems on the Configuration page. The broken file stays as it is until you save settings; it is then kept as `config.broken.<unix seconds>.yaml`. [Installation paths and service commands](getting-started.md) · [Loopback control API](development.md#control-api)
 
 ### Edit and reload YAML { #edit-and-reload-yaml }
 
