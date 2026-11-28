@@ -539,3 +539,14 @@ func TestDiagnosticsExplainsIPv6Interception(t *testing.T) {
 		}
 	}
 }
+
+func TestDiagnosticsWarnsAboutConflictingServices(t *testing.T) {
+	f := &diagnosticsFixture{state: DiagnosticStatus{Started: time.Now(), Core: true, Firewall: true, DNS: true, Conflicts: []string{"mwan3", "podkop"}}}
+	w := diagnosticRequest(diagnosticsHandler(f), http.MethodGet, "/diagnostics", "owner", nil)
+	assertContains(t, w.Body.String(), "Other routing services", "mwan3, podkop", "exclude the devices")
+	f.state.Conflicts = nil
+	w = diagnosticRequest(diagnosticsHandler(f), http.MethodGet, "/diagnostics", "owner", nil)
+	if strings.Contains(w.Body.String(), "Other routing services") {
+		t.Error("conflict row shown without conflicts")
+	}
+}

@@ -40,7 +40,7 @@ wget -qO- https://raw.githubusercontent.com/LokiVPN/keen-proxy/master/tools/boot
 
 With `curl` installed, `curl -fsSL URL | KEENPROXY_PLATFORM=openwrt /bin/sh` works the same way.
 
-The bootstrap warns when `podkop`, `passwall`, `passwall2`, `homeproxy`, `mwan3` or `pbr` is enabled: they can claim the same traffic or routing marks. It also warns when firewall4 flow offloading is active. The update guard still blocks new forwarded connections, but connections offloaded before the update keep their direct path until they close.
+The bootstrap warns when `podkop`, `passwall`, `passwall2`, `homeproxy`, `mwan3` or `pbr` is enabled: they can claim the same traffic or routing marks. **Diagnostics** lists them as well, including after a package installation. It also warns when firewall4 flow offloading is active. The update guard still blocks new forwarded connections, but connections offloaded before the update keep their direct path until they close.
 
 The bootstrap installs `/usr/bin/keenproxy`, enables `/etc/init.d/keenproxy` for boot through procd, and starts the service. procd restarts the daemon if it crashes, up to five times an hour, because its interception rules would otherwise block LAN traffic. After a crash, `/etc/init.d/keenproxy stop` removes the rules the daemon left behind. It verifies checksums and validates the configuration before replacing a running version. A failed startup triggers restoration of the previous files and service. Full and lite builds both embed TrustTunnel; no external helper is needed.
 

@@ -73,6 +73,8 @@ type DiagnosticStatus struct {
 	// IPv6 is on, off or unavailable; IPv6Reason names why it is unavailable.
 	IPv6, IPv6Reason string
 	IPv6LAN          bool // the LAN has routable IPv6 prefixes
+	// Conflicts names enabled services that also intercept or route traffic.
+	Conflicts []string
 }
 
 // DiagnosticProbe carries only the outcome of an allowlisted probe.
