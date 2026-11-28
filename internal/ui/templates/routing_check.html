@@ -1,0 +1,34 @@
+{{define "routing-check"}}{{template "page-start" .}}
+      {{$page := .Check}}
+      <a class="wizard-crumb" href="/routing">
+        <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="m14.5 6-6 6 6 6"/></svg>{{.Text.nav_routing}}
+      </a>
+      <h1>{{.Title}}</h1>
+      <p class="lead wizard-lead">{{.Text.check_lead}}</p>
+      <form class="setup-recheck setup-check" method="get" action="/routing/check">
+        <div class="fld"><label for="check-host">{{.Text.check_host}}</label><input id="check-host" name="q" value="{{$page.Query}}" placeholder="www.youtube.com" required{{if $page.Error}} aria-invalid="true" aria-describedby="check-error"{{end}}></div>
+        <div class="fld"><label for="check-source">{{.Text.check_source}}</label>
+          <select id="check-source" name="source">{{range $page.Sources}}<option value="{{.Target}}"{{if eq .Target $page.Source}} selected{{end}}>{{.Label}}</option>{{end}}</select></div>
+        <button class="btn setup-submit" type="submit">{{.Text.check_run}}</button>
+      </form>
+      {{if $page.Error}}<p id="check-error" class="note" role="alert">{{$page.Error}}</p>{{end}}
+      {{with $page.Result}}
+      <div class="chk-result" role="status">
+        <div class="chk-verdict"><span class="chip {{.ChipClass}}">{{.Chip}}</span><strong>{{.Title}}</strong>{{if .Badge}}<span class="badge {{.BadgeClass}}">{{.Badge}}</span>{{end}}</div>
+        {{if .Detail}}<p class="grp-meta">{{.Detail}}</p>{{end}}
+        {{if .Steps}}
+        <table class="tbl chk-steps">
+          <thead><tr><th></th><th>{{$.Text.check_step}}</th><th>{{$.Text.check_match}}</th><th>{{$.Text.check_result}}</th></tr></thead>
+          <tbody>
+            {{range .Steps}}
+            <tr class="{{if .Decides}}hit{{else}}skip{{end}}"><td>{{.Number}}</td><td>{{.Name}}</td><td class="mono">{{if .Entry}}{{.Entry}}{{else}}—{{end}}</td><td{{if .ResultClass}} class="{{.ResultClass}}"{{end}}>{{.Result}}</td></tr>
+            {{end}}
+          </tbody>
+        </table>
+        {{end}}
+        {{if .Note}}<p class="hint">{{.Note}}</p>{{end}}
+        <p class="hint">{{$.Text.check_hint}}</p>
+      </div>
+      {{if .GroupURL}}<div class="row-btns"><a href="{{.GroupURL}}">{{$.Text.check_open_group}}</a></div>{{end}}
+      {{end}}
+{{template "page-end" .}}{{end}}

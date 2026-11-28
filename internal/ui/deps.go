@@ -33,6 +33,8 @@ type Deps interface {
 	// GroupOverlaps compares cfg's groups with each other and with the
 	// applied provider groups of its rules source.
 	GroupOverlaps(cfg *model.Config) []GroupOverlap
+	// CheckAddress follows the applied routing for host from source.
+	CheckAddress(source netip.Addr, host string) AddressCheck
 	TrafficSeries() []stats.Point
 	RefreshSubscription(id, revision string) error
 	CheckSubscription(source, node, revision string) error
@@ -107,6 +109,21 @@ type RoutingRules struct {
 type RoutingRule struct {
 	Key, GroupKey, Action, Kind, Source, Unavailable string
 	LiteralCount                                     int
+}
+
+// AddressCheck is the routing decision for a name or address: Mode is the
+// source's policy mode, Target "" for direct or "block", Missing the provider
+// groups without data the check could not use.
+type AddressCheck struct {
+	Mode, Target string
+	Missing      int
+	Steps        []AddressStep
+}
+
+// AddressStep is one matching routing step (see compile.CheckStep).
+type AddressStep struct {
+	Group, Entry, Target              string
+	Provider, Decides, Off, Remaining bool
 }
 
 // GroupOverlap reports names a configured group shares with another group

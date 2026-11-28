@@ -516,6 +516,9 @@ func TestSetupEnableReportsAppliedButUnsaved(t *testing.T) {
 
 type setupFixture struct {
 	overlaps []GroupOverlap
+	check    AddressCheck
+	checked  []string
+	devices  []DiscoveredDevice
 	Deps
 	cfg                         *model.Config
 	preview                     SetupPreview
@@ -530,11 +533,15 @@ type setupFixture struct {
 func (f *setupFixture) Config() *model.Config { return f.cfg.Clone() }
 
 func (*setupFixture) OverviewStatus() OverviewStatus       { return OverviewStatus{} }
-func (*setupFixture) Devices() []DiscoveredDevice          { return nil }
+func (f *setupFixture) Devices() []DiscoveredDevice        { return f.devices }
 func (*setupFixture) Subscriptions() []AppliedSubscription { return nil }
 func (*setupFixture) ProviderRules() RoutingRules          { return RoutingRules{} }
 func (f *setupFixture) GroupOverlaps(cfg *model.Config) []GroupOverlap {
 	return f.overlaps
+}
+func (f *setupFixture) CheckAddress(source netip.Addr, host string) AddressCheck {
+	f.checked = append(f.checked, source.String()+" "+host)
+	return f.check
 }
 func (*setupFixture) TrafficSeries() []stats.Point { return nil }
 

@@ -32,6 +32,7 @@ type managementDaemon interface {
 	RoutingStatus() daemon.RoutingStatus
 	ProviderRules() (compile.ProviderRules, *model.ProviderRulesSettings, daemon.ProviderRulesState)
 	GroupOverlaps(*model.Config) []compile.GroupOverlap
+	CheckAddress(netip.Addr, string) compile.AddressCheck
 	Subscriptions() []daemon.SubscriptionStatus
 	TrafficSeries() []stats.Point
 	RefreshSubscriptionIfCurrent(id, revision string) error
@@ -442,6 +443,16 @@ func (d uiDeps) GroupOverlaps(cfg *model.Config) []ui.GroupOverlap {
 	out := make([]ui.GroupOverlap, 0, len(found))
 	for _, o := range found {
 		out = append(out, ui.GroupOverlap{Group: o.Group, Other: o.Other, Example: o.Example, Provider: o.Provider, Wins: o.Wins, Count: o.Count})
+	}
+	return out
+}
+
+func (d uiDeps) CheckAddress(source netip.Addr, host string) ui.AddressCheck {
+	check := d.daemon.CheckAddress(source, host)
+	out := ui.AddressCheck{Mode: string(check.Mode), Target: check.Target, Missing: check.Missing}
+	for _, step := range check.Steps {
+		out.Steps = append(out.Steps, ui.AddressStep{Group: step.Group, Entry: step.Entry, Target: step.Target,
+			Provider: step.Provider, Decides: step.Decides, Off: step.Off, Remaining: step.Remaining})
 	}
 	return out
 }

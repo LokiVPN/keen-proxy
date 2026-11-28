@@ -59,6 +59,7 @@ func New(deps Deps, opts Options) http.Handler {
 	mux.HandleFunc("GET /routing", p.routingGet)
 	mux.HandleFunc("POST /routing", p.routingPost)
 	mux.HandleFunc("GET /fragments/routing/rules", p.routingRulesFragment)
+	mux.HandleFunc("GET "+routingCheckPath, p.routingCheckGet)
 	mux.HandleFunc("GET "+groupNewPath, p.groupNewGet)
 	mux.HandleFunc("POST "+groupNewPath+"/catalog", p.groupNewCatalogPost)
 	mux.HandleFunc("POST "+groupNewPath+"/own", p.groupNewOwnPost)

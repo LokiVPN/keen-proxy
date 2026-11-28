@@ -37,6 +37,7 @@ type pageData struct {
 	Routing                 *routingPage
 	Group                   *groupPage
 	GroupNew                *groupNewPage
+	Check                   *checkPage
 	Devices                 *devicesPage
 	Connections             *connectionsPage
 	ConnectionDetail        *connectionDetailPage
