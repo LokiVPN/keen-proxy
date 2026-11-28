@@ -70,13 +70,21 @@ start_daemon() {
     daemon=$!
     pids="$pids $daemon"
 }
+# Wait for the relay socket and for uhttpd to answer at all; LuCI answers an
+# anonymous request with 403, which still proves it runs.
 wait_relay() {
     for i in $(seq 1 30); do
-        [ -S /var/run/keenproxy/luci/relay.sock ] && curl -fsS -o /dev/null http://127.0.0.1/cgi-bin/luci/ 2>/dev/null && return 0
+        if [ -S /var/run/keenproxy/luci/relay.sock ] &&
+            [ "$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1/cgi-bin/luci/)" != 000 ]; then
+            return 0
+        fi
         sleep 1
     done
+    echo "relay socket or uhttpd did not come up" >&2
     return 1
 }
+# Byte count without the padding some wc builds add.
+bytes() { wc -c <"$1" | tr -d ' '; }
 start_daemon
 /usr/sbin/uhttpd -f -h /www -r OpenWrt -x /cgi-bin -t 60 -T 30 -p 127.0.0.1:80 & pids="$pids $!"
 
@@ -117,10 +125,11 @@ fail() { echo "FAIL: $*" >&2; exit 1; }
 curl -s -b "$jar" -D /tmp/h -o /dev/null "$base/routing"
 grep -qi '^cache-control: no-store' /tmp/h || fail "wrapped page is cacheable"
 code=$(curl -s -b "$jar" -D /tmp/h -o /tmp/bundle.zip -w '%{http_code}' "$base/diagnostics/bundle.zip")
-size=$(wc -c </tmp/bundle.zip)
+size=$(bytes /tmp/bundle.zip)
 [ "$code" = 200 ] && grep -qi "^content-length: $size" /tmp/h || fail "support archive HTTP $code, $size bytes, headers $(tr -d '\r' </tmp/h)"
 # A whole ZIP ends with its end-of-central-directory record.
-[ "$(tail -c 22 /tmp/bundle.zip | head -c 4 | od -An -c | tr -d ' ')" = 'PK00506' ] || fail "support archive is cut"
+[ "$(ucode -e 'import { readfile } from "fs"; let z = readfile("/tmp/bundle.zip"); print(substr(z, length(z) - 22, 4) == "PK\x05\x06" ? "whole" : "cut");')" = whole ] ||
+    fail "support archive is cut"
 echo "no-store and archive: ok"
 
 # Uploads over the relay limit get 413, not "not running".
@@ -130,9 +139,9 @@ code=$(curl -s -b "$jar" -o /dev/null -w '%{http_code}' -F "rev=$rev" -F file=@/
 [ "$code" = 413 ] || fail "9 MB upload returned HTTP $code, want 413"
 
 # A valid file of about 1 MB checks inside LuCI and applies from the kept copy.
-{ cat /tmp/config.yaml; i=0; while [ $i -lt 15000 ]; do echo "# padding line $i with \"quotes\" & <brackets>"; i=$((i + 1)); done; } >/tmp/large.yaml
+{ cat /tmp/config.yaml; i=0; while [ $i -lt 21000 ]; do echo "# padding line $i with \"quotes\" & <brackets>"; i=$((i + 1)); done; } >/tmp/large.yaml
 code=$(curl -s -b "$jar" -o /tmp/check.html -w '%{http_code}' -F "rev=$rev" -F file=@/tmp/large.yaml -F yaml= -F action=check "$base/diagnostics/config")
-[ "$code" = 200 ] && [ "$(wc -c </tmp/check.html)" -lt 200000 ] || fail "1 MB check returned HTTP $code with $(wc -c </tmp/check.html) bytes"
+[ "$code" = 200 ] && [ "$(bytes /tmp/check.html)" -lt 200000 ] || fail "1 MB check returned HTTP $code with $(bytes /tmp/check.html) bytes"
 checked=$(sed -n 's/.*name="checked" value="\([^"]*\)".*/\1/p' /tmp/check.html | head -n 1)
 code=$(curl -s -b "$jar" -o /dev/null -w '%{http_code}' -F "rev=$rev" -F "checked=$checked" -F yaml= -F action=apply "$base/diagnostics/config")
 [ "$code" = 303 ] || fail "applying the kept 1 MB file returned HTTP $code"

@@ -306,7 +306,8 @@ controller. The controller then:
   bare LF that uhttpd 24.10 passes to CGI, gets `400`;
 - forwards `Accept`, `Content-Type`, the LuCI language as
   `Accept-Language`, only `keenproxy_*` cookies, and the relay headers below;
-- limits request bodies to 8 MiB (`413` beyond), response headers to 64 KiB,
+- limits request bodies to 8 MiB (`413` beyond, after reading and dropping
+  up to 64 MiB so the browser gets the answer), response headers to 64 KiB,
   wrapped pages to 4 MiB (a larger page gets its own error message) and
   downloads without a declared length to 32 MiB. uhttpd stops a LuCI request
   60 s after it starts, whatever it has sent, so the whole exchange with the

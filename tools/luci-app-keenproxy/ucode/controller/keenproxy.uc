@@ -21,6 +21,7 @@ const RELAY_SOCKET = RELAY_DIR + '/relay.sock';
 // the whole exchange with the daemon must end before that.
 const DEADLINE_S = 50;
 const MAX_BODY = 8 * 1024 * 1024;	// request bodies (configuration uploads)
+const MAX_DRAIN = 64 * 1024 * 1024;	// oversized bodies read and dropped before 413
 const MAX_HEAD = 64 * 1024;		// response status line and headers
 const MAX_PAGE = 4 * 1024 * 1024;	// HTML pages wrapped in the theme
 const MAX_DOWNLOAD = 32 * 1024 * 1024;	// archives spooled to /tmp without a declared length
@@ -104,25 +105,22 @@ function daemon_path(base) {
 	return path + query;
 }
 
-// Read the request body, or return an HTTP status when it cannot be read.
+// Read the request body, or return 413 when it is too large. An oversized
+// body is still read and dropped, up to MAX_DRAIN: answering before the
+// client finished sending makes uhttpd reset the connection, and the browser
+// would show a network error instead of the 413 page.
 function read_body() {
 	let declared = +(http.getenv('CONTENT_LENGTH') ?? 0);
-
-	if (declared > MAX_BODY)
-		return 413;
-
 	let chunks = [], size = 0, chunk;
 
-	while ((chunk = http.input()) != null && chunk != '') {
+	while (size <= MAX_DRAIN && (chunk = http.input()) != null && chunk != '') {
 		size += length(chunk);
 
-		if (size > MAX_BODY)
-			return 413;
-
-		push(chunks, chunk);
+		if (size <= MAX_BODY && declared <= MAX_BODY)
+			push(chunks, chunk);
 	}
 
-	return join('', chunks);
+	return (size > MAX_BODY || declared > MAX_BODY) ? 413 : join('', chunks);
 }
 
 // Upstream is one HTTP/1.1 exchange on a fresh socket. The reader buffers
