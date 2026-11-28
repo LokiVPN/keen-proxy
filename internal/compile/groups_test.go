@@ -23,7 +23,7 @@ func TestOverriddenProviderGroupsComeFirst(t *testing.T) {
 	for domain, want := range map[string]string{
 		"video.example":    "fi",
 		"ads.example":      "fi", // block by default
-		"www.both.example": "fi",     // the chosen literals win over the direct default
+		"www.both.example": "fi", // the chosen literals win over the direct default
 		"direct.example":   "fi",
 		"bank.example":     "direct", // own groups still come first
 	} {

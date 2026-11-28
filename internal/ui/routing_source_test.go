@@ -21,7 +21,7 @@ func TestRoutingChangesSourceAndResetsRuleSwitches(t *testing.T) {
 	page := setupRequest(h, "/routing", nil)
 	form := url.Values{
 		"rev": {formField(t, page.Body.String(), "rev")}, "mode": {"provider"}, "source": {"sub2"},
-		"rule": {key}, "own-direct": {"new-direct.example"}, "remaining": {"vpn"},
+		"rule": {key}, "group": {"additional"}, "group_target:additional": {"direct"}, "remaining": {"vpn"},
 	}
 	form.Set("review_source", "1")
 	review := setupRequest(h, "/routing", form)
@@ -34,7 +34,7 @@ func TestRoutingChangesSourceAndResetsRuleSwitches(t *testing.T) {
 	want := f.Config()
 	want.ProviderRules.Source, want.ProviderRules.Disabled = "sub2", nil
 	want.Networks[0].Default = want.Networks[0].Target
-	want.Groups[1].Entries = []string{"new-direct.example"}
+	want.Groups[2].Target, want.Groups[2].Disabled = model.TargetDirect, true
 	post := setupRequest(h, "/routing", form)
 	if post.Code != http.StatusSeeOther || post.Header().Get("Location") != "/routing" || f.applies != 1 || !reflect.DeepEqual(f.Config(), want) {
 		t.Fatalf("source save returned HTTP %d, %d applies, rules %+v", post.Code, f.applies, f.cfg.ProviderRules)
@@ -52,19 +52,23 @@ func TestRoutingChangesSourceAndResetsRuleSwitches(t *testing.T) {
 	}
 }
 
+// draftedOff is a group row switched off in a re-rendered draft.
+const draftedOff = `name="group_on" value="additional" aria-label="additional"`
+
 func TestRoutingReviewsWithholdingForTheSelectedSource(t *testing.T) {
 	f := newRoutingFixture()
 	addSecondSubscription(f.overviewFixture)
 	f.subs[1].RulesWithheld = true
 	before := f.Config()
 	h := New(f, setupTestOptions(RoleManage))
-	form := url.Values{"rev": {Revision(before)}, "source": {"sub2"}, "mode": {"provider"}, "own-direct": {"draft.example"}}
+	form := url.Values{"rev": {Revision(before)}, "source": {"sub2"}, "mode": {"provider"},
+		"group": {"additional"}, "group_target:additional": {"direct"}}
 	post := setupRequest(h, "/routing", form)
 	if post.Code != http.StatusUnprocessableEntity || f.applies != 0 || !reflect.DeepEqual(f.Config(), before) {
 		t.Fatalf("withheld source returned HTTP %d with %d applies", post.Code, f.applies)
 	}
 	assertContains(t, post.Body.String(), `value="sub2" selected`, `id="routing-mode-provider" required disabled`,
-		"The provider does not supply routing rules.", "draft.example")
+		"The provider does not supply routing rules.", draftedOff, `<option value="direct" selected>`)
 
 	// A dormant source can be saved even if it offers no rules.
 	form.Set("mode", "own")
@@ -79,12 +83,13 @@ func TestRoutingReviewsWithholdingForTheSelectedSource(t *testing.T) {
 	form.Set("rev", Revision(f.Config()))
 	form.Set("source", "sample")
 	form.Set("review_source", "1")
-	form.Set("own-direct", "still-staged.example")
+	form.Set("group_on", "additional")
 	post = setupRequest(h, "/routing", form)
 	if post.Code != http.StatusOK || f.applies != 1 || f.cfg.ProviderRules.Source != "sub2" {
 		t.Fatalf("source review returned HTTP %d and applied changes", post.Code)
 	}
-	assertContains(t, post.Body.String(), `value="sample" selected`, `id="routing-mode-provider" required>`, "still-staged.example")
+	assertContains(t, post.Body.String(), `value="sample" selected`, `id="routing-mode-provider" required>`,
+		`name="group_on" value="additional" checked`)
 }
 
 func TestRoutingSavesListEditsAfterWithheldRulesReturn(t *testing.T) {
@@ -105,13 +110,14 @@ func TestRoutingSavesListEditsAfterWithheldRulesReturn(t *testing.T) {
 	// The disabled radio contributes no mode field to this form.
 	form := url.Values{
 		"rev": {formField(t, body, "rev")}, "source": {"sample"},
-		"own-vpn": {"vpn-edit.example"}, "own-direct": {"direct-edit.example"},
+		"group": {"own-vpn", "own-direct"}, "group_on": {"own-direct"},
+		"group_target:own-vpn": {"vpn"}, "group_target:own-direct": {"block"},
 	}
 	f.rules = RoutingRules{Source: "sample", State: "ready", HasProfile: true}
 	f.subs[0].RulesWithheld = false
 	want := f.Config()
-	want.Groups[0].Entries = []string{"vpn-edit.example"}
-	want.Groups[1].Entries = []string{"direct-edit.example"}
+	want.Groups[0].Target, want.Groups[0].Disabled = model.TargetVPN, true
+	want.Groups[1].Target = model.TargetBlock
 	post := setupRequest(h, "/routing", form)
 	if post.Code != http.StatusSeeOther || f.applies != 1 || !reflect.DeepEqual(f.Config(), want) {
 		t.Fatalf("list save after rules returned got HTTP %d and %d applies", post.Code, f.applies)

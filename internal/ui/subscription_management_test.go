@@ -364,7 +364,7 @@ func TestSubscriptionManagementRemovesTrialAfterAnUnrelatedListSave(t *testing.T
 	f.cfg.Networks[0].Target, f.cfg.Networks[0].Default = "old", model.TargetDirect
 	f.cfg.Groups[0].Target = "old"
 	want := f.Config()
-	want.Groups[1].Entries = []string{"exception.example"}
+	want.Groups[1].Target = model.TargetBlock
 	h := New(f, setupTestOptions(RoleManage))
 	start := setupRequest(h, "/connections", nil)
 	assertContains(t, start.Body.String(), `href="/setup"`)
@@ -379,7 +379,7 @@ func TestSubscriptionManagementRemovesTrialAfterAnUnrelatedListSave(t *testing.T
 	assertContains(t, page.Body.String(), `value="`+trial+`" selected`, `name="mode" value="own" id="routing-mode-own" required checked`)
 	post := setupRequest(h, "/routing", url.Values{
 		"rev": {formField(t, page.Body.String(), "rev")}, "mode": {"own"}, "source": {trial},
-		"own-direct": {"exception.example"},
+		"group": {want.Groups[1].ID}, "group_on": {want.Groups[1].ID}, "group_target:" + want.Groups[1].ID: {"block"},
 	})
 	if post.Code != http.StatusSeeOther || f.cfg.ProviderRules != nil {
 		t.Fatalf("site-list save returned HTTP %d and rules %+v", post.Code, f.cfg.ProviderRules)

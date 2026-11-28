@@ -30,6 +30,9 @@ type Deps interface {
 	Devices() []DiscoveredDevice
 	Subscriptions() []AppliedSubscription
 	ProviderRules() RoutingRules
+	// GroupOverlaps compares cfg's groups with each other and with the
+	// applied provider groups of its rules source.
+	GroupOverlaps(cfg *model.Config) []GroupOverlap
 	TrafficSeries() []stats.Point
 	RefreshSubscription(id, revision string) error
 	CheckSubscription(source, node, revision string) error
@@ -100,9 +103,19 @@ type RoutingRules struct {
 }
 
 // RoutingRule describes one switchable category or one list of literals.
+// GroupKey identifies its provider group for provider_rules.overrides.
 type RoutingRule struct {
-	Key, Action, Kind, Source, Unavailable string
-	LiteralCount                           int
+	Key, GroupKey, Action, Kind, Source, Unavailable string
+	LiteralCount                                     int
+}
+
+// GroupOverlap reports names a configured group shares with another group
+// or a provider group (Provider, keyed by GroupKey), and whether the
+// configured group decides them.
+type GroupOverlap struct {
+	Group, Other, Example string
+	Provider, Wins        bool
+	Count                 int
 }
 
 // SetupPreview contains display data from a checked subscription.

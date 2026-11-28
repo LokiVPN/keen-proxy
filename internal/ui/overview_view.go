@@ -329,8 +329,8 @@ func routingSummary(cfg *model.Config, network *model.Network, main connectionSe
 	}
 	count := 0
 	for _, group := range cfg.Groups {
-		if group.Name == "own-vpn" || group.Name == "own-direct" {
-			count += len(group.Entries)
+		if !group.Disabled {
+			count++
 		}
 	}
 	details = append(details, fmt.Sprintf(text["overview_own_count"], count))

@@ -515,6 +515,7 @@ func TestSetupEnableReportsAppliedButUnsaved(t *testing.T) {
 }
 
 type setupFixture struct {
+	overlaps []GroupOverlap
 	Deps
 	cfg                         *model.Config
 	preview                     SetupPreview
@@ -532,7 +533,10 @@ func (*setupFixture) OverviewStatus() OverviewStatus       { return OverviewStat
 func (*setupFixture) Devices() []DiscoveredDevice          { return nil }
 func (*setupFixture) Subscriptions() []AppliedSubscription { return nil }
 func (*setupFixture) ProviderRules() RoutingRules          { return RoutingRules{} }
-func (*setupFixture) TrafficSeries() []stats.Point         { return nil }
+func (f *setupFixture) GroupOverlaps(cfg *model.Config) []GroupOverlap {
+	return f.overlaps
+}
+func (*setupFixture) TrafficSeries() []stats.Point { return nil }
 
 func (f *setupFixture) PreviewSubscription(_ context.Context, source subscription.Source) SetupPreview {
 	f.checks++

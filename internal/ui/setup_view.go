@@ -33,7 +33,7 @@ type setupResult struct {
 	// RemainingHint tells where a new setup sends remaining traffic: as the
 	// provider profile says, or through the VPN without a profile.
 	RemainingHint string
-	Actions                                    []setupAction
+	Actions       []setupAction
 }
 
 type setupAction struct {
@@ -183,20 +183,7 @@ func setupRemaining(expiry, now time.Time, lang string) string {
 	}
 	text := translations[lang]
 	days := int(math.Ceil(expiry.Sub(now).Hours() / 24))
-	key := "setup_days_many"
-	if lang == "ru" {
-		if digit := days % 100; digit < 11 || digit > 14 {
-			switch days % 10 {
-			case 1:
-				key = "setup_days_one"
-			case 2, 3, 4:
-				key = "setup_days_few"
-			}
-		}
-	} else if days == 1 {
-		key = "setup_days_one"
-	}
-	return setupDate(expiry, text) + ", " + fmt.Sprintf(text[key], days)
+	return setupDate(expiry, text) + ", " + plural(lang, "setup_days", days)
 }
 
 func setupTraffic(usage *subscription.Usage, lang string) string {
