@@ -104,6 +104,14 @@ class PackageTest(unittest.TestCase):
                                     capture_output=True, text=True, timeout=5)
             self.assertEqual(result.returncode, 0, (machine, result.stderr))
 
+    def test_arch_selection_builds_only_those_packages(self):
+        for name in self.dist.glob('*-linux-mipsle'):
+            name.unlink()
+        result = self.build('--arch', 'arm64')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(sorted(p.name for p in self.out.iterdir()),
+                         ['keenproxy-lite_1.2.3_arm64.ipk', 'keenproxy_1.2.3_arm64.ipk'])
+
     def test_release_tag_and_missing_binary_are_checked(self):
         (self.dist / 'keenproxy-linux-mipsle').unlink()
         result = self.build()

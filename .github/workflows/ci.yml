@@ -206,6 +206,56 @@ jobs:
           cache-dependency-path: go.sum
       - run: make integration-luci
 
+  # Boots stock OpenWrt images with their own kernel, procd and fw4, installs
+  # the lite ipk/apk with its feed dependencies, and checks a LAN client.
+  openwrt-qemu:
+    name: OpenWrt QEMU (${{ matrix.release }}, ${{ matrix.target }})
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {release: 24.10.5, target: x86_64, arch: amd64, runner: ubuntu-24.04}
+          - {release: 25.12.6, target: x86_64, arch: amd64, runner: ubuntu-24.04}
+          - {release: 24.10.5, target: aarch64, arch: arm64, runner: ubuntu-24.04-arm}
+          - {release: 25.12.6, target: aarch64, arch: arm64, runner: ubuntu-24.04-arm}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - name: Read pinned Go version
+        id: go-version
+        run: |
+          version=$(awk '$1 == "go" {print $2}' go.mod)
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7
+        with:
+          go-version: ${{ steps.go-version.outputs.version }}
+          cache-dependency-path: go.sum
+      - name: Install QEMU
+        run: |
+          sudo apt-get -qq update
+          sudo apt-get -qq install -y --no-install-recommends qemu-system-x86 qemu-system-arm qemu-efi-aarch64 >/dev/null
+          if [ -e /dev/kvm ]; then sudo chmod 666 /dev/kvm; fi
+      - name: Build the lite packages
+        env:
+          ARCH: ${{ matrix.arch }}
+        run: |
+          # Make expands its own variable in the tag report.
+          # shellcheck disable=SC2016
+          tags=$(make -s --eval='print-lite:;@echo $(LITE_TAGS)' print-lite)
+          mkdir -p dist qemu-packages
+          CGO_ENABLED=0 GOOS=linux GOARCH="$ARCH" go build -tags "$tags" -trimpath -ldflags "-s -w" -o "dist/keenproxy-lite-linux-$ARCH" ./cmd/keenproxy
+          # The builder packages both variants; only lite is installed here.
+          cp "dist/keenproxy-lite-linux-$ARCH" "dist/keenproxy-linux-$ARCH"
+          cp tools/keenproxy.openwrt dist/
+          sh tools/openwrt/package.sh "v$(cat version.txt)" --arch "$ARCH"
+          cp dist/keenproxy-lite_* qemu-packages/
+          if ls dist/luci-app-keenproxy_* >/dev/null 2>&1; then cp dist/luci-app-keenproxy_* qemu-packages/; fi
+      - name: Boot OpenWrt and test the package
+        run: python3 -B test/openwrt/qemu.py --release "${{ matrix.release }}" --target "${{ matrix.target }}" --packages qemu-packages
+
   # Pull requests scan only their own commits. The default branch and release
   # tags scan all reachable commits. tools/scan-secrets.sh pins the MIT gitleaks binary;
   # gitleaks-action requires an organization license and stops after 30 commits.

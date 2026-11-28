@@ -164,10 +164,11 @@ class Package:
             subprocess.run(command, check=True)
 
 
-def daemon_packages(version, dist):
+def daemon_packages(version, dist, arches):
     packages = []
     controller = (dist / 'keenproxy.openwrt').read_bytes()
-    for arch, (machines, byte_order) in TARGETS.items():
+    for arch in arches:
+        machines, byte_order = TARGETS[arch]
         for name, variant, prefix, other in (('keenproxy', 'full', 'keenproxy', 'keenproxy-lite'),
                                              ('keenproxy-lite', 'lite', 'keenproxy-lite', 'keenproxy')):
             binary = dist / f'{prefix}-linux-{arch}'
@@ -204,6 +205,8 @@ def main():
     parser.add_argument('--out', required=True, type=Path)
     parser.add_argument('--luci', type=Path, help='tools/luci-app-keenproxy, when the release has it')
     parser.add_argument('--apk', action='store_true', help='also build apk v3 packages with apk mkpkg')
+    parser.add_argument('--arch', action='append', choices=sorted(TARGETS),
+                        help='build only these release architectures (repeatable); default: all')
     args = parser.parse_args()
     match = re.fullmatch(r'v?(\d+\.\d+\.\d+)', args.version)
     if not match:
@@ -213,7 +216,7 @@ def main():
     if args.apk and not apk_tool:
         sys.exit('apk-tools 3 is required for --apk')
     args.out.mkdir(parents=True, exist_ok=True)
-    built = [(f'{p.name}_{version}_{arch}', p) for arch, p in daemon_packages(version, args.dist)]
+    built = [(f'{p.name}_{version}_{arch}', p) for arch, p in daemon_packages(version, args.dist, args.arch or TARGETS)]
     if args.luci:
         built.append((f'luci-app-keenproxy_{version}_all', luci_package(version, args.luci)))
     for stem, package in built:
