@@ -110,7 +110,10 @@ class VM:
                   '-device', 'virtio-blk-pci,drive=disk,bootindex=0',
                   '-netdev', lan, '-device', 'virtio-net-pci,netdev=lan',
                   '-netdev', 'user,id=wan', '-device', 'virtio-net-pci,netdev=wan',
-                  '-serial', f'tcp:127.0.0.1:{self.serial_port},server=on,wait=off']
+                  # The console log shows what the VM did when SSH does not answer.
+                  '-chardev', f'socket,id=console,host=127.0.0.1,port={self.serial_port},server=on,wait=off,'
+                  f'logfile={self.work / "serial.log"}',
+                  '-serial', 'chardev:console']
         if self.args.target == 'x86_64':
             return ['qemu-system-x86_64', *common]
         firmware = next((Path(p) for p in AARCH64_FIRMWARE if Path(p).exists()), None)
@@ -168,7 +171,8 @@ class VM:
         return self.ssh(script, **kwargs).stdout.decode(errors='replace').strip()
 
     def wait_ssh(self):
-        deadline = time.time() + self.args.boot_timeout
+        # A reboot under emulation repeats the UEFI and kernel start.
+        deadline = time.time() + 2 * self.args.boot_timeout
         while time.time() < deadline:
             if self.ssh('true', check=False, timeout=20).returncode == 0:
                 return
@@ -295,9 +299,10 @@ def main():
                     print(vm.out('logread | tail -60', check=False, timeout=60), file=sys.stderr)
                 except subprocess.TimeoutExpired:
                     pass
-                console = Path(tmp) / 'console.log'
-                if console.exists():
-                    print(console.read_bytes()[-4000:].decode(errors='replace'), file=sys.stderr)
+                for name in ('console.log', 'serial.log'):
+                    console = Path(tmp) / name
+                    if console.exists():
+                        print(f'--- {name}', console.read_bytes()[-6000:].decode(errors='replace'), sep='\n', file=sys.stderr)
             sys.exit(1)
         finally:
             vm.stop()
