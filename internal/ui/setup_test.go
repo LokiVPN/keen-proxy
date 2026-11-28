@@ -76,6 +76,7 @@ func TestSetupCheckStates(t *testing.T) {
 		status    int
 		ready     bool
 		want      []string
+		absent    []string
 	}{
 		{
 			name: "ready", url: setupTestURL, status: http.StatusOK, ready: true,
@@ -88,13 +89,14 @@ func TestSetupCheckStates(t *testing.T) {
 				},
 			},
 			want: []string{"Test provider", "Active", "0 of 200 GB", "2: Node A, Node B", "Example routing", "Sites: 2", "ru", "Message from Test provider", "Scheduled maintenance",
-				"Provider profile default: through the VPN.", "Provider rules are pending evaluation.", "KeenProxy evaluates these rules when you enable the subscription.",
-				"Remaining traffic goes directly by default."},
+				"Provider rules are pending evaluation.", "KeenProxy evaluates these rules when you enable the subscription.",
+				"The provider sends remaining traffic through the VPN. KeenProxy does the same; you can change it under Routing."},
+			absent: []string{"Provider profile default", "Remaining traffic goes directly"},
 		},
 		{
 			name: "withheld", url: setupTestURL, status: http.StatusOK, ready: true,
 			preview: SetupPreview{State: subscription.StateReady, NodeCount: 1, RulesState: "withheld"},
-			want:    []string{"The provider does not supply routing rules.", "Remaining traffic goes directly by default."},
+			want:    []string{"The provider does not supply routing rules.", "Remaining traffic goes through the VPN; you can change it under Routing."},
 		},
 		{
 			name: "malformed profile", url: setupTestURL, status: http.StatusOK, ready: true,
@@ -141,6 +143,11 @@ func TestSetupCheckStates(t *testing.T) {
 			assertPageHeaders(t, w.Result(), "en")
 			body := w.Body.String()
 			assertContains(t, body, tc.want...)
+			for _, text := range tc.absent {
+				if strings.Contains(body, text) {
+					t.Errorf("setup shows %q", text)
+				}
+			}
 			if hasEnable := strings.Contains(body, `action="/setup/enable"`); hasEnable != tc.ready {
 				t.Errorf("enable form present %t, want %t", hasEnable, tc.ready)
 			}
@@ -252,7 +259,7 @@ func TestSetupEnableFirstRunAndFlash(t *testing.T) {
 		Subscriptions: []subscription.Source{{ID: "main", URL: setupTestURL, SendHWID: true}},
 		Networks: []model.Network{{
 			Name: "Home", CIDR: "192.168.7.0/24", Mode: model.ModeSplit,
-			Target: "subscription:main:auto", Default: model.TargetDirect,
+			Target: "subscription:main:auto", Default: model.DefaultProfile,
 		}},
 		ProviderRules: &model.ProviderRulesSettings{Source: "main"},
 	}

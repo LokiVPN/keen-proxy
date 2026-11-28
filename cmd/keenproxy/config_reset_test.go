@@ -539,7 +539,7 @@ func TestResetRoutesLANThroughSubscription(t *testing.T) {
 	if asked != "br1" {
 		t.Fatalf("looked up interface %q, want the LAN interface br1", asked)
 	}
-	want := []model.Network{{Name: "Home", CIDR: "192.168.7.0/24", Mode: model.ModeSplit, Target: "subscription:provider:auto", Default: model.TargetDirect}}
+	want := []model.Network{{Name: "Home", CIDR: "192.168.7.0/24", Mode: model.ModeSplit, Target: "subscription:provider:auto", Default: model.DefaultProfile}}
 	if !slices.Equal(cfg.Networks, want) || cfg.ActiveProviderRules() == nil || cfg.ProviderRules.Source != "provider" {
 		t.Errorf("networks %+v, provider rules %+v", cfg.Networks, cfg.ProviderRules)
 	}
@@ -572,8 +572,14 @@ func TestResetRoutesLANThroughSubscription(t *testing.T) {
 				final, _ = rule["outbound"].(string)
 			}
 		}
-		if final != model.TargetDirect {
-			t.Errorf("GlobalProxy %t: LAN default goes to %q, want direct", global, final)
+		// The default follows the provider profile: the subscription when it
+		// says GlobalProxy true, direct otherwise.
+		want := model.TargetDirect
+		if global {
+			want = "subscription:provider:auto"
+		}
+		if final != want {
+			t.Errorf("GlobalProxy %t: LAN default goes to %q, want %q", global, final, want)
 		}
 	}
 }

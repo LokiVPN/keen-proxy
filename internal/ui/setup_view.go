@@ -30,6 +30,9 @@ type setupResult struct {
 	Active, HasRouting                         bool
 	Token, Expiry, Traffic, Servers            string
 	Announce, RouteName, RouteHint, RulesState string
+	// RemainingHint tells where a new setup sends remaining traffic: as the
+	// provider profile says, or through the VPN without a profile.
+	RemainingHint string
 	Actions                                    []setupAction
 }
 
@@ -123,14 +126,15 @@ func (r *setupResult) addRouting(preview SetupPreview, text map[string]string) {
 	case "failed":
 		r.RulesState = text["setup_rules_malformed"]
 	}
+	r.RemainingHint = text["setup_remaining_default"]
 	if preview.Routing == nil {
 		return
 	}
 	r.RouteName = preview.Routing.Name
 	r.HasRouting = true
-	r.RouteHint = text["setup_profile_direct"]
+	r.RouteHint, r.RemainingHint = text["setup_profile_direct"], text["setup_remaining_direct"]
 	if preview.Routing.GlobalProxy {
-		r.RouteHint = text["setup_profile_vpn"]
+		r.RouteHint, r.RemainingHint = text["setup_profile_vpn"], text["setup_remaining_vpn"]
 	}
 	for _, action := range []struct {
 		name string
