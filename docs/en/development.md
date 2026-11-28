@@ -304,6 +304,12 @@ controller wraps it in the LuCI header and footer; fragments, assets,
 downloads and redirects pass through. Buttons and notes carry LuCI
 `cbi-button-*` and `alert-message` classes, which only the LuCI theme styles.
 
+`test/luci/smoke.sh URL ADMIN_PASSWORD [VIEWER_USER VIEWER_PASSWORD]` checks
+an installed system through LuCI: pages inside the frame with prefixed links,
+assets, fragments and downloads, refusal of `/api`, anonymous and cross-site
+requests, a same-site write, and, with viewer credentials, a read-only
+account. Run it only against disposable test routers or VMs.
+
 ## Control API { #control-api }
 
 The HTTP control API serves local processes. A request whose
