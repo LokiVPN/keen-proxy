@@ -105,7 +105,9 @@ class VM:
         native = platform.machine().lower() in ({'x86_64': ('x86_64', 'amd64'), 'aarch64': ('aarch64', 'arm64')}[self.args.target])
         accel = 'kvm' if kvm and native else 'hvf' if sys.platform == 'darwin' and native else 'tcg'
         common = ['-m', '256', '-smp', '2', '-nographic', '-monitor', 'none', '-accel', accel,
-                  '-drive', f'file={self.disk},format=raw,if=virtio',
+                  # bootindex keeps UEFI from trying slow network boot first after a reboot.
+                  '-drive', f'file={self.disk},format=raw,if=none,id=disk',
+                  '-device', 'virtio-blk-pci,drive=disk,bootindex=0',
                   '-netdev', lan, '-device', 'virtio-net-pci,netdev=lan',
                   '-netdev', 'user,id=wan', '-device', 'virtio-net-pci,netdev=wan',
                   '-serial', f'tcp:127.0.0.1:{self.serial_port},server=on,wait=off']
@@ -289,7 +291,13 @@ def main():
         except (Failure, subprocess.TimeoutExpired) as error:
             print(f'FAIL: {error}', file=sys.stderr)
             if vm.process:
-                print(vm.out('logread | tail -60', check=False, timeout=60), file=sys.stderr)
+                try:
+                    print(vm.out('logread | tail -60', check=False, timeout=60), file=sys.stderr)
+                except subprocess.TimeoutExpired:
+                    pass
+                console = Path(tmp) / 'console.log'
+                if console.exists():
+                    print(console.read_bytes()[-4000:].decode(errors='replace'), file=sys.stderr)
             sys.exit(1)
         finally:
             vm.stop()
