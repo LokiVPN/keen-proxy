@@ -1,0 +1,110 @@
+package ui
+
+import (
+	"bytes"
+	"errors"
+	"mime/multipart"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/ordo-systems/keen-proxy/internal/model"
+)
+
+const uploadedConfig = `schema_version: 3
+lan: {interface: br0}
+groups:
+  - name: Work
+    target: direct
+    entries: [work.example]
+`
+
+func TestConfigPageDownloadsChecksAndApplies(t *testing.T) {
+	f := newRoutingFixture()
+	h := New(f, setupTestOptions(RoleManage))
+	page := setupRequest(h, "/diagnostics/config", nil).Body.String()
+	assertContains(t, page, "Configuration", `href="/diagnostics/config.yaml"`, `href="/diagnostics/bundle.zip"`, "Groups: 3, subscriptions: 1")
+
+	download := setupRequest(h, "/diagnostics/config.yaml", nil)
+	if download.Code != http.StatusOK || !strings.Contains(download.Header().Get("Content-Disposition"), "attachment") ||
+		download.Header().Get("Cache-Control") != "no-store" || !strings.Contains(download.Body.String(), "local.example") {
+		t.Fatalf("download returned HTTP %d with headers %v", download.Code, download.Header())
+	}
+
+	rev := Revision(f.Config())
+	invalid := strings.Replace(uploadedConfig, "target: direct", "target: finland", 1)
+	w := setupRequest(h, "/diagnostics/config", url.Values{"rev": {rev}, "action": {"apply"}, "yaml": {invalid}})
+	if w.Code != http.StatusUnprocessableEntity || f.applies != 0 {
+		t.Fatalf("invalid upload returned HTTP %d with %d applies", w.Code, f.applies)
+	}
+	assertContains(t, w.Body.String(), "The file did not pass the check. Problems: 1", "Line 4", `unknown target &#34;finland&#34;`,
+		"Nothing was applied; the current settings keep working.", "target: finland")
+
+	f.checkConfigErr = errors.New("compile: protocol unsupported")
+	w = setupRequest(h, "/diagnostics/config", url.Values{"rev": {rev}, "action": {"check"}, "yaml": {uploadedConfig}})
+	assertContains(t, w.Body.String(), "compile: protocol unsupported")
+	f.checkConfigErr = nil
+
+	w = multipartPost(t, h, "/diagnostics/config", map[string]string{"rev": rev, "action": "check"}, uploadedConfig)
+	if w.Code != http.StatusOK || f.applies != 0 {
+		t.Fatalf("checking a file returned HTTP %d with %d applies", w.Code, f.applies)
+	}
+	assertContains(t, w.Body.String(), "The file passed the check: groups: 1, subscriptions: 0, connections: 0.", "work.example")
+
+	w = setupRequest(h, "/diagnostics/config", url.Values{"rev": {rev}, "action": {"apply"}, "yaml": {uploadedConfig}})
+	if w.Code != http.StatusSeeOther || f.applies != 1 || len(f.cfg.Groups) != 1 || f.cfg.Groups[0].Name != "Work" {
+		t.Fatalf("apply returned HTTP %d with %d applies, groups %+v", w.Code, f.applies, f.cfg.Groups)
+	}
+	if w := setupRequest(h, "/diagnostics/config", url.Values{"rev": {"stale"}, "action": {"apply"}, "yaml": {uploadedConfig}}); w.Code != http.StatusConflict {
+		t.Fatalf("stale apply returned HTTP %d", w.Code)
+	}
+}
+
+func TestConfigPageRespectsTheViewRole(t *testing.T) {
+	f := newRoutingFixture()
+	f.broken = &BrokenConfig{Problems: []model.ConfigProblem{{Line: 7, Text: "groups[2]: unknown target"}}, LastGood: time.Date(2026, 11, 28, 14, 2, 0, 0, time.Local)}
+	view := New(f, setupTestOptions(RoleView))
+	page := setupRequest(view, "/diagnostics/config", nil).Body.String()
+	assertContains(t, page, "The config.yaml file is broken", "November 28, 2026 at 14:02", `<fieldset class="routing-fields" disabled>`)
+	if strings.Contains(page, "unknown target") || strings.Contains(page, `href="/diagnostics/config.yaml"`) {
+		t.Error("a viewer sees the file's problems or the download")
+	}
+	for _, req := range []*http.Request{
+		httptest.NewRequest(http.MethodGet, "/diagnostics/config.yaml", nil),
+	} {
+		w := httptest.NewRecorder()
+		view.ServeHTTP(w, req)
+		if w.Code != http.StatusForbidden {
+			t.Errorf("viewer download returned HTTP %d", w.Code)
+		}
+	}
+	if w := setupRequest(view, "/diagnostics/config", url.Values{"rev": {Revision(f.Config())}, "yaml": {uploadedConfig}}); w.Code != http.StatusForbidden {
+		t.Errorf("viewer POST returned HTTP %d", w.Code)
+	}
+	manage := New(f, setupTestOptions(RoleManage))
+	assertContains(t, setupRequest(manage, "/diagnostics/config", nil).Body.String(), "Line 7", "groups[2]: unknown target")
+	assertContains(t, setupRequest(manage, "/", nil).Body.String(), "The config.yaml file is broken", `href="/diagnostics/config"`)
+}
+
+func multipartPost(t *testing.T, h http.Handler, path string, fields map[string]string, file string) *httptest.ResponseRecorder {
+	t.Helper()
+	var body bytes.Buffer
+	mw := multipart.NewWriter(&body)
+	for k, v := range fields {
+		_ = mw.WriteField(k, v)
+	}
+	part, err := mw.CreateFormFile("file", "config.yaml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, _ = part.Write([]byte(file))
+	_ = mw.Close()
+	req := httptest.NewRequest(http.MethodPost, path, &body)
+	req.Header.Set("Content-Type", mw.FormDataContentType())
+	w := httptest.NewRecorder()
+	h.ServeHTTP(w, req)
+	return w
+}

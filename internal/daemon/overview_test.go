@@ -452,7 +452,8 @@ type overviewTestDeps struct {
 	d *Daemon
 }
 
-func (v overviewTestDeps) Config() *model.Config { return v.d.Config() }
+func (v overviewTestDeps) Config() *model.Config          { return v.d.Config() }
+func (v overviewTestDeps) BrokenConfig() *ui.BrokenConfig { return nil }
 func (v overviewTestDeps) GroupOverlaps(cfg *model.Config) []ui.GroupOverlap {
 	var out []ui.GroupOverlap
 	for _, o := range v.d.GroupOverlaps(cfg) {

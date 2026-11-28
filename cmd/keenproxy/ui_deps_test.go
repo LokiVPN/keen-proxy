@@ -907,7 +907,8 @@ func (d routingSnapshotDaemon) ProviderRules() (compile.ProviderRules, *model.Pr
 	return d.rules, &model.ProviderRulesSettings{Source: "fixture"}, daemon.ProviderRulesPartial
 }
 
-func (d routingSnapshotDaemon) Config() *model.Config { return d.cfg.Clone() }
+func (d routingSnapshotDaemon) Config() *model.Config              { return d.cfg.Clone() }
+func (d routingSnapshotDaemon) BrokenConfig() *daemon.BrokenConfig { return nil }
 func (d routingSnapshotDaemon) GroupOverlaps(*model.Config) []compile.GroupOverlap {
 	return nil
 }

@@ -519,6 +519,9 @@ type setupFixture struct {
 	check    AddressCheck
 	checked  []string
 	devices  []DiscoveredDevice
+	broken   *BrokenConfig
+	// checkConfigErr is what compiling an uploaded configuration reports.
+	checkConfigErr error
 	Deps
 	cfg                         *model.Config
 	preview                     SetupPreview
@@ -539,6 +542,8 @@ func (*setupFixture) ProviderRules() RoutingRules          { return RoutingRules
 func (f *setupFixture) GroupOverlaps(cfg *model.Config) []GroupOverlap {
 	return f.overlaps
 }
+func (f *setupFixture) BrokenConfig() *BrokenConfig     { return f.broken }
+func (f *setupFixture) CheckConfig(*model.Config) error { return f.checkConfigErr }
 func (f *setupFixture) CheckAddress(source netip.Addr, host string) AddressCheck {
 	f.checked = append(f.checked, source.String()+" "+host)
 	return f.check

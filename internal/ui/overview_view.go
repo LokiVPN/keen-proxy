@@ -26,6 +26,7 @@ type overviewPage struct {
 	Routing, RoutingDetail       string
 	Devices, NewDevices          string
 	RulesWarning                 *rulesWarning
+	BrokenConfig                 string
 }
 
 type overviewChip struct{ Label, Class string }
@@ -62,6 +63,7 @@ func (p pages) renderOverview(w http.ResponseWriter, r *http.Request, code int, 
 	series := p.deps.TrafficSeries()
 	now := time.Now()
 	data.Overview = makeOverview(cfg, status, subscriptions, now, data.Lang)
+	data.Overview.BrokenConfig = p.brokenConfigNotice(data.Text)
 	if warning := providerRulesWarning(cfg, p.deps.ProviderRules(), subscriptions, status.Connections, data.Text); warning != nil {
 		warning.ViewOnly = data.ViewOnly
 		data.Overview.RulesWarning = warning

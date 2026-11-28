@@ -38,6 +38,7 @@ type pageData struct {
 	Group                   *groupPage
 	GroupNew                *groupNewPage
 	Check                   *checkPage
+	Config                  *configPage
 	Devices                 *devicesPage
 	Connections             *connectionsPage
 	ConnectionDetail        *connectionDetailPage

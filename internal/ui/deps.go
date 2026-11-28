@@ -33,6 +33,11 @@ type Deps interface {
 	// GroupOverlaps compares cfg's groups with each other and with the
 	// applied provider groups of its rules source.
 	GroupOverlaps(cfg *model.Config) []GroupOverlap
+	// CheckConfig compiles a parsed configuration without applying it.
+	CheckConfig(cfg *model.Config) error
+	// BrokenConfig reports a configuration file that did not load at
+	// startup while the daemon runs on the last working one; nil otherwise.
+	BrokenConfig() *BrokenConfig
 	// CheckAddress follows the applied routing for host from source.
 	CheckAddress(source netip.Addr, host string) AddressCheck
 	TrafficSeries() []stats.Point
@@ -109,6 +114,13 @@ type RoutingRules struct {
 type RoutingRule struct {
 	Key, GroupKey, Action, Kind, Source, Unavailable string
 	LiteralCount                                     int
+}
+
+// BrokenConfig is a configuration file that did not load; Problems quote it
+// and are shown to managers only.
+type BrokenConfig struct {
+	Problems []model.ConfigProblem
+	LastGood time.Time
 }
 
 // AddressCheck is the routing decision for a name or address: Mode is the

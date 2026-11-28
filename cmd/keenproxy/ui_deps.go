@@ -33,6 +33,7 @@ type managementDaemon interface {
 	ProviderRules() (compile.ProviderRules, *model.ProviderRulesSettings, daemon.ProviderRulesState)
 	GroupOverlaps(*model.Config) []compile.GroupOverlap
 	CheckAddress(netip.Addr, string) compile.AddressCheck
+	BrokenConfig() *daemon.BrokenConfig
 	Subscriptions() []daemon.SubscriptionStatus
 	TrafficSeries() []stats.Point
 	RefreshSubscriptionIfCurrent(id, revision string) error
@@ -455,4 +456,17 @@ func (d uiDeps) CheckAddress(source netip.Addr, host string) ui.AddressCheck {
 			Provider: step.Provider, Decides: step.Decides, Off: step.Off, Remaining: step.Remaining})
 	}
 	return out
+}
+
+func (d uiDeps) CheckConfig(cfg *model.Config) error {
+	_, err := compile.Compile(compile.Input{Config: cfg, RuleSetDir: "/opt/var/lib/keenproxy/rule-sets"})
+	return err
+}
+
+func (d uiDeps) BrokenConfig() *ui.BrokenConfig {
+	broken := d.daemon.BrokenConfig()
+	if broken == nil {
+		return nil
+	}
+	return &ui.BrokenConfig{Problems: broken.Problems, LastGood: broken.LastGood}
 }
