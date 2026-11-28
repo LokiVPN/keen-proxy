@@ -22,10 +22,10 @@
             aria-describedby="setup-hwid{{if .Setup.Error}} setup-error{{end}}" required{{if $disabled}} disabled{{end}}>
         </div>
         {{if not $checked}}<p class="hint">{{.Text.setup_link_hint}}</p>{{end}}
-        <button class="btn{{if $checked}} soft{{end}} setup-submit" type="submit"{{if $disabled}} disabled{{end}}>{{.Text.setup_check}}</button>
+        <button class="btn cbi-button cbi-button-apply{{if $checked}} soft{{end}} setup-submit" type="submit"{{if $disabled}} disabled{{end}}>{{.Text.setup_check}}</button>
       </form>
       {{if .Setup.Error}}<p id="setup-error" class="setup-error" role="alert">{{.Setup.Error}}</p>{{end}}
-      {{if .Setup.Warning}}<p class="note" role="alert">{{.Setup.Warning}}</p>{{end}}
+      {{if .Setup.Warning}}<p class="note alert-message notice" role="alert">{{.Setup.Warning}}</p>{{end}}
       <p id="setup-hwid" class="hint setup-hwid">{{.Text.setup_hwid_hint}}</p>
       {{with .Setup.Result}}
       <section class="setup-result" aria-labelledby="setup-provider">
@@ -65,7 +65,7 @@
           <dd>{{if $.Setup.KeepRouting}}{{$.Text.setup_devices_kept}}{{else}}{{$.Text.setup_home_devices}}{{end}}</dd>
         </dl>
         {{if .Announce}}
-        <div class="note setup-announce">
+        <div class="note setup-announce alert-message notice">
           <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="8.5"/><path d="M12 11v5m0-8h.01"/></svg>
           <div><strong>{{if .Title}}{{printf $.Text.setup_announce .Title}}{{else}}{{$.Text.setup_announce_generic}}{{end}}</strong><p>{{.Announce}}</p></div>
         </div>
@@ -73,14 +73,14 @@
         <form method="post" action="{{$.Setup.ConfirmPath}}" class="actions">
           <input type="hidden" name="rev" value="{{$.Setup.Rev}}">
           <input type="hidden" name="preview" value="{{.Token}}">
-          <button class="btn"{{if $.Setup.SourceID}} aria-describedby="setup-source-id"{{else if .SourceID}} aria-describedby="setup-preview-id"{{end}} type="submit"{{if $disabled}} disabled{{end}}>{{if $.Setup.Replacing}}{{$.Text.setup_replace}}{{else if $.Setup.KeepRouting}}{{$.Text.setup_add}}{{else}}{{$.Text.setup_enable}}{{end}}</button>
-          <a class="btn soft" href="{{$.Setup.CancelPath}}">{{$.Text.setup_cancel}}</a>
+          <button class="btn cbi-button cbi-button-apply"{{if $.Setup.SourceID}} aria-describedby="setup-source-id"{{else if .SourceID}} aria-describedby="setup-preview-id"{{end}} type="submit"{{if $disabled}} disabled{{end}}>{{if $.Setup.Replacing}}{{$.Text.setup_replace}}{{else if $.Setup.KeepRouting}}{{$.Text.setup_add}}{{else}}{{$.Text.setup_enable}}{{end}}</button>
+          <a class="btn soft cbi-button cbi-button-neutral" href="{{$.Setup.CancelPath}}">{{$.Text.setup_cancel}}</a>
         </form>
         {{else}}
         <p class="lead setup-result-message">{{.Message}}</p>
         {{if .AccountURL}}
         <div class="actions">
-          <a class="btn out" href="{{.AccountURL}}" rel="noreferrer">
+          <a class="btn out cbi-button cbi-button-neutral" href="{{.AccountURL}}" rel="noreferrer">
             {{$.Text.setup_account}}
             <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M14 5h5v5m0-5l-8 8M11 6H6v12h12v-5"/></svg>
           </a>

@@ -30,6 +30,16 @@ type Options struct {
 	SessionKey     func(*http.Request) [sha256.Size]byte
 	KeeneticOrigin string
 	DirectURL      string
+	// LuCIBase returns the LuCI page prefix when the LuCI proxy relayed the
+	// request; pages then render inside the LuCI chrome under that prefix.
+	LuCIBase func(*http.Request) string
+}
+
+func (opts Options) luciBase(r *http.Request) string {
+	if opts.LuCIBase == nil {
+		return ""
+	}
+	return opts.LuCIBase(r)
 }
 
 type pages struct {
@@ -108,6 +118,9 @@ func New(deps Deps, opts Options) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		setSecurityHeaders(w.Header())
 		w.Header().Set("Cache-Control", "no-store")
+		if base := opts.luciBase(r); base != "" {
+			w = luciRedirects{w, base}
+		}
 		mux.ServeHTTP(w, r)
 	})
 }
@@ -144,7 +157,7 @@ func (p pages) role(r *http.Request) Role {
 	return p.opts.Role(r)
 }
 
-//go:embed static/style.css static/app.js static/fonts/*.woff2
+//go:embed static/style.css static/luci.css static/app.js static/fonts/*.woff2
 var staticFiles embed.FS
 
 type asset struct {

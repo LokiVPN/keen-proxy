@@ -81,7 +81,9 @@
     const timeout = window.setTimeout(() => controller.abort(), 10000);
     try {
       const url = new URL(fragment.dataset.fragment, window.location.origin);
-      if (url.origin !== window.location.origin || !url.pathname.startsWith("/fragments/")) return;
+      // Inside LuCI, pages live under the LuCI prefix named by data-kp-base.
+      const base = fragment.closest("[data-kp-base]")?.dataset.kpBase ?? "";
+      if (url.origin !== window.location.origin || !url.pathname.startsWith(base + "/fragments/")) return;
 
       const response = await fetch(url, {
         credentials: "same-origin",

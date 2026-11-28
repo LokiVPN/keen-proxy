@@ -2,8 +2,8 @@
       <a class="wizard-crumb" href="/routing">
         <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="m14.5 6-6 6 6 6"/></svg>{{.Text.nav_routing}}
       </a>
-      {{if .Flash}}<p class="note" role="status">{{.Flash}}</p>{{end}}
-      {{if .Message}}<p class="note" role="alert">{{.Message}}</p>{{end}}
+      {{if .Flash}}<p class="note alert-message notice" role="status">{{.Flash}}</p>{{end}}
+      {{if .Message}}<p class="note alert-message notice" role="alert">{{.Message}}</p>{{end}}
       {{with .Group}}
       <div class="title-row detail-title"><h1 class="clip" title="{{.Title}}">{{.Title}}</h1><span class="badge {{.BadgeClass}}">{{.Badge}}</span></div>
       <dl class="facts">
@@ -51,10 +51,10 @@
           {{end}}
           {{if not .ReadOnly}}
           <div class="actions detail-actions">
-            <button class="btn" type="submit">{{$.Text.overview_save}}</button>
-            <a class="btn soft" href="/routing">{{$.Text.setup_cancel}}</a>
-            {{if .Preset}}<button class="btn soft" type="submit" formaction="/routing/groups/{{.ID}}/copy" formnovalidate>{{$.Text.group_copy}}</button>{{end}}
-            <button class="btn detail-delete" type="submit" formaction="/routing/groups/{{.ID}}/delete" formnovalidate>{{$.Text.group_delete}}</button>
+            <button class="btn cbi-button cbi-button-apply" type="submit">{{$.Text.overview_save}}</button>
+            <a class="btn soft cbi-button cbi-button-neutral" href="/routing">{{$.Text.setup_cancel}}</a>
+            {{if .Preset}}<button class="btn soft cbi-button cbi-button-neutral" type="submit" formaction="/routing/groups/{{.ID}}/copy" formnovalidate>{{$.Text.group_copy}}</button>{{end}}
+            <button class="btn detail-delete cbi-button cbi-button-negative" type="submit" formaction="/routing/groups/{{.ID}}/delete" formnovalidate>{{$.Text.group_delete}}</button>
           </div>
           {{if .Preset}}<p class="hint">{{$.Text.group_copy_hint}}</p>{{end}}
           {{end}}
@@ -64,10 +64,10 @@
       <form method="post" action="/routing/groups/{{.ID}}/delete" class="actions">
         <input type="hidden" name="rev" value="{{.Revision}}">
         <p class="hint">{{$.Text.group_advanced_read_only}}</p>
-        <button class="btn detail-delete" type="submit">{{$.Text.group_delete}}</button>
+        <button class="btn detail-delete cbi-button cbi-button-negative" type="submit">{{$.Text.group_delete}}</button>
       </form>
       {{end}}
       {{else}}
-      <p class="note">{{.Text.group_not_found}}</p>
+      <p class="note alert-message notice">{{.Text.group_not_found}}</p>
       {{end}}
 {{template "page-end" .}}{{end}}

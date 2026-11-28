@@ -217,9 +217,17 @@ func serveAPI(ctx context.Context, cfg *model.Config, d managementDaemon, update
 			"origin", source, "reason", err.Error())
 		keenetic, unavailable = nil, true
 	}
+	var luci *api.LuCIFrame
+	// The OpenWrt service names a root-only runtime file for luci-app-keenproxy.
+	if path := os.Getenv("KEENPROXY_LUCI_SECRET_FILE"); path != "" {
+		if luci, err = api.NewLuCIFrame(path); err != nil {
+			log.Error("LuCI pages unavailable; loopback keeps working", "err", err)
+		}
+	}
 	opts := ui.Options{
-		Role: pageRole,
-		User: func(r *http.Request) string { return api.KeeneticUserFrom(r.Context()) },
+		LuCIBase: func(r *http.Request) string { return api.LuCIBaseFrom(r.Context()) },
+		Role:     pageRole,
+		User:     func(r *http.Request) string { return api.KeeneticUserFrom(r.Context()) },
 		SessionKey: func(r *http.Request) [32]byte {
 			return api.KeeneticSessionKeyFrom(r.Context())
 		},
@@ -230,7 +238,7 @@ func serveAPI(ctx context.Context, cfg *model.Config, d managementDaemon, update
 		opts.DirectURL, _ = panelURL(cfg.API.Listen, cfg.LAN.Interface, interfaceAddrs)
 	}
 	management := &api.Server{
-		D: d, Log: log, Updates: updates, Keenetic: keenetic, Unavailable: unavailable,
+		D: d, Log: log, Updates: updates, Keenetic: keenetic, LuCI: luci, Unavailable: unavailable,
 		PageError: opts.AccessError,
 	}
 	management.Pages = ui.New(uiDeps{daemon: d, updates: updates, bundle: management.ServeSupportBundle}, opts)

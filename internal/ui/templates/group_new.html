@@ -4,7 +4,7 @@
         <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="m14.5 6-6 6 6 6"/></svg>{{.Text.nav_routing}}
       </a>
       <h1>{{.Title}}</h1>
-      {{if .Message}}<p class="note" role="alert">{{.Message}}</p>{{end}}
+      {{if .Message}}<p class="note alert-message notice" role="alert">{{.Message}}</p>{{end}}
       <nav class="wizard-methods" aria-label="{{.Text.group_new_method}}">
         <a href="/routing/groups/new"{{if eq $page.Method "catalog"}} aria-current="page"{{end}}>{{.Text.group_new_catalog}}</a>
         <a href="/routing/groups/new?method=own"{{if eq $page.Method "own"}} aria-current="page"{{end}}>{{.Text.group_new_own}}</a>
@@ -25,7 +25,7 @@
 {{$page.Entries}}</textarea>
             {{if $page.InvalidLines}}<ul id="group-entry-errors" class="routing-errors" role="alert">{{range $page.InvalidLines}}<li>{{printf $.Text.routing_invalid_entry .}}</li>{{end}}</ul>{{end}}
           </div>
-          <div class="actions"><button class="btn" type="submit">{{.Text.group_add}}</button><a class="btn soft" href="/routing">{{.Text.setup_cancel}}</a></div>
+          <div class="actions"><button class="btn cbi-button cbi-button-apply" type="submit">{{.Text.group_add}}</button><a class="btn soft cbi-button cbi-button-neutral" href="/routing">{{.Text.setup_cancel}}</a></div>
         </fieldset>
       </form>
       {{else}}
@@ -33,7 +33,7 @@
       <form class="grp-toolbar" method="get" action="/routing/groups/new" role="search">
         {{if $page.Category}}<input type="hidden" name="category" value="{{$page.Category}}">{{end}}
         <div class="fld"><label for="catalog-search">{{.Text.catalog_search}}</label><input id="catalog-search" type="search" name="q" value="{{$page.Query}}" placeholder="steam, store.steampowered.com"></div>
-        <button class="btn soft" type="submit">{{.Text.catalog_find}}</button>
+        <button class="btn soft cbi-button cbi-button-neutral" type="submit">{{.Text.catalog_find}}</button>
       </form>
       <nav class="cat-filters" aria-label="{{.Text.catalog_categories}}">
         {{range $page.Filters}}<a class="cat-filter" href="{{.URL}}"{{if .Current}} aria-current="true"{{end}}>{{.Label}}</a>{{end}}
@@ -49,14 +49,14 @@
             {{end}}
           </div>
           {{else}}
-          <p class="note">{{.Text.catalog_empty}}</p>
+          <p class="note alert-message notice">{{.Text.catalog_empty}}</p>
           {{end}}
           <p class="hint">{{$page.Footer}}</p>
           <div class="cat-sum">
             <div class="fld"><label for="catalog-target">{{.Text.catalog_route}}</label>
               <select id="catalog-target" name="target">{{range $page.Options}}<option value="{{.Target}}"{{if eq .Target $page.Target}} selected{{end}}>{{.Label}}</option>{{end}}</select></div>
-            <button class="btn" type="submit">{{.Text.catalog_add}}</button>
-            <a class="btn soft" href="/routing">{{.Text.setup_cancel}}</a>
+            <button class="btn cbi-button cbi-button-apply" type="submit">{{.Text.catalog_add}}</button>
+            <a class="btn soft cbi-button cbi-button-neutral" href="/routing">{{.Text.setup_cancel}}</a>
           </div>
         </fieldset>
       </form>

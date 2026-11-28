@@ -13,7 +13,7 @@
       </nav>
 
       {{if $wizard.Error}}
-      <div class="note warn wizard-error" role="alert">
+      <div class="note warn wizard-error alert-message warning" role="alert">
         <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3 2 20h20L12 3Z"/><path d="M12 9v4m0 3v1"/></svg>
         <p>{{$wizard.Error}}</p>
       </div>
@@ -61,8 +61,8 @@
             {{end}}
             {{end}}
             <div class="row-btns wizard-buttons">
-              <button class="btn" type="submit">{{.Text.setup_check}}</button>
-              <a class="btn soft" href="/connections">{{.Text.setup_cancel}}</a>
+              <button class="btn cbi-button cbi-button-apply" type="submit">{{.Text.setup_check}}</button>
+              <a class="btn soft cbi-button cbi-button-neutral" href="/connections">{{.Text.setup_cancel}}</a>
             </div>
           </fieldset>
         </form>
@@ -89,7 +89,7 @@
             </select>
             {{if .ConnectionWizard.ProtocolError}}<p class="wizard-field-error" role="alert" id="wizard-protocol-error">{{.ConnectionWizard.ProtocolError}}</p>{{end}}
           </div>
-          <button class="btn soft wizard-select-submit" type="submit">{{.Text.wizard_choose}}</button>
+          <button class="btn soft wizard-select-submit cbi-button cbi-button-neutral" type="submit">{{.Text.wizard_choose}}</button>
         </fieldset>
       </form>
 {{end}}
@@ -123,8 +123,8 @@
             </select>
           </div>
           <div class="row-btns wizard-buttons">
-            <button class="btn" type="submit">{{.Text.setup_check}}</button>
-            <a class="btn soft" href="/connections">{{.Text.setup_cancel}}</a>
+            <button class="btn cbi-button cbi-button-apply" type="submit">{{.Text.setup_check}}</button>
+            <a class="btn soft cbi-button cbi-button-neutral" href="/connections">{{.Text.setup_cancel}}</a>
           </div>
         </fieldset>
       </form>
@@ -168,8 +168,8 @@
             </div>
             {{if not $replace}}<p class="hint" id="wizard-id-hint">{{$.Text.wizard_id_hint}}</p>{{end}}
             <div class="actions">
-              <button class="btn" type="submit">{{$.Text.overview_save}}</button>
-              <a class="btn soft" href="/connections">{{$.Text.setup_cancel}}</a>
+              <button class="btn cbi-button cbi-button-apply" type="submit">{{$.Text.overview_save}}</button>
+              <a class="btn soft cbi-button cbi-button-neutral" href="/connections">{{$.Text.setup_cancel}}</a>
             </div>
           </fieldset>
         </form>

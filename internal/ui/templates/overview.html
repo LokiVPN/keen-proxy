@@ -9,7 +9,7 @@
             <span class="tg-track" aria-hidden="true"></span>
             <span class="tg-label" aria-hidden="true"><span class="when-on">{{.Text.overview_enabled}}</span><span class="when-off">{{.Text.overview_disabled}}</span></span>
           </label>
-          <button class="btn soft autosubmit-fallback" type="submit"{{if .ViewOnly}} disabled{{end}}>{{.Text.overview_save}}</button>
+          <button class="btn soft autosubmit-fallback cbi-button cbi-button-neutral" type="submit"{{if .ViewOnly}} disabled{{end}}>{{.Text.overview_save}}</button>
         </form>
       </div>
       <div class="overview-status">
@@ -17,13 +17,13 @@
         <p class="overview-status-detail">{{.Overview.StatusDetail}}</p>
       </div>
       {{template "tabs" .}}
-      {{if .Flash}}<p class="note" role="status">{{.Flash}}</p>{{end}}
-      {{if .Message}}<p class="note" role="alert">{{.Message}}</p>{{end}}
+      {{if .Flash}}<p class="note alert-message notice" role="status">{{.Flash}}</p>{{end}}
+      {{if .Message}}<p class="note alert-message notice" role="alert">{{.Message}}</p>{{end}}
       {{if .Overview.BrokenConfig}}
-      <div class="note bad" role="alert">
+      <div class="note bad alert-message warning" role="alert">
         <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 4 3 19.5h18L12 4Z"/><path d="M12 10v4.5M12 17h.01"/></svg>
         <div><strong>{{.Text.config_broken_title}}</strong><p>{{.Overview.BrokenConfig}}</p>
-          <div class="row-btns"><a class="btn soft" href="/diagnostics/config">{{.Text.config_open}}</a></div></div>
+          <div class="row-btns"><a class="btn soft cbi-button cbi-button-neutral" href="/diagnostics/config">{{.Text.config_open}}</a></div></div>
       </div>
       {{end}}
       {{with .Overview.RulesWarning}}{{template "rules-warning" .}}{{end}}
@@ -41,11 +41,11 @@
           {{if .Expiry}}<span class="muted">{{.Expiry}}</span>{{end}}
         </div>
         {{if .ExpiryReminder}}
-        <div class="note overview-renewal">
+        <div class="note overview-renewal alert-message notice">
           <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3 2 20h20L12 3ZM12 9v4m0 3v.2"/></svg>
           <div>
             <p>{{.ExpiryReminder}}</p>
-            {{if .AccountURL}}<div class="row-btns"><a class="btn out" href="{{.AccountURL}}" rel="noreferrer">{{$.Text.overview_renew}}</a></div>{{end}}
+            {{if .AccountURL}}<div class="row-btns"><a class="btn out cbi-button cbi-button-neutral" href="{{.AccountURL}}" rel="noreferrer">{{$.Text.overview_renew}}</a></div>{{end}}
           </div>
         </div>
         {{end}}
@@ -58,7 +58,7 @@
         {{if or .LastUpdated .NextUpdate}}<p class="hint overview-updates">{{.LastUpdated}}{{if and .LastUpdated .NextUpdate}} {{end}}{{.NextUpdate}}</p>{{end}}
         {{if .ShowRefreshFailure}}<p class="hint">{{$.Text.overview_last_update_failed}}</p>{{end}}
         {{if .Notice}}
-        <div class="note setup-announce">
+        <div class="note setup-announce alert-message notice">
           <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 11v5m0-8v.2"/></svg>
           <div><strong>{{printf $.Text.setup_announce .Title}}</strong><p>{{.Notice}}</p></div>
         </div>
@@ -67,15 +67,15 @@
           <form method="post" action="/overview/refresh">
             <input type="hidden" name="rev" value="{{$.Overview.Rev}}">
             <input type="hidden" name="source" value="{{.ID}}">
-            <button class="btn soft" aria-describedby="overview-subscription-label-{{.ID}}" type="submit"{{if $.ViewOnly}} disabled{{end}}>{{$.Text.overview_refresh}}</button>
+            <button class="btn soft cbi-button cbi-button-neutral" aria-describedby="overview-subscription-label-{{.ID}}" type="submit"{{if $.ViewOnly}} disabled{{end}}>{{$.Text.overview_refresh}}</button>
           </form>
-          {{if $.ViewOnly}}<button class="btn soft" aria-describedby="overview-subscription-label-{{.ID}}" type="button" disabled>{{$.Text.setup_replace}}</button>
-          {{else}}<a class="btn soft" href="{{.ReplaceURL}}" aria-describedby="overview-subscription-label-{{.ID}}">{{$.Text.setup_replace}}</a>{{end}}
+          {{if $.ViewOnly}}<button class="btn soft cbi-button cbi-button-neutral" aria-describedby="overview-subscription-label-{{.ID}}" type="button" disabled>{{$.Text.setup_replace}}</button>
+          {{else}}<a class="btn soft cbi-button cbi-button-neutral" href="{{.ReplaceURL}}" aria-describedby="overview-subscription-label-{{.ID}}">{{$.Text.setup_replace}}</a>{{end}}
         </div>
         </article>
         {{else}}
         <p class="muted">{{.Text.overview_no_subscription}}</p>
-        {{if not .ViewOnly}}<div class="row-btns"><a class="btn soft" href="/setup">{{.Text.overview_add_subscription}}</a></div>{{end}}
+        {{if not .ViewOnly}}<div class="row-btns"><a class="btn soft cbi-button cbi-button-neutral" href="/setup">{{.Text.overview_add_subscription}}</a></div>{{end}}
         {{end}}
       </section>
 
@@ -94,7 +94,7 @@
               {{end}}
             </select>
           </div>
-          <button class="btn soft autosubmit-fallback" type="submit"{{if or .ViewOnly (not .Overview.CanSelect)}} disabled{{end}}>{{.Text.overview_save}}</button>
+          <button class="btn soft autosubmit-fallback cbi-button cbi-button-neutral" type="submit"{{if or .ViewOnly (not .Overview.CanSelect)}} disabled{{end}}>{{.Text.overview_save}}</button>
         </form>
         {{if .Overview.Current}}<p class="hint clip">{{.Overview.Current}}</p>{{end}}
       </section>

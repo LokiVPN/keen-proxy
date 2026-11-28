@@ -1,8 +1,8 @@
 {{define "devices"}}{{template "page-start" .}}
       <div class="title-row"><h1>KeenProxy</h1>{{template "page-help" .}}</div>
       {{template "tabs" .}}
-      {{if .Flash}}<p class="note" role="status">{{.Flash}}</p>{{end}}
-      {{if .Message}}<div class="note" role="alert"><div>
+      {{if .Flash}}<p class="note alert-message notice" role="status">{{.Flash}}</p>{{end}}
+      {{if .Message}}<div class="note alert-message notice" role="alert"><div>
         {{.Message}}
         {{with .Devices}}{{if .Validation}}<p class="devices-validation">{{.Validation}}</p>{{end}}{{end}}
       </div></div>{{end}}
@@ -18,7 +18,7 @@
             <span class="muted" aria-hidden="true">·</span>
             <button class="linkbtn" type="submit" name="bulk" value="off" data-device-bulk>{{.Text.devices_disable_all}}</button>
           </div>
-          {{if .Devices.Skipped}}<p class="note" role="status">{{printf .Text.devices_bulk_skipped .Devices.Skipped}}</p>{{end}}
+          {{if .Devices.Skipped}}<p class="note alert-message notice" role="status">{{printf .Text.devices_bulk_skipped .Devices.Skipped}}</p>{{end}}
           <table class="tbl devices-table">
             <thead><tr><th scope="col">{{.Text.devices_device}}</th><th scope="col" class="c-ip">{{.Text.devices_ip}}</th><th scope="col" class="c-tg">VPN</th></tr></thead>
             <tbody>
@@ -44,7 +44,7 @@
             </tbody>
           </table>
           {{else}}
-          <p class="note">{{.Text.overview_no_devices}}</p>
+          <p class="note alert-message notice">{{.Text.overview_no_devices}}</p>
           {{end}}
 
           {{if .Devices.HasHome}}
@@ -56,17 +56,17 @@
             <p class="hint" id="new-devices-hint">{{.Text.devices_new_hint}}</p>
           </div>
           {{else}}
-          <p class="note">{{.Text.overview_no_home}}</p>
+          <p class="note alert-message notice">{{.Text.overview_no_home}}</p>
           {{end}}
           {{if or .Devices.HasHome .Devices.Rows}}
           <div class="actions">
-            <button class="btn" type="submit">{{.Text.overview_save}}</button>
-            {{if not .ViewOnly}}<a class="btn soft" href="/devices">{{.Text.setup_cancel}}</a>{{end}}
+            <button class="btn cbi-button cbi-button-apply" type="submit">{{.Text.overview_save}}</button>
+            {{if not .ViewOnly}}<a class="btn soft cbi-button cbi-button-neutral" href="/devices">{{.Text.setup_cancel}}</a>{{end}}
           </div>
           {{end}}
         </fieldset>
       </form>
       {{else}}
-      <p class="note">{{.Text.setup_unavailable}}</p>
+      <p class="note alert-message notice">{{.Text.setup_unavailable}}</p>
       {{end}}
 {{template "page-end" .}}{{end}}

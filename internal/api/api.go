@@ -48,6 +48,8 @@ type Server struct {
 	Log      *slog.Logger
 	Updates  *update.Manager
 	Keenetic *KeeneticAuth
+	// LuCI authenticates pages relayed by the LuCI proxy; nil refuses them.
+	LuCI *LuCIFrame
 	// Pages handles requests outside the control API; PageError renders
 	// access refusals for those requests with their original HTTP status.
 	Pages     http.Handler
@@ -210,12 +212,15 @@ func (s *Server) refuse(w http.ResponseWriter, r *http.Request, status int, reas
 }
 
 // decide applies the access policy: trusted loopback requests manage
-// everything. The control API under /api serves nobody else, so a KeeneticOS
+// everything unless they carry a LuCI relay, which grants the relayed role. The control API under /api serves nobody else, so a KeeneticOS
 // session never reads configuration, keys or journals there (ruling R14).
 // Pages need a verified KeeneticOS session, and without that mode other peers
 // are refused. Writes (methods other than GET and HEAD) need RoleManage.
 func (s *Server) decide(r *http.Request) verdict {
 	if isLoopback(r) {
+		if relayed(r) {
+			return s.LuCI.verify(r)
+		}
 		return verdict{account: account{role: RoleManage}, status: http.StatusOK}
 	}
 	if s.Unavailable {

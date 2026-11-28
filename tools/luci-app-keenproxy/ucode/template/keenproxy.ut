@@ -1,0 +1,11 @@
+{#
+ SPDX-License-Identifier: GPL-3.0-only
+ Wraps a page rendered by the KeenProxy daemon in the active LuCI theme.
+-#}
+{% include('header') %}
+
+<div id="view">
+{{ body }}
+</div>
+
+{% include('footer') %}

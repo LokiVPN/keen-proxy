@@ -9,9 +9,9 @@
         <div class="fld"><label for="check-host">{{.Text.check_host}}</label><input id="check-host" name="q" value="{{$page.Query}}" placeholder="www.youtube.com" required{{if $page.Error}} aria-invalid="true" aria-describedby="check-error"{{end}}></div>
         <div class="fld"><label for="check-source">{{.Text.check_source}}</label>
           <select id="check-source" name="source">{{range $page.Sources}}<option value="{{.Target}}"{{if eq .Target $page.Source}} selected{{end}}>{{.Label}}</option>{{end}}</select></div>
-        <button class="btn setup-submit" type="submit">{{.Text.check_run}}</button>
+        <button class="btn setup-submit cbi-button cbi-button-apply" type="submit">{{.Text.check_run}}</button>
       </form>
-      {{if $page.Error}}<p id="check-error" class="note" role="alert">{{$page.Error}}</p>{{end}}
+      {{if $page.Error}}<p id="check-error" class="note alert-message notice" role="alert">{{$page.Error}}</p>{{end}}
       {{with $page.Result}}
       <div class="chk-result" role="status">
         <div class="chk-verdict"><span class="chip {{.ChipClass}}">{{.Chip}}</span><strong>{{.Title}}</strong>{{if .Badge}}<span class="badge {{.BadgeClass}}">{{.Badge}}</span>{{end}}</div>

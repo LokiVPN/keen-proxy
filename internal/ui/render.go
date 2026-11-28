@@ -5,6 +5,8 @@ import (
 	"embed"
 	"html/template"
 	"net/http"
+	"regexp"
+	"strings"
 )
 
 //go:embed templates/*.html
@@ -26,6 +28,7 @@ var tabs = []pageTab{
 
 type pageData struct {
 	Lang, Title, Message    string
+	LuCI                    string // LuCI page prefix; empty for the standalone panel
 	User, Origin, DirectURL string
 	ActiveTab, Flash        string
 	Text                    map[string]string
@@ -59,6 +62,11 @@ func (opts Options) pageData(r *http.Request) pageData {
 		Lang: lang, Text: translations[lang],
 		Origin: opts.KeeneticOrigin, DirectURL: opts.DirectURL,
 		User: opts.requestUser(r), Tabs: tabs, ActiveTab: r.URL.Path,
+		LuCI: opts.luciBase(r),
+	}
+	if data.LuCI != "" {
+		// LuCI owns sign-in, sign-out and the account menu.
+		data.Origin, data.DirectURL, data.User = "", "", ""
 	}
 	return data
 }
@@ -103,9 +111,42 @@ func render(w http.ResponseWriter, r *http.Request, status int, name string, dat
 		http.Error(w, "could not render page", http.StatusInternalServerError)
 		return
 	}
+	if data.LuCI != "" {
+		if bytes.HasPrefix(buf.Bytes(), []byte(luciPageStart)) {
+			h.Set(luciFrameHeader, "page")
+		}
+		buf = *bytes.NewBuffer(luciURLs.ReplaceAll(buf.Bytes(), []byte("${1}"+data.LuCI+"/${2}")))
+	}
 	h.Set("Content-Type", "text/html; charset=utf-8")
 	w.WriteHeader(status)
 	if r.Method != http.MethodHead {
 		_, _ = buf.WriteTo(w)
 	}
+}
+
+// luciFrameHeader tells the LuCI proxy to wrap a full page in the LuCI header
+// and footer. Fragments, assets, downloads and redirects pass through as is.
+const luciFrameHeader = "X-KeenProxy-Frame"
+
+// luciPageStart opens every full page in LuCI mode (see "page-start").
+const luciPageStart = `<div class="kp-luci"`
+
+// luciURLs matches the page-absolute URLs that templates write into link,
+// form, script and fragment attributes. html/template escapes quotes in
+// values, so only real attribute boundaries match.
+// ponytail: one rewrite of rendered pages instead of a URL helper in every
+// template; templates must keep writing page URLs as "/path".
+var luciURLs = regexp.MustCompile(`( (?:href|action|formaction|src|data-fragment)=")/([^/])`)
+
+// luciRedirects moves page-absolute redirects under the LuCI prefix.
+type luciRedirects struct {
+	http.ResponseWriter
+	base string
+}
+
+func (w luciRedirects) WriteHeader(status int) {
+	if loc := w.Header().Get("Location"); strings.HasPrefix(loc, "/") && !strings.HasPrefix(loc, "//") {
+		w.Header().Set("Location", w.base+loc)
+	}
+	w.ResponseWriter.WriteHeader(status)
 }
