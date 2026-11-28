@@ -1,10 +1,15 @@
 package daemon
 
 import (
+	"cmp"
 	"context"
 	"fmt"
 	"net"
+	"net/netip"
+	"os"
+	"slices"
 	"strconv"
+	"strings"
 	"sync"
 	"time"
 
@@ -80,6 +85,9 @@ func (d *Daemon) dnsConfig(cfg model.DNS) dnsfront.Config {
 	if cfg.Route == "" {
 		c.Fallback = cfg.Fallback
 	}
+	if !sameResolver(cfg.Listen, cfg.Fallback) {
+		c.Local, c.LocalDomains = cfg.Fallback, d.lanDomains()
+	}
 	if cfg.Route == "connection" {
 		c.DialContext = d.dnsDial(cfg.Connection)
 		c.Route = "connection:" + cfg.Connection
@@ -105,4 +113,35 @@ func (d *Daemon) recordDNSRoute(route string) {
 // recordDNSBlock journals a blocked client DNS request.
 func (d *Daemon) recordDNSBlock(name, client, source string) {
 	d.journals[journal.Routes].Add(journal.Entry{Host: name, Client: client, Network: "dns", Outbound: "block", Source: source, Rule: "DNS: " + source})
+}
+
+// sameResolver reports whether the frontend listens on the fallback address,
+// where forwarding local names would query the frontend itself.
+func sameResolver(listen, fallback string) bool {
+	l, errL := netip.ParseAddrPort(listen)
+	f, errF := netip.ParseAddrPort(fallback)
+	if errL != nil || errF != nil || l.Port() != f.Port() {
+		return false
+	}
+	return l.Addr().IsUnspecified() || l.Addr() == f.Addr()
+}
+
+// lanDomains reads the dnsmasq LAN domain from OpenWrt UCI, such as a
+// renamed "lan". A missing or unreadable file yields none.
+func (d *Daemon) lanDomains() []string {
+	path := cmp.Or(d.opt.DHCPConfigPath, "/etc/config/dhcp")
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return nil
+	}
+	var out []string
+	for line := range strings.Lines(string(data)) {
+		fields := strings.Fields(line)
+		if len(fields) == 3 && fields[0] == "option" && fields[1] == "domain" {
+			if domain := strings.Trim(fields[2], `'"`); domain != "" && !slices.Contains(out, domain) {
+				out = append(out, domain)
+			}
+		}
+	}
+	return out
 }

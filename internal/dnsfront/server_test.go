@@ -207,3 +207,33 @@ func TestDoH(t *testing.T) {
 		t.Errorf("DoH: %q, want 9.9.9.9", got)
 	}
 }
+
+func TestLocalNamesUseTheSystemResolver(t *testing.T) {
+	upstream, local := fakeUpstream(t, "1.2.3.4"), fakeUpstream(t, "192.168.1.77")
+	s := startServer(t, Config{Upstreams: []model.Upstream{upstream}, Local: local.Addr(), LocalDomains: []string{"Home"}})
+	for name, want := range map[string]string{
+		"nas":                       "192.168.1.77",
+		"nas.lan":                   "192.168.1.77",
+		"printer.home.arpa":         "192.168.1.77",
+		"router.home":               "192.168.1.77",
+		"77.1.168.192.in-addr.arpa": "192.168.1.77",
+		"5.0.16.172.in-addr.arpa":   "192.168.1.77",
+		"1.0.0.10.in-addr.arpa":     "192.168.1.77",
+		"1.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.d.f.ip6.arpa": "192.168.1.77",
+		"example.com":             "1.2.3.4",
+		"lan.example.com":         "1.2.3.4",
+		"8.8.8.8.in-addr.arpa":    "1.2.3.4",
+		"5.0.32.172.in-addr.arpa": "1.2.3.4",
+	} {
+		if got := firstA(query(t, s.Addr(), "udp", name, dns.TypeA)); got != want {
+			t.Errorf("%s: answer %q, want %s", name, got, want)
+		}
+	}
+}
+
+func TestLocalNamesNeverLeakToUpstreams(t *testing.T) {
+	s := startServer(t, Config{Upstreams: []model.Upstream{fakeUpstream(t, "1.2.3.4")}, Local: deadUpstream(t).Addr()})
+	if rc := query(t, s.Addr(), "udp", "nas.lan", dns.TypeA).Rcode; rc != dns.RcodeServerFailure {
+		t.Errorf("rcode = %s, want SERVFAIL while the system resolver is down", dns.RcodeToString[rc])
+	}
+}

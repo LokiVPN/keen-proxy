@@ -80,7 +80,7 @@ If the provider stops supplying rules before your switch edits are saved, KeenPr
 
 KeenProxy shows devices discovered on the LAN and configured devices, including saved devices that are offline. Switch VPN routing on or off for individual devices, or choose **Enable for all** or **Disable for all**. Review any notice beside a device that has no applicable VPN route. A device with a saved VPN switch and no known IP is waiting for an address. If an address change leaves a VPN-on row without a target, review the row before you save again.
 
-A name saved in KeenProxy takes priority. For discovered devices, KeenProxy looks up names by MAC address in the background. It prefers the name you assigned in KeeneticOS, which may contain spaces, then the hostname reported by KeeneticOS. It falls back to the router's DHCP bindings and local reverse DNS. If no name is available, the row shows **New device**.
+A name saved in KeenProxy takes priority. For discovered devices, KeenProxy looks up names by MAC address in the background. It prefers the name you assigned in KeeneticOS, which may contain spaces, then the hostname reported by KeeneticOS. It falls back to the router's DHCP bindings and local reverse DNS. On OpenWrt, names come from dnsmasq leases and, when LuCI is installed, its host hints, which include static leases and `/etc/ethers`. If no name is available, the row shows **New device**.
 
 **New devices use the VPN right away** sets the default for new home-network devices. The switches displayed for existing devices keep their setting when you change this default. Choose **Save** to apply the list and default. **Cancel** returns to the saved settings.
 

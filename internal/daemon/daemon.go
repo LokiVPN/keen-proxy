@@ -66,6 +66,9 @@ type Options struct {
 	// the last working configuration (see LastGoodConfigPath). The first save
 	// keeps the broken file as config.broken.<unix seconds>.yaml.
 	BrokenConfig *BrokenConfig
+	// DHCPConfigPath is the OpenWrt UCI dnsmasq file naming the LAN domain;
+	// empty means /etc/config/dhcp. Other systems simply lack the file.
+	DHCPConfigPath string
 }
 
 // BrokenConfig describes a configuration file that did not load at startup.

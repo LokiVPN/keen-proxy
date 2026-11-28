@@ -12,6 +12,7 @@ import (
 	"net"
 	"net/http"
 	"net/netip"
+	"strings"
 	"sync"
 	"syscall"
 	"time"
@@ -40,7 +41,12 @@ type Config struct {
 	Listen           string
 	Upstreams        []model.Upstream
 	Fallback         string // System resolver host:port over UDP.
-	Timeout          time.Duration
+	// Local is the system resolver (host:port over UDP) that alone answers
+	// LAN names and private reverse zones; "" sends them upstream.
+	Local string
+	// LocalDomains adds router-specific LAN suffixes to localZones.
+	LocalDomains []string
+	Timeout      time.Duration
 	// BlockReason names why a domain gets a local block response for the
 	// device at client, or returns "". client is invalid for queries without
 	// a device (see WithClient). It runs once per query; "firefox-canary"
@@ -197,6 +203,9 @@ func (s *Server) Resolve(ctx context.Context, req *dns.Msg) *dns.Msg {
 		}
 		return blocked(req, q)
 	}
+	if s.cfg.Local != "" && s.isLocal(q.Name) {
+		return s.resolveLocal(ctx, req)
+	}
 	if s.cfg.DropAAAA && q.Qtype == dns.TypeAAAA {
 		return reply(req, dns.RcodeSuccess)
 	}
@@ -268,6 +277,46 @@ func (s *Server) ResolveRaw(ctx context.Context, req *dns.Msg) *dns.Msg {
 		u.mu.Unlock()
 	}
 	return reply(req, dns.RcodeServerFailure)
+}
+
+// localZones are LAN suffixes and private reverse zones that public resolvers
+// cannot answer. Sending them upstream breaks router hostnames and leaks them.
+var localZones = func() []string {
+	zones := []string{"lan.", "home.arpa.", "internal.", "localdomain.",
+		"10.in-addr.arpa.", "168.192.in-addr.arpa.", "254.169.in-addr.arpa.",
+		"c.f.ip6.arpa.", "d.f.ip6.arpa.", "8.e.f.ip6.arpa.", "9.e.f.ip6.arpa.", "a.e.f.ip6.arpa.", "b.e.f.ip6.arpa."}
+	for octet := 16; octet <= 31; octet++ {
+		zones = append(zones, fmt.Sprintf("%d.172.in-addr.arpa.", octet))
+	}
+	return zones
+}()
+
+// isLocal reports single-label names and names inside a local zone.
+func (s *Server) isLocal(name string) bool {
+	if dns.CountLabel(name) == 1 {
+		return true
+	}
+	for _, zone := range localZones {
+		if dns.IsSubDomain(zone, name) {
+			return true
+		}
+	}
+	for _, zone := range s.cfg.LocalDomains {
+		if zone = dns.Fqdn(strings.ToLower(zone)); zone != "." && dns.IsSubDomain(zone, name) {
+			return true
+		}
+	}
+	return false
+}
+
+// resolveLocal asks only the system resolver; a failure never reaches upstreams.
+func (s *Server) resolveLocal(ctx context.Context, req *dns.Msg) *dns.Msg {
+	resp, err := s.exchange(ctx, model.Upstream{Kind: model.UpstreamUDP, Host: hostOf(s.cfg.Local), Port: portOf(s.cfg.Local)}, req)
+	if err != nil {
+		s.cfg.Log.Warn("system resolver did not answer a local name", "addr", s.cfg.Local, "err", err)
+		return reply(req, dns.RcodeServerFailure)
+	}
+	return resp
 }
 
 func (s *Server) exchange(ctx context.Context, u model.Upstream, req *dns.Msg) (*dns.Msg, error) {
