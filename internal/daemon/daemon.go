@@ -1139,7 +1139,7 @@ func replaceFile(path string, data []byte, perm os.FileMode) error {
 
 // readNeighbors builds the MAC-to-IP snapshot for the configured LAN interface.
 func (d *Daemon) readNeighbors(cfg *model.Config) map[string]netip.Addr {
-	n, err := devices.ReadARP(d.opt.ARPPath, cfg.LAN.Interface)
+	n, err := devices.ReadARP(d.opt.ARPPath, cfg)
 	if err != nil {
 		d.log.Warn("ARP unavailable, clients without static IP are excluded", "err", err)
 		return map[string]netip.Addr{}

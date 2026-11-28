@@ -272,7 +272,7 @@ func printDryRun(configPath, arpPath, ruleSetDir string) error {
 	if reset {
 		logReset(slog.New(slog.NewTextHandler(os.Stderr, nil)), "configuration would be reset after upgrade", cfg)
 	}
-	neighbors, _ := devices.ReadARP(arpPath, cfg.LAN.Interface)
+	neighbors, _ := devices.ReadARP(arpPath, cfg)
 	out, err := compile.Compile(compile.Input{Config: cfg, Neighbors: neighbors, RuleSetDir: ruleSetDir})
 	if err != nil {
 		return err
