@@ -12,7 +12,7 @@ endif
 # Use the compiler pinned by go.mod, not whichever Go is on PATH.
 GO ?= env GOTOOLCHAIN=go$(shell awk '$$1 == "go" {print $$2}' go.mod) go
 
-.PHONY: test vet build build-router build-router-lite build-router-ci build-router-lite-ci clean integration test-install check-language check-secrets test-secrets docs docs-preview memory-regression memory-regression-unit memory-stress memory-build-settings
+.PHONY: openwrt-packages test vet build build-router build-router-lite build-router-ci build-router-lite-ci clean integration test-install check-language check-secrets test-secrets docs docs-preview memory-regression memory-regression-unit memory-stress memory-build-settings
 
 check-language:
 	python3 -B -m unittest discover -s test/language -v
@@ -82,6 +82,10 @@ build-router-lite build-router-lite-ci:
 	CGO_ENABLED=0 GOOS=linux GOARCH=arm64 $(GO) build -tags $(LITE_TAGS) -trimpath -ldflags "$(LDFLAGS)" -o dist/keenproxy-lite-linux-arm64 ./cmd/keenproxy
 	CGO_ENABLED=0 GOOS=linux GOARCH=mipsle GOMIPS=softfloat $(GO) build -tags $(LITE_TAGS) -trimpath -ldflags "$(LDFLAGS)" -o dist/keenproxy-lite-linux-mipsle ./cmd/keenproxy
 	CGO_ENABLED=0 GOOS=linux GOARCH=mips GOMIPS=softfloat $(GO) build -tags $(LITE_TAGS) -trimpath -ldflags "$(LDFLAGS)" -o dist/keenproxy-lite-linux-mipsbe ./cmd/keenproxy
+
+# Package dist/ release binaries as OpenWrt ipk and apk v3 (Docker, see tools/openwrt).
+openwrt-packages:
+	sh tools/openwrt/package.sh $(or $(RELEASE_VERSION),v$(shell cat version.txt))
 
 clean:
 	rm -rf bin dist site
