@@ -42,13 +42,13 @@
           <dt>{{$.Text.setup_routing}}</dt>
           <dd>
             {{if .RouteName}}<strong class="clip">{{.RouteName}}</strong>{{end}}
-            {{if .RouteHint}}<p>{{.RouteHint}}</p>{{end}}
+            {{if and .RouteHint $.Setup.KeepRouting}}<p>{{.RouteHint}}</p>{{end}}
             {{if .RulesState}}<p>{{.RulesState}}</p>{{end}}
             {{if $.Setup.Replacing}}<p>{{$.Text.setup_mode_kept}}</p>{{else if $.Setup.KeepRouting}}<p>{{$.Text.setup_add_mode_kept}}</p>{{end}}
             {{if and .HasRouting $.Setup.EvaluateRules}}
             <p>{{if $.Setup.Replacing}}{{$.Text.setup_rules_on_replace}}{{else}}{{$.Text.setup_rules_on_enable}}{{end}}</p>
             {{end}}
-            {{if not $.Setup.KeepRouting}}<p>{{$.Text.setup_remaining_direct}}</p>{{end}}
+            {{if not $.Setup.KeepRouting}}<p>{{.RemainingHint}}</p>{{end}}
             {{if .Actions}}
             <ul class="setup-rules">
               {{range .Actions}}

@@ -19,6 +19,7 @@
       {{template "tabs" .}}
       {{if .Flash}}<p class="note" role="status">{{.Flash}}</p>{{end}}
       {{if .Message}}<p class="note" role="alert">{{.Message}}</p>{{end}}
+      {{with .Overview.RulesWarning}}{{template "rules-warning" .}}{{end}}
 
       <section class="overview-section" aria-labelledby="subscription-title">
         <div class="overview-section-head"><h2 id="subscription-title">{{if gt (len .Overview.Subscriptions) 1}}{{.Text.overview_subscriptions}}{{else}}{{.Text.overview_subscription}}{{end}}</h2></div>

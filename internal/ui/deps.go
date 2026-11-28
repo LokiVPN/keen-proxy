@@ -160,6 +160,7 @@ type AppliedSubscription struct {
 	RulesWithheld                       bool
 	BalanceEligible                     *int
 	LastSuccess, NextRefresh            time.Time
+	RulesRetry                          time.Time
 	Refreshing                          bool
 	Skipped                             int
 	CheckingAll                         bool

@@ -747,3 +747,7 @@
     white-space: normal;
   }
 }
+
+.rules-warning > .icon { color: var(--caut-t); }
+.rules-warning .row-btns { margin-top: 10px; }
+.kp .rules-warning .btn { min-height: 32px; min-width: 0; padding-inline: 16px; }

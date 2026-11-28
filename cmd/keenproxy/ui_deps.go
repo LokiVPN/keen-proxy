@@ -312,6 +312,9 @@ func (d uiDeps) Subscriptions() []ui.AppliedSubscription {
 		if status.NextRefresh != nil {
 			view.NextRefresh = *status.NextRefresh
 		}
+		if status.RulesRetry != nil {
+			view.RulesRetry = *status.RulesRetry
+		}
 		for _, node := range status.Nodes {
 			view.Nodes = append(view.Nodes, ui.SubscriptionNode{
 				ID: node.ID, Name: node.Name, Health: node.Health, LatencyMS: node.LatencyMS, Checking: node.Checking,

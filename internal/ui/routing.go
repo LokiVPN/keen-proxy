@@ -490,3 +490,20 @@ func submittedRuleSwitches(form url.Values) (map[string]bool, bool) {
 	}
 	return submitted, true
 }
+
+// routingRulesFragment refreshes the routing page's pending note: it keeps
+// the note while provider rules are pending and offers a reload once they
+// are evaluated, without replacing a form the user may be editing.
+func (p pages) routingRulesFragment(w http.ResponseWriter, r *http.Request) {
+	if role := p.role(r); role != RoleView && role != RoleManage {
+		p.opts.AccessError(w, r, http.StatusForbidden)
+		return
+	}
+	data := p.opts.pageData(r)
+	if cfg := p.deps.Config(); cfg != nil {
+		if settings := cfg.ActiveProviderRules(); settings != nil && p.appliedRoutingRules(settings.Source).State == "pending" {
+			data.Message = data.Text["setup_rules_pending"]
+		}
+	}
+	render(w, r, http.StatusOK, "routing-rules-state", data)
+}

@@ -403,7 +403,7 @@ func (c *Config) RouteHomeThroughSubscription(id string, lan netip.Prefix) {
 		CIDR:    lan.Masked().String(),
 		Mode:    ModeSplit,
 		Target:  ManagedTarget(id, "auto"),
-		Default: TargetDirect,
+		Default: DefaultProfile,
 	}}
 	c.ProviderRules = &ProviderRulesSettings{Source: id}
 }

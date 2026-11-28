@@ -382,7 +382,7 @@ func TestRouteHomeThroughSubscription(t *testing.T) {
 	cfg.Networks = []Network{{Name: "Old", CIDR: "10.9.0.0/16", Mode: ModeFull, Target: "fi"}}
 	cfg.ProviderRules = &ProviderRulesSettings{Source: "other", Disabled: []string{"x"}}
 	cfg.RouteHomeThroughSubscription("prov", netip.MustParsePrefix("192.168.7.1/24"))
-	want := []Network{{Name: "Home", CIDR: "192.168.7.0/24", Mode: ModeSplit, Target: "subscription:prov:auto", Default: TargetDirect}}
+	want := []Network{{Name: "Home", CIDR: "192.168.7.0/24", Mode: ModeSplit, Target: "subscription:prov:auto", Default: DefaultProfile}}
 	if !slices.Equal(cfg.Networks, want) {
 		t.Fatalf("networks = %+v, want %+v", cfg.Networks, want)
 	}

@@ -8,6 +8,7 @@
       {{else}}
       <p class="lead routing-intro">{{.Text.routing_intro}}</p>
       {{if .Routing.CustomMode}}<p class="note">{{.Routing.CustomMode}}</p>{{end}}
+      {{with .Routing.RulesWarning}}{{template "rules-warning" .}}{{end}}
       <form class="routing-form" method="post" action="/routing" data-guard{{if .Routing.Draft}} data-dirty{{end}}>
         <input type="hidden" name="rev" value="{{.Routing.Revision}}">
         <fieldset class="routing-fields"{{if .ViewOnly}} disabled{{end}}>
@@ -53,7 +54,7 @@
               <h2 id="routing-rules-title" class="clip" title="{{.Routing.ProviderHeading}}">{{.Routing.ProviderHeading}}</h2>
               {{if .Routing.SubscriptionUpdated}}<span class="muted small">{{.Routing.SubscriptionUpdated}}</span>{{end}}
             </div>
-            {{if .Routing.RuleState}}<p class="note">{{.Routing.RuleState}}</p>{{end}}
+            {{if .Routing.RuleState}}<p class="note"{{if .Routing.RulesPending}} data-fragment="/fragments/routing/rules"{{end}}>{{.Routing.RuleState}}</p>{{end}}
             <table class="tbl routing-rules" aria-labelledby="routing-rules-title">
               <colgroup><col><col class="routing-rule-control"></colgroup>
               {{range .Routing.RuleGroups}}

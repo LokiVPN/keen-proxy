@@ -25,6 +25,8 @@ type routingPage struct {
 	RemainingVPNProblem              string
 	RuleGroups                       []routingRuleGroup
 	HasSwitches, Overlap             bool
+	RulesWarning                     *rulesWarning
+	RulesPending                     bool
 }
 
 type routingRuleGroup struct {
@@ -50,6 +52,9 @@ func (p pages) renderRouting(w http.ResponseWriter, r *http.Request, status int,
 	data.ViewOnly = p.role(r) == RoleView
 	data.Flash, data.Message = takeFlash(w, r, data.Text), data.Text[messageKey]
 	data.Routing = p.routingView(cfg, draft, data.Text)
+	if data.Routing.RulesWarning != nil {
+		data.Routing.RulesWarning.ViewOnly = data.ViewOnly
+	}
 	render(w, r, status, "routing", data)
 }
 
@@ -153,6 +158,11 @@ func (p pages) routingView(cfg *model.Config, draft *routingDraft, text map[stri
 		}
 	}
 	page.setRules(state, settings, draft, text)
+	if warning := providerRulesWarning(cfg, state.rules, state.subscriptions, state.health, text); warning != nil {
+		warning.Next = "routing"
+		page.RulesWarning, page.RuleState = warning, ""
+	}
+	page.RulesPending = state.rules.State == "pending"
 	return &page
 }
 

@@ -64,6 +64,8 @@ type SubscriptionStatus struct {
 	// RulesState is the provider-rules state of the configured source, as
 	// ProviderRules reports it; empty for other sources.
 	RulesState ProviderRulesState `json:"rules_state,omitempty"`
+	// RulesRetry is when geo files the rules lack are downloaded again.
+	RulesRetry *time.Time `json:"rules_retry,omitempty"`
 	// RulesWithheld records the last successful fetch's rule availability,
 	// including while rule evaluation is disabled.
 	RulesWithheld bool `json:"-"`
@@ -90,6 +92,10 @@ type subscriptionRuntime struct {
 	// address: publicDestination, which tests serving geo files on loopback
 	// replace.
 	geoDestination func(netip.AddrPort) bool
+	// geoTunnel returns the dialer of the subscription's tunnel that carries
+	// a geo file download after the direct path failed, or nil when no
+	// tunnel is running. Tests replace it.
+	geoTunnel func(source string) geoDialer
 
 	states     map[string]appliedSubscription
 	previews   map[subscription.Source]subscriptionAttempt
@@ -260,6 +266,9 @@ func (d *Daemon) Subscriptions() []SubscriptionStatus {
 				status.RulesError = snapshot.Rules.Error
 			}
 			status.RulesState = snapshot.Rules.state()
+			if retry := state.rulesRetry; snapshot.Rules.retryable() && !retry.IsZero() {
+				status.RulesRetry = &retry
+			}
 			if status.RulesState == ProviderRulesFailed && status.RulesError == "" {
 				status.RulesError = "No provider rules are available"
 			}
@@ -442,7 +451,7 @@ func (d *Daemon) applyWithSubscriptions(ctx context.Context, cfg *model.Config, 
 			d.mu.Unlock()
 			candidate := candidates[identity]
 			geoCtx, cancel := applyGeoContext(ctx)
-			candidate.rules = d.evaluateProviderRules(geoCtx, candidate.result, previous)
+			candidate.rules = d.evaluateProviderRules(geoCtx, identity.ID, candidate.result, previous)
 			cancel()
 			candidate.rulesBase = previous
 			candidates[identity] = candidate
@@ -641,7 +650,7 @@ func (d *Daemon) runSubscriptions(ctx context.Context) {
 // d.mu and the result is committed under it.
 func (d *Daemon) runSubscriptionRequest(ctx context.Context, request *subscriptionRefresh) {
 	if request.rulesOnly {
-		rules := d.evaluateProviderRules(ctx, subscription.Result{
+		rules := d.evaluateProviderRules(ctx, request.source.ID, subscription.Result{
 			Routing: request.previous.Profile, HWIDFingerprint: request.previous.HWIDFingerprint,
 		}, request.previous)
 		d.mu.Lock()
@@ -653,7 +662,7 @@ func (d *Daemon) runSubscriptionRequest(ctx context.Context, request *subscripti
 	}
 	attempt := d.fetchSubscription(ctx, request.source, false)
 	if request.rules && attempt.result.State == subscription.StateReady {
-		attempt.rules = d.evaluateProviderRules(ctx, attempt.result, request.previous)
+		attempt.rules = d.evaluateProviderRules(ctx, request.source.ID, attempt.result, request.previous)
 	}
 	d.mu.Lock()
 	defer d.mu.Unlock()

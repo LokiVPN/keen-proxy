@@ -181,6 +181,7 @@ func New(opt Options) *Daemon {
 	d.geoStore = geoip.NewStore(filepath.Join(filepath.Dir(opt.RuleSetDir), "geoip"))
 	d.geoWake = make(chan struct{}, 1)
 	d.subscriptions = newSubscriptionRuntime(opt.RuleSetDir)
+	d.subscriptions.geoTunnel = d.subscriptionTunnel
 	d.firewallWake = make(chan struct{}, 1)
 	d.resetDomainGeneration()
 	d.stats.OnRoute = d.onRoute

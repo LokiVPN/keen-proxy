@@ -507,11 +507,9 @@ func TestRoutingRetainsSavedProviderModeWhileRulesAreWithheld(t *testing.T) {
 			if w.Code != http.StatusSeeOther || f.applies != applies+1 {
 				t.Fatalf("an unrelated list save returned HTTP %d, applies %d", w.Code, f.applies)
 			}
-			wantDefault := model.TargetDirect
-			if refreshed {
-				wantDefault = model.DefaultProfile
-			}
-			if f.cfg.Networks[0].Default != wantDefault || !reflect.DeepEqual(before.ProviderRules, f.cfg.ProviderRules) ||
+			// Setup and the provider mode both keep remaining traffic as in
+			// the subscription.
+			if f.cfg.Networks[0].Default != model.DefaultProfile || !reflect.DeepEqual(before.ProviderRules, f.cfg.ProviderRules) ||
 				!slices.ContainsFunc(f.cfg.Groups, func(group model.Group) bool {
 					return group.Name == "own-direct" && slices.Equal(group.Entries, []string{"new-direct.example"})
 				}) {
