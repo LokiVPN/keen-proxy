@@ -24,7 +24,7 @@ func TestLargeConfigRoundTripsOverLoopback(t *testing.T) {
 	draft.Defaults()
 	label := strings.Repeat("x", 36)
 	for i := range 2000 {
-		group := model.Group{Name: fmt.Sprintf("Group %04d", i), Target: model.TargetDirect}
+		group := model.Group{ID: fmt.Sprintf("group-%04d", i), Name: fmt.Sprintf("Group %04d", i), Target: model.TargetDirect}
 		for j := range 25 {
 			group.Entries = append(group.Entries, fmt.Sprintf("host%02d.group%04d.%s.example", j, i, label))
 		}

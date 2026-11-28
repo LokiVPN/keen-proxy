@@ -515,6 +515,13 @@ func TestSetupEnableReportsAppliedButUnsaved(t *testing.T) {
 }
 
 type setupFixture struct {
+	overlaps []GroupOverlap
+	check    AddressCheck
+	checked  []string
+	devices  []DiscoveredDevice
+	broken   *BrokenConfig
+	// checkConfigErr is what compiling an uploaded configuration reports.
+	checkConfigErr error
 	Deps
 	cfg                         *model.Config
 	preview                     SetupPreview
@@ -529,10 +536,19 @@ type setupFixture struct {
 func (f *setupFixture) Config() *model.Config { return f.cfg.Clone() }
 
 func (*setupFixture) OverviewStatus() OverviewStatus       { return OverviewStatus{} }
-func (*setupFixture) Devices() []DiscoveredDevice          { return nil }
+func (f *setupFixture) Devices() []DiscoveredDevice        { return f.devices }
 func (*setupFixture) Subscriptions() []AppliedSubscription { return nil }
 func (*setupFixture) ProviderRules() RoutingRules          { return RoutingRules{} }
-func (*setupFixture) TrafficSeries() []stats.Point         { return nil }
+func (f *setupFixture) GroupOverlaps(cfg *model.Config) []GroupOverlap {
+	return f.overlaps
+}
+func (f *setupFixture) BrokenConfig() *BrokenConfig     { return f.broken }
+func (f *setupFixture) CheckConfig(*model.Config) error { return f.checkConfigErr }
+func (f *setupFixture) CheckAddress(source netip.Addr, host string) AddressCheck {
+	f.checked = append(f.checked, source.String()+" "+host)
+	return f.check
+}
+func (*setupFixture) TrafficSeries() []stats.Point { return nil }
 
 func (f *setupFixture) PreviewSubscription(_ context.Context, source subscription.Source) SetupPreview {
 	f.checks++

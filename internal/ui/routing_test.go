@@ -123,95 +123,7 @@ func TestRoutingLabelsProviderRemainingTraffic(t *testing.T) {
 	}
 }
 
-func TestRoutingOwnListsAndOtherGroups(t *testing.T) {
-	f := newOverviewFixture()
-	f.cfg.Paused = true
-	f.cfg.Networks[0].Mode = model.ModeOff
-	f.cfg.Groups[2].Entries = []string{"custom.example"}
-	want := f.Config()
-	want.Groups[0].Entries = []string{"example.com", "198.51.100.0/24"}
-	want.Groups[1].Entries = []string{"work.example"}
-	h := New(f, setupTestOptions(RoleManage))
-	page := setupRequest(h, "/routing", nil)
-	assertContains(t, page.Body.String(), "Additional routing groups are configured.", "local.example")
-	resp := setupRequest(h, "/routing", url.Values{
-		"rev": {formField(t, page.Body.String(), "rev")}, "mode": {"provider"},
-		"own-vpn":    {"  *.EXAMPLE.COM. # a suffix\r\n\r\n# comment\r\n198.51.100.222/24"},
-		"own-direct": {" .Work.example "},
-	})
-	if resp.Code != http.StatusSeeOther || f.applies != 1 || !reflect.DeepEqual(f.cfg, want) {
-		t.Fatalf("own lists save HTTP %d, %d applies, groups %+v", resp.Code, f.applies, f.cfg.Groups)
-	}
-}
-
-func TestRoutingBothListsCanBeSavedInEachMode(t *testing.T) {
-	for _, mode := range []string{"all", "own", "provider"} {
-		t.Run(mode, func(t *testing.T) {
-			f := newRoutingFixture()
-			h := New(f, setupTestOptions(RoleManage))
-			w := setupRequest(h, "/routing", url.Values{
-				"rev": {Revision(f.Config())}, "mode": {mode},
-				"own-vpn": {"new-vpn.example"}, "own-direct": {"new-direct.example"},
-			})
-			if w.Code != http.StatusSeeOther ||
-				!slices.Equal(f.cfg.Groups[0].Entries, []string{"new-vpn.example"}) ||
-				!slices.Equal(f.cfg.Groups[1].Entries, []string{"new-direct.example"}) {
-				t.Fatalf("save returned HTTP %d with groups %+v", w.Code, f.cfg.Groups)
-			}
-		})
-	}
-}
-
-func TestRoutingRejectsTheSameEntryInBothLists(t *testing.T) {
-	for _, tc := range []struct{ mode, field, value string }{
-		{"all", "own-direct", "EXAMPLE.com. # same suffix"},
-		{"own", "own-vpn", "198.51.100.44/24"},
-	} {
-		t.Run(tc.mode, func(t *testing.T) {
-			f := newRoutingFixture()
-			f.cfg.Groups[0].Entries = []string{"*.example.com"}
-			f.cfg.Groups[1].Entries = []string{"198.51.100.0/24"}
-			before := f.Config()
-			h := New(f, setupTestOptions(RoleManage))
-			w := setupRequest(h, "/routing", url.Values{
-				"rev": {Revision(before)}, "mode": {tc.mode}, tc.field: {tc.value},
-			})
-			if w.Code != http.StatusUnprocessableEntity || f.applies != 0 || !reflect.DeepEqual(f.Config(), before) {
-				t.Fatalf("conflicting save returned HTTP %d with %d applies", w.Code, f.applies)
-			}
-			assertContains(t, w.Body.String(), `aria-describedby="routing-vpn-errors"`, `aria-describedby="routing-direct-errors"`,
-				"Remove entries that appear in both lists.", tc.value)
-		})
-	}
-}
-
-func TestRoutingModeSaveIgnoresOverlapsInReadOnlyLists(t *testing.T) {
-	for _, name := range []string{"disabled lists", "advanced list", "main routes directly"} {
-		t.Run(name, func(t *testing.T) {
-			f := newRoutingFixture()
-			f.cfg.Groups[0].Entries = []string{"shared.example"}
-			f.cfg.Groups[1].Entries = []string{"*.SHARED.example."}
-			switch name {
-			case "disabled lists":
-				f.cfg.Groups[0].Disabled, f.cfg.Groups[1].Disabled = true, true
-			case "advanced list":
-				f.cfg.Groups[0].Target = "old"
-			case "main routes directly":
-				f.status.Connections[f.cfg.Networks[0].Target] = ConnectionStatus{Class: stats.TargetDirect}
-			}
-			want := f.Config()
-			want.ProviderRules.Off = true
-			want.Networks[0].Default = model.TargetDirect
-			h := New(f, setupTestOptions(RoleManage))
-			w := setupRequest(h, "/routing", url.Values{"rev": {Revision(f.Config())}, "mode": {"own"}})
-			if w.Code != http.StatusSeeOther || f.applies != 1 || !reflect.DeepEqual(f.Config(), want) {
-				t.Fatalf("mode-only save returned HTTP %d with %d applies", w.Code, f.applies)
-			}
-		})
-	}
-}
-
-func TestRoutingCreatesOwnGroupsAndSelectsTheMainSubscription(t *testing.T) {
+func TestRoutingSelectsTheMainSubscription(t *testing.T) {
 	f := newRoutingFixture()
 	f.cfg.ProviderRules = nil
 	f.cfg.Subscriptions = append([]subscription.Source{{ID: "first", URL: "https://first.example/list"}}, f.cfg.Subscriptions...)
@@ -219,14 +131,8 @@ func TestRoutingCreatesOwnGroupsAndSelectsTheMainSubscription(t *testing.T) {
 	f.cfg.Networks[0].Default = ""
 	h := New(f, setupTestOptions(RoleManage))
 	assertRoutingMode(t, h, "own")
-	resp := setupRequest(h, "/routing", url.Values{
-		"rev": {Revision(f.Config())}, "mode": {"provider"}, "own-vpn": {"vpn.example"}, "own-direct": {"direct.example"},
-	})
-	want := []model.Group{
-		{Name: "own-vpn", Target: f.cfg.Networks[0].Target, Entries: []string{"vpn.example"}},
-		{Name: "own-direct", Target: model.TargetDirect, Entries: []string{"direct.example"}},
-	}
-	if resp.Code != http.StatusSeeOther || !reflect.DeepEqual(f.cfg.Groups, want) {
+	resp := setupRequest(h, "/routing", url.Values{"rev": {Revision(f.Config())}, "mode": {"provider"}})
+	if resp.Code != http.StatusSeeOther || len(f.cfg.Groups) != 0 {
 		t.Fatalf("routing save returned HTTP %d with groups %+v", resp.Code, f.cfg.Groups)
 	}
 	if settings := f.cfg.ActiveProviderRules(); settings == nil || settings.Source != "sample" {
@@ -253,25 +159,6 @@ func TestRoutingWithoutSubscriptionOrHome(t *testing.T) {
 	if page.Code != http.StatusOK || strings.Contains(page.Body.String(), `action="/routing"`) {
 		t.Errorf("page without a home network returned HTTP %d or showed an edit form", page.Code)
 	}
-}
-
-func TestRoutingRejectsInvalidListEntries(t *testing.T) {
-	f := newOverviewFixture()
-	before := f.Config()
-	h := New(f, setupTestOptions(RoleManage))
-	resp := setupRequest(h, "/routing", url.Values{
-		"rev": {Revision(before)}, "mode": {"provider"}, "remaining": {"vpn"},
-		"own-vpn":    {"valid.example\n<invalid>\n# comment\ngeoip:ru"},
-		"own-direct": {"country:gb"},
-	})
-	if resp.Code != http.StatusUnprocessableEntity || f.applies != 0 || !reflect.DeepEqual(before, f.Config()) {
-		t.Fatalf("invalid submission returned HTTP %d and reached Apply %d times", resp.Code, f.applies)
-	}
-	body := resp.Body.String()
-	assertRemainingOption(t, body, "vpn", "Through VPN", true)
-	assertContains(t, body, `aria-describedby="routing-vpn-errors"`, `aria-describedby="routing-direct-errors"`,
-		"&lt;invalid&gt;", "Enter a domain, IP address, or subnet on line 2.", "Enter a domain, IP address, or subnet on line 4.",
-		"Enter a domain, IP address, or subnet on line 1.")
 }
 
 func TestRoutingRevisionAndViewRole(t *testing.T) {
@@ -449,12 +336,12 @@ func TestRoutingRefusesRuleEditsAfterWithholding(t *testing.T) {
 			f.subs[0].RulesWithheld = true
 			w := setupRequest(h, "/routing", url.Values{
 				"rev": {formField(t, page, "rev")}, "mode": {tc.mode},
-				"rule": {enabled, disabled}, "enabled": tc.switches, "own-direct": {"draft-direct.example"},
+				"rule": {enabled, disabled}, "enabled": tc.switches, "group": {"additional"}, "group_target:additional": {"direct"},
 			})
 			if w.Code != http.StatusUnprocessableEntity || f.applies != 0 || !reflect.DeepEqual(f.Config(), before) {
 				t.Fatalf("withheld rule edit returned HTTP %d with %d applies", w.Code, f.applies)
 			}
-			assertContains(t, w.Body.String(), `role="alert"`, "The provider stopped supplying routing rules.", "draft-direct.example")
+			assertContains(t, w.Body.String(), `role="alert"`, "The provider stopped supplying routing rules.", draftedOff)
 		})
 	}
 }
@@ -492,7 +379,12 @@ func TestRoutingRetainsSavedProviderModeWhileRulesAreWithheld(t *testing.T) {
 			body := page.Body.String()
 			const providerRadio = `value="provider" id="routing-mode-provider" required checked`
 			assertContains(t, body, providerRadio)
-			form := url.Values{"rev": {formField(t, body, "rev")}, "own-direct": {"new-direct.example"}}
+			form := url.Values{"rev": {formField(t, body, "rev")}}
+			// An unrelated edit: switch a group off where the configuration has one.
+			edited := slices.ContainsFunc(f.cfg.Groups, func(g model.Group) bool { return g.ID == "own-direct" })
+			if edited {
+				form["group"], form["group_target:own-direct"] = []string{"own-direct"}, []string{"direct"}
+			}
 			if !strings.Contains(body, providerRadio+" disabled") {
 				form.Set("mode", "provider")
 			}
@@ -510,10 +402,8 @@ func TestRoutingRetainsSavedProviderModeWhileRulesAreWithheld(t *testing.T) {
 			// Setup and the provider mode both keep remaining traffic as in
 			// the subscription.
 			if f.cfg.Networks[0].Default != model.DefaultProfile || !reflect.DeepEqual(before.ProviderRules, f.cfg.ProviderRules) ||
-				!slices.ContainsFunc(f.cfg.Groups, func(group model.Group) bool {
-					return group.Name == "own-direct" && slices.Equal(group.Entries, []string{"new-direct.example"})
-				}) {
-				t.Error("the list save changed the previously selected provider policy or lost the direct exception")
+				edited && !slices.ContainsFunc(f.cfg.Groups, func(group model.Group) bool { return group.ID == "own-direct" && group.Disabled }) {
+				t.Error("the unrelated save changed the previously selected provider policy or lost the group edit")
 			}
 			assertContains(t, setupRequest(h, "/routing", nil).Body.String(), providerRadio+" disabled>", "The provider does not supply routing rules.")
 		})
@@ -626,41 +516,24 @@ func TestRoutingOffersVPNModeForMixedTargetUsingDirectReserve(t *testing.T) {
 	}
 }
 
-func TestRoutingReservedGroupsWithAdvancedSettingsAreReadOnly(t *testing.T) {
-	for _, tc := range []struct {
-		name  string
-		group model.Group
-	}{
-		{"disabled", model.Group{Disabled: true, Entries: []string{"old.example"}}},
-		{"geo", model.Group{Countries: []string{"GB"}}},
-		{"wrong target", model.Group{Target: "old", Entries: []string{"old.example"}}},
-		{"entry overrides", model.Group{Entries: []string{"old.example"}, DisabledEntries: []string{"old.example"}}},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			f := newRoutingFixture()
-			group := tc.group
-			group.Name = "own-vpn"
-			if group.Target == "" {
-				group.Target = f.cfg.Networks[0].Target
-			}
-			f.cfg.Groups[0] = group
-			before := f.Config()
-			h := New(f, setupTestOptions(RoleManage))
-			page := setupRequest(h, "/routing", nil)
-			assertContains(t, page.Body.String(), "This group uses advanced settings and is read-only here.")
-			if !regexp.MustCompile(`<textarea id="routing-own-vpn"[^>]* disabled`).MatchString(page.Body.String()) {
-				t.Error("advanced group has an enabled textarea")
-			}
-			w := setupRequest(h, "/routing", url.Values{
-				"rev": {Revision(before)}, "mode": {"provider"}, "own-vpn": {"new.example"},
-			})
-			if w.Code != http.StatusUnprocessableEntity || f.applies != 0 || !reflect.DeepEqual(f.Config(), before) {
-				t.Fatalf("advanced group edit returned HTTP %d with %d applies", w.Code, f.applies)
-			}
-		})
+// Groups by country or IP database category are shown, but their row
+// cannot be edited on this page or forged into a save.
+func TestRoutingGeoGroupsAreReadOnly(t *testing.T) {
+	f := newRoutingFixture()
+	f.cfg.Groups = append(f.cfg.Groups, model.Group{ID: "geo", Name: "Russia", Target: model.TargetDirect, Countries: []string{"RU"}})
+	before := f.Config()
+	h := New(f, setupTestOptions(RoleManage))
+	body := setupRequest(h, "/routing", nil).Body.String()
+	assertContains(t, body, "Russia", "IP database", `name="group_target:geo" aria-label="Route for Russia" disabled`)
+	if strings.Contains(body, `name="group" value="geo"`) {
+		t.Error("a geo group row submits its ID")
+	}
+	w := setupRequest(h, "/routing", url.Values{"rev": {Revision(before)}, "mode": {"provider"},
+		"group": {"geo"}, "group_target:geo": {"direct"}})
+	if w.Code != http.StatusBadRequest || f.applies != 0 || !reflect.DeepEqual(f.Config(), before) {
+		t.Fatalf("forged geo row returned HTTP %d with %d applies", w.Code, f.applies)
 	}
 }
-
 func TestRoutingProviderRuleStates(t *testing.T) {
 	for _, tc := range []struct {
 		state, message string
@@ -687,7 +560,7 @@ func TestRoutingProviderRuleStates(t *testing.T) {
 			}
 			assertContains(t, body, tc.message)
 			assertContains(t, body, "Remaining traffic")
-			if strings.Contains(body, `role="switch"`) {
+			if strings.Contains(body, `name="enabled"`) {
 				t.Error("a missing or unavailable rule rendered a switch")
 			}
 		})

@@ -567,3 +567,23 @@ func (d *Daemon) countryLookup(profile *subscription.RoutingProfile, tags map[st
 		return found, ok
 	}
 }
+
+// GroupOverlaps compares cfg's groups with each other and with the enabled
+// provider groups of its rules source (see compile.GroupOverlaps). Built
+// rules are replaced, never modified, so they are read without d.mu.
+func (d *Daemon) GroupOverlaps(cfg *model.Config) []compile.GroupOverlap {
+	var rules *compile.ProviderRules
+	if settings := cfg.ActiveProviderRules(); settings != nil {
+		d.mu.Lock()
+		snapshot := d.subscriptions.states[settings.Source].snapshot.Rules
+		d.mu.Unlock()
+		if snapshot != nil && snapshot.Built != nil {
+			disabled := settings.DisabledRuleKeys()
+			enabled := compile.ProviderRules{Rules: slices.DeleteFunc(slices.Clone(snapshot.Built.Rules), func(r compile.ProviderRule) bool {
+				return disabled[r.Key]
+			})}
+			rules = &enabled
+		}
+	}
+	return compile.GroupOverlaps(cfg, rules)
+}

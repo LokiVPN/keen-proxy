@@ -171,6 +171,14 @@ func TestDNSNamesProviderBlocked(t *testing.T) {
 	if off.ProviderBlocked("x.ads.example") || !off.ProviderBlocked("exact.example") {
 		t.Error("switching a block rule off did not release only its names")
 	}
+	// A provider group the user sends elsewhere is no longer blocked, and one
+	// the user sends to block is.
+	chosen := dnsNamesFor(t, rules, func(c *model.Config) {
+		c.ProviderRules.Overrides = map[string]string{"geosite:ads": model.TargetVPN, "geosite:video": model.TargetBlock}
+	})
+	if chosen.ProviderBlocked("x.ads.example") || !chosen.ProviderBlocked("video.example") {
+		t.Error("an overridden provider group kept its default DNS block decision")
+	}
 }
 
 // Lookups do not allocate, however long the provider lists are.

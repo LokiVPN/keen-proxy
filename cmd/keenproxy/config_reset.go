@@ -22,8 +22,8 @@ const resetReason = "an older or unreadable configuration does not load in this 
 // defaults that keep only the API address, the LAN section and the first valid
 // subscription, so an unattended upgrade keeps the VPN subscription; reset
 // reports that case. With a kept subscription and a private IPv4 LAN prefix,
-// the Home policy uses the provider rules and a direct default. A schema 2
-// file that does not load returns the load error, and an unreadable file
+// the Home policy uses the provider rules and the profile default. A schema 2
+// or later file that does not load returns the load error, and an unreadable file
 // returns the read error, as model.Load does.
 //
 // The reset happens in memory: loadOrReset never changes a file. The daemon
@@ -36,7 +36,9 @@ func loadOrReset(path string) (cfg *model.Config, reset bool, err error) {
 		return nil, false, err
 	}
 	cfg, err = model.Parse(raw)
-	if err == nil || model.FileSchemaVersion(raw) >= model.SchemaVersion {
+	// Schema 2 and later files come from releases with the same settings
+	// model; one that does not load is an error to fix, not to reset.
+	if err == nil || model.FileSchemaVersion(raw) >= 2 {
 		return cfg, false, err
 	}
 	cfg = resetConfig(raw)

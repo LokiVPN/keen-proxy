@@ -31,6 +31,9 @@ type managementDaemon interface {
 	ApplySubscriptionPreview(context.Context, *model.Config, string, subscription.PreviewRef) error
 	RoutingStatus() daemon.RoutingStatus
 	ProviderRules() (compile.ProviderRules, *model.ProviderRulesSettings, daemon.ProviderRulesState)
+	GroupOverlaps(*model.Config) []compile.GroupOverlap
+	CheckAddress(netip.Addr, string) compile.AddressCheck
+	BrokenConfig() *daemon.BrokenConfig
 	Subscriptions() []daemon.SubscriptionStatus
 	TrafficSeries() []stats.Point
 	RefreshSubscriptionIfCurrent(id, revision string) error
@@ -285,7 +288,7 @@ func (d uiDeps) ProviderRules() ui.RoutingRules {
 	view.Source = settings.Source
 	view.Rules = make([]ui.RoutingRule, 0, len(rules.Rules))
 	for _, rule := range rules.Rules {
-		item := ui.RoutingRule{Key: rule.Key, Action: rule.Action, Kind: rule.Kind, Source: rule.Source, Unavailable: rule.Unavailable}
+		item := ui.RoutingRule{Key: rule.Key, GroupKey: rule.GroupKey(), Action: rule.Action, Kind: rule.Kind, Source: rule.Source, Unavailable: rule.Unavailable}
 		if rule.Source == "literals" {
 			item.LiteralCount = len(rule.Suffix) + len(rule.Full) + len(rule.Keyword) + len(rule.Regex) + len(rule.CIDR)
 		}
@@ -434,4 +437,36 @@ func pageRole(r *http.Request) ui.Role {
 	default:
 		return ui.RoleDeny
 	}
+}
+
+func (d uiDeps) GroupOverlaps(cfg *model.Config) []ui.GroupOverlap {
+	found := d.daemon.GroupOverlaps(cfg)
+	out := make([]ui.GroupOverlap, 0, len(found))
+	for _, o := range found {
+		out = append(out, ui.GroupOverlap{Group: o.Group, Other: o.Other, Example: o.Example, Provider: o.Provider, Wins: o.Wins, Count: o.Count})
+	}
+	return out
+}
+
+func (d uiDeps) CheckAddress(source netip.Addr, host string) ui.AddressCheck {
+	check := d.daemon.CheckAddress(source, host)
+	out := ui.AddressCheck{Mode: string(check.Mode), Target: check.Target, Missing: check.Missing}
+	for _, step := range check.Steps {
+		out.Steps = append(out.Steps, ui.AddressStep{Group: step.Group, Entry: step.Entry, Target: step.Target,
+			Provider: step.Provider, Decides: step.Decides, Off: step.Off, Remaining: step.Remaining})
+	}
+	return out
+}
+
+func (d uiDeps) CheckConfig(cfg *model.Config) error {
+	_, err := compile.Compile(compile.Input{Config: cfg, RuleSetDir: "/opt/var/lib/keenproxy/rule-sets"})
+	return err
+}
+
+func (d uiDeps) BrokenConfig() *ui.BrokenConfig {
+	broken := d.daemon.BrokenConfig()
+	if broken == nil {
+		return nil
+	}
+	return &ui.BrokenConfig{Problems: broken.Problems, LastGood: broken.LastGood}
 }

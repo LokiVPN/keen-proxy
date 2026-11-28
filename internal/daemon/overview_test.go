@@ -452,7 +452,15 @@ type overviewTestDeps struct {
 	d *Daemon
 }
 
-func (v overviewTestDeps) Config() *model.Config { return v.d.Config() }
+func (v overviewTestDeps) Config() *model.Config          { return v.d.Config() }
+func (v overviewTestDeps) BrokenConfig() *ui.BrokenConfig { return nil }
+func (v overviewTestDeps) GroupOverlaps(cfg *model.Config) []ui.GroupOverlap {
+	var out []ui.GroupOverlap
+	for _, o := range v.d.GroupOverlaps(cfg) {
+		out = append(out, ui.GroupOverlap{Group: o.Group, Other: o.Other, Provider: o.Provider, Wins: o.Wins, Count: o.Count, Example: o.Example})
+	}
+	return out
+}
 func (v overviewTestDeps) Devices() []ui.DiscoveredDevice {
 	var result []ui.DiscoveredDevice
 	for _, device := range v.d.Devices() {

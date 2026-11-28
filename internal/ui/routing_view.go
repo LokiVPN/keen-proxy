@@ -11,22 +11,24 @@ import (
 )
 
 type routingPage struct {
-	Revision, Mode, Source           string
-	Sources                          []connectionOption
-	Draft                            bool
-	Unavailable, CustomMode          string
-	CanProvider, CanAll, OtherGroups bool
-	VPN, Direct                      *routingList
-	ProviderMode, ProviderHeading    string
-	ProviderHint, AllMode, AllHint   string
-	OwnHint, VPNTitle                string
-	RuleState, SubscriptionUpdated   string
-	Remaining, ProfileRemaining      string
-	RemainingVPNProblem              string
-	RuleGroups                       []routingRuleGroup
-	HasSwitches, Overlap             bool
-	RulesWarning                     *rulesWarning
-	RulesPending                     bool
+	Revision, Mode, Source         string
+	Sources                        []connectionOption
+	Draft                          bool
+	Unavailable, CustomMode        string
+	CanProvider, CanAll            bool
+	ProviderMode, ProviderHeading  string
+	ProviderHint, AllMode, AllHint string
+	OwnHint                        string
+	Groups                         []groupRow
+	GroupsSummary                  string
+	CustomTargets                  int
+	RuleState, SubscriptionUpdated string
+	Remaining, ProfileRemaining    string
+	RemainingVPNProblem            string
+	RuleGroups                     []routingRuleGroup
+	HasSwitches, Overlap           bool
+	RulesWarning                   *rulesWarning
+	RulesPending                   bool
 }
 
 type routingRuleGroup struct {
@@ -35,8 +37,10 @@ type routingRuleGroup struct {
 }
 
 type routingRuleRow struct {
-	Key, Label, Reason string
-	Checked            bool
+	Key, GroupKey, Label, Reason string
+	Checked, Switchable          bool
+	Override                     string
+	Options                      []connectionOption
 }
 
 func (p pages) renderRouting(w http.ResponseWriter, r *http.Request, status int, cfg *model.Config, draft *routingDraft, messageKey string) {
@@ -51,14 +55,15 @@ func (p pages) renderRouting(w http.ResponseWriter, r *http.Request, status int,
 	data.Title, data.SignedIn = "KeenProxy", true
 	data.ViewOnly = p.role(r) == RoleView
 	data.Flash, data.Message = takeFlash(w, r, data.Text), data.Text[messageKey]
-	data.Routing = p.routingView(cfg, draft, data.Text)
+	data.Routing = p.routingView(cfg, draft, data.Lang)
 	if data.Routing.RulesWarning != nil {
 		data.Routing.RulesWarning.ViewOnly = data.ViewOnly
 	}
 	render(w, r, status, "routing", data)
 }
 
-func (p pages) routingView(cfg *model.Config, draft *routingDraft, text map[string]string) *routingPage {
+func (p pages) routingView(cfg *model.Config, draft *routingDraft, lang string) *routingPage {
+	text := translations[lang]
 	page := routingPage{Revision: Revision(cfg)}
 	network := cfg.HomeNetwork()
 	if network == nil {
@@ -113,14 +118,10 @@ func (p pages) routingView(cfg *model.Config, draft *routingDraft, text map[stri
 		page.SubscriptionUpdated = fmt.Sprintf(text["routing_subscription_updated"], overviewTimestamp(state.sub.LastSuccess, text))
 	}
 	page.AllMode, page.AllHint = text["overview_route_all"], text["routing_all_hint"]
-	page.OwnHint, page.VPNTitle = text["routing_own_hint"], text["routing_own_vpn"]
-	vpn, direct := routingOwnGroups(cfg, ownVPNGroup, network.Target), routingOwnGroups(cfg, ownDirectGroup, model.TargetDirect)
-	page.OtherGroups = len(cfg.Groups) > len(vpn.groups)+len(direct.groups)
-	page.VPN, page.Direct = vpn.field(text), direct.field(text)
+	page.OwnHint = text["routing_own_hint"]
 	if !canUseVPN {
 		page.AllMode, page.AllHint = text["routing_main_mode"], text[state.mainProblem()]
-		page.OwnHint, page.VPNTitle = text["routing_own_direct_hint"], text["routing_own_via_main"]
-		page.VPN.ReadOnlyNote = cmp.Or(page.VPN.ReadOnlyNote, page.AllHint)
+		page.OwnHint = text["routing_own_direct_hint"]
 	} else if state.class == stats.TargetMixed {
 		selection := selectedConnection(cfg, network.Target, state.subscriptions, titles, state.health, text)
 		page.AllMode = text["routing_main_mode"]
@@ -138,7 +139,7 @@ func (p pages) routingView(cfg *model.Config, draft *routingDraft, text map[stri
 				page.AllHint = fmt.Sprintf(text["overview_using_reserve"], name) + " " + page.AllHint
 			}
 		}
-		page.OwnHint, page.VPNTitle = text["routing_own_direct_hint"], text["routing_own_via_main"]
+		page.OwnHint = text["routing_own_direct_hint"]
 	}
 	if !page.CanAll {
 		page.AllHint = page.RemainingVPNProblem
@@ -149,14 +150,8 @@ func (p pages) routingView(cfg *model.Config, draft *routingDraft, text map[stri
 		if page.Mode == routingProvider && !page.CanProvider && !keepsProvider {
 			page.Mode = ""
 		}
-		page.Overlap = draft.Overlap
-		if draft.VPN != nil {
-			page.VPN = draft.VPN
-		}
-		if draft.Direct != nil {
-			page.Direct = draft.Direct
-		}
 	}
+	page.setGroups(cfg, state, draft, p.deps.GroupOverlaps(cfg), lang)
 	page.setRules(state, settings, draft, text)
 	if warning := providerRulesWarning(cfg, state.rules, state.subscriptions, state.health, text); warning != nil {
 		warning.Next = "routing"
@@ -166,12 +161,33 @@ func (p pages) routingView(cfg *model.Config, draft *routingDraft, text map[stri
 	return &page
 }
 
-func (l ownRoutingGroups) field(text map[string]string) *routingList {
-	field := &routingList{Value: strings.Join(l.effectiveEntries(nil), "\n")}
-	if l.readOnly() {
-		field.ReadOnlyNote = text["routing_custom_group"]
+// setGroups builds the group list with overlap notes and a draft overlay.
+func (p *routingPage) setGroups(cfg *model.Config, state routingState, draft *routingDraft, overlaps []GroupOverlap, lang string) {
+	text := translations[lang]
+	labels := targetLabels(connectionOptions(cfg, state.subscriptions, state.health, text))
+	providerNames := map[string]string{}
+	for _, rule := range state.rules.Rules {
+		if rule.GroupKey != "" && providerNames[rule.GroupKey] == "" {
+			providerNames[rule.GroupKey] = fmt.Sprintf(text["group_provider_name"], rule.label(text))
+		}
 	}
-	return field
+	var edits map[string]groupEdit
+	if draft != nil {
+		edits = draft.Groups
+	}
+	p.Groups = groupRows(cfg, labels, providerNames, overlaps, edits, lang)
+	on := 0
+	for _, row := range p.Groups {
+		if row.On {
+			on++
+		}
+	}
+	for _, g := range cfg.Groups {
+		if customGroupTarget(g) {
+			p.CustomTargets++
+		}
+	}
+	p.GroupsSummary = fmt.Sprintf(text["groups_summary"], len(p.Groups), on)
 }
 
 // routingMode recognizes the saved modes this page can edit. An applied
@@ -215,15 +231,27 @@ func (p *routingPage) setRules(state routingState, settings *model.ProviderRules
 			if rule.Action != action || rule.private() {
 				continue
 			}
-			row := routingRuleRow{Key: rule.Key, Label: rule.label(text), Checked: !disabled[rule.Key]}
-			if rule.switchable() {
+			row := routingRuleRow{Key: rule.Key, GroupKey: rule.GroupKey, Label: rule.label(text), Checked: !disabled[rule.Key], Switchable: rule.switchable()}
+			if row.Switchable {
 				p.HasSwitches = true
 			} else {
 				row.Reason = rule.reason(text)
 			}
+			row.Override = settings.Overrides[rule.GroupKey]
 			if draft != nil {
 				if checked, ok := draft.Switches[rule.Key]; ok {
 					row.Checked = checked
+				}
+				if override, ok := draft.Overrides[rule.GroupKey]; ok {
+					row.Override = override
+				}
+			}
+			if rule.GroupKey != "" && settings != nil {
+				row.Options = []connectionOption{
+					{Target: "", Label: text["rules_default_"+action]},
+					{Target: model.TargetVPN, Label: text["group_action_vpn"]},
+					{Target: model.TargetDirect, Label: text["group_action_direct"]},
+					{Target: model.TargetBlock, Label: text["group_action_block"]},
 				}
 			}
 			group.Rules = append(group.Rules, row)

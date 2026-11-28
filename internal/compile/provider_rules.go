@@ -33,6 +33,28 @@ type ProviderRule struct {
 	Keyword     []string `json:"keyword,omitempty"`
 	Regex       []string `json:"regex,omitempty"`
 	CIDR        []string `json:"cidr,omitempty"` // canonical masked prefixes
+	// Overridden marks a rule whose action provider_rules.overrides chose;
+	// it is set on the copies compile routes, never on built rules.
+	Overridden bool `json:"-"`
+}
+
+// GroupKey identifies the provider group a rule belongs to without its
+// action, so a user's choice for it survives the provider moving it to
+// another list: the category entry, a redacted key for a protected category,
+// or the rule key for the literals of one list.
+func (r ProviderRule) GroupKey() string {
+	switch {
+	case r.Source == "literals":
+		return r.Key
+	case r.CategoryRef != "":
+		return model.RedactedProviderRuleKey(r.CategoryRef)
+	}
+	return r.Source
+}
+
+// providerAction maps an override target to a provider action.
+var providerAction = map[string]string{
+	model.TargetVPN: providerProxy, model.TargetDirect: providerDirect, model.TargetBlock: providerBlock,
 }
 
 // Reference returns the original category entry for private geodata lookups.
@@ -470,9 +492,13 @@ func enabledProviderRules(c *model.Config, p *ProviderRules) []ProviderRule {
 	for _, r := range p.Rules {
 		known := (r.Kind == providerSite || r.Kind == providerIP) &&
 			(r.Action == providerProxy || r.Action == providerDirect || r.Action == providerBlock)
-		if known && r.HasData() && !disabled[r.Key] {
-			out = append(out, r)
+		if !known || !r.HasData() || disabled[r.Key] {
+			continue
 		}
+		if action, ok := providerAction[settings.Overrides[r.GroupKey()]]; ok {
+			r.Action, r.Overridden = action, true
+		}
+		out = append(out, r)
 	}
 	return out
 }
@@ -499,7 +525,9 @@ type providerRouting struct {
 
 // compileProviderRules orders the enabled rules for split policies: domain
 // rules in RouteOrder, DNS fallback for those with domain names, then
-// address rules in RouteOrder. Within an action rules keep profile order.
+// address rules in RouteOrder. Rules whose action the user chose come before
+// the provider's defaults of the same kind, so the choice wins where both
+// list a name. Within an action rules keep profile order.
 // Proxy rules go to each policy's own target, direct rules direct, and block
 // rules are rejected inside the policy, so own lists still win over them.
 func compileProviderRules(c *model.Config, p *ProviderRules, dir string) providerRouting {
@@ -510,32 +538,34 @@ func compileProviderRules(c *model.Config, p *ProviderRules, dir string) provide
 	}
 	var dns, ips []groupSet
 	for _, kind := range []string{providerSite, providerIP} {
-		for _, action := range providerActions(p.RouteOrder) {
-			for _, r := range rules {
-				if r.Kind != kind || r.Action != action {
-					continue
-				}
-				tag := providerRuleTag(r.Key)
-				if out.files[tag+".json"] != nil {
-					continue // a repeated key would declare its set twice, which sing-box rejects
-				}
-				raw, dropped := providerRuleSet(r)
-				out.dropped += dropped
-				if raw == nil {
-					continue
-				}
-				out.files[tag+".json"] = raw
-				out.sets = append(out.sets, localRuleSet(tag, dir))
-				step := providerStep(action, tag)
-				if kind == providerIP {
-					ips = append(ips, step)
-					continue
-				}
-				out.steps = append(out.steps, step)
-				if providerDNSNames(r) {
-					step.tags, step.dns = []string{providerDNSTag(r.Key)}, true
-					out.sets = append(out.sets, localRuleSet(step.tags[0], dir))
-					dns = append(dns, step)
+		for _, overridden := range []bool{true, false} {
+			for _, action := range providerActions(p.RouteOrder) {
+				for _, r := range rules {
+					if r.Kind != kind || r.Action != action || r.Overridden != overridden {
+						continue
+					}
+					tag := providerRuleTag(r.Key)
+					if out.files[tag+".json"] != nil {
+						continue // a repeated key would declare its set twice, which sing-box rejects
+					}
+					raw, dropped := providerRuleSet(r)
+					out.dropped += dropped
+					if raw == nil {
+						continue
+					}
+					out.files[tag+".json"] = raw
+					out.sets = append(out.sets, localRuleSet(tag, dir))
+					step := providerStep(action, tag)
+					if kind == providerIP {
+						ips = append(ips, step)
+						continue
+					}
+					out.steps = append(out.steps, step)
+					if providerDNSNames(r) {
+						step.tags, step.dns = []string{providerDNSTag(r.Key)}, true
+						out.sets = append(out.sets, localRuleSet(step.tags[0], dir))
+						dns = append(dns, step)
+					}
 				}
 			}
 		}

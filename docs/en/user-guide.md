@@ -42,19 +42,21 @@ For a manual setup, open [Connections](#connections). From the initial setup scr
 
 ## Routing { #routing }
 
-Choose one source under **Rules from subscription**. You can use rules from a different subscription than the one used by **Main connection**. If you change the source, select **Review source** to see whether the chosen subscription offers rules before saving. Choose a mode and select **Save** to apply the source and mode together.
+Choose one source under **Rules from subscription**. You can use rules from a different subscription than the one used by **Main connection**. If you change the source, select **Review source** to see whether the chosen subscription offers rules before saving. Choose a mode and select **Save** to apply the source, the mode and the group changes together.
 
-- **By subscription rules** uses the provider's rules and your choice under **Remaining traffic**. Review the **Through VPN**, **Direct**, and **Block** sections. Switch off individual rules as needed. A disabled rule stays off after the subscription refreshes. The page explains when rules are loading, missing, or unavailable. When category data could not be downloaded, Overview and Routing show how many groups lack data and where their traffic goes meanwhile; **Retry now** refreshes the subscription and downloads the files again. If the provider stops sending rules, you can keep the saved subscription mode and save your site lists.
-- **All traffic through VPN** uses the main connection for traffic beyond the home network, subject to your exceptions. For a mixed main connection, the label names the connection and the page shows a selected reserve when known.
-- **Only my sites** sends the listed sites through the main connection and sends unmatched traffic directly.
+- **By subscription rules** uses your groups, the provider's groups and your choice under **Remaining traffic**. The page explains when rules are loading, missing, or unavailable. When category data could not be downloaded, Overview and Routing show how many groups lack data and where their traffic goes meanwhile; **Retry now** refreshes the subscription and downloads the files again. If the provider stops sending rules, you can keep the saved subscription mode and save your group changes.
+- **All traffic through VPN** uses the main connection for traffic that no group decides. For a mixed main connection, the label names the connection and the page shows a selected reserve when known.
+- **Only my sites** sends traffic that no group decides directly.
 
-For **Remaining traffic**, choose **Directly**, **Through VPN** to use the main connection, or **As the subscription says** to follow the provider's current default. Select **Save** to apply the choice. **As the subscription says** is the default for a new Home policy created by setup or reset. Existing saved choices stay in effect. [Routing and DNS](routing.md#routing-tab)
+For **Remaining traffic**, choose **Directly**, **Through VPN** to use the main connection, or **As the subscription says** to follow the provider's current default. **As the subscription says** is the default for a new Home policy created by setup or reset. Existing saved choices stay in effect.
 
-Saving a different source resets all of the previous subscription's rule switches. When subscription rules are on, KeenProxy evaluates the new source after saving. In the other modes, choosing a different source saves it with rules off. If the page suggests a source because none is saved yet, editing your lists in those modes keeps the source unset. Changing modes with the same saved source keeps its switches.
+**Your groups** come first: block groups, then the others from top to bottom, before every subscription group. Switch a group on or off and choose its route: **Through VPN** follows the main connection, or choose **Direct** or **Block**. A group that already uses a specific connection keeps it as a choice; **Through the main VPN** moves all such groups at once. A note under a group shows which group decides sites it shares with another one. Select **Add group** to add catalog presets or an own list, and open a group to edit its name, route, entries and catalog exclusions, to make an own copy of a preset, or to delete it. [Routing and DNS](routing.md#groups)
 
-In **My sites**, enter one domain, IP address, or subnet per line. Domains include their subdomains. Use the direct list for exceptions and keep each entry in just one list. Advanced routing groups and DNS settings are managed in YAML. [Routing and DNS](routing.md)
+For each subscription group, keep **As in the subscription** or choose another route. The choice stays after the subscription refreshes. Groups you chose come before the provider's defaults. Saving a different source resets the previous subscription's switches and routes.
 
-If the provider stops supplying rules before your switch edits are saved, KeenProxy rejects the save and keeps your list draft. You can save the list edits separately. When the rules return, reload **Routing** and change the switches again.
+**Check an address** shows which group catches a site or IP address for a device or the home network and where the traffic goes. [Check an address](routing.md#check-address)
+
+If the provider stops supplying rules before your switch edits are saved, KeenProxy rejects the save and keeps your draft. You can save the group edits separately. When the rules return, reload **Routing** and change the switches again.
 
 <a name="devices"></a>
 
@@ -108,6 +110,7 @@ Choose **Show parameters** only when you need to read credentials on screen, or 
 
 - Read core, interception, DNS, configuration, country database, watchdog, and load status. Use the refresh link for a new status snapshot.
 - **Run check** measures HTTP, HTTPS with certificate verification, and a 64 KiB transfer separately. The check uses the current main VPN path without triggering a switch to its reserve. The result identifies the subscription alongside the tested node. When the selected subscription path uses a reserve or blocks traffic, the report names that path and skips the VPN measurements. This applies to automatic selection, balancing without an eligible TCP node, and a missing pinned node. KeenProxy also reports when routing is stopped or paused. Verify the affected app from a device before deciding the issue is resolved.
+- **Open Configuration** downloads the settings as YAML (with subscription links and keys, for managers only), or checks a file or pasted text up to 3 MiB and shows problems with their line numbers before applying it. [Configuration and backups](#configuration-and-backups)
 - Under **Support report**, choose **Download ZIP** with a management account. The archive includes status, build details, and recent errors. Review the archive before sharing it. **Copy** copies the build identity. [Diagnostic ZIP contents](troubleshooting.md#download-the-diagnostic-zip)
 - Under **Updates**, check for a release, install it, or roll back to the recorded previous version. Confirm the version and wait for the service to come back. If you enable **Install automatically**, save a time in the router's time zone. [Update and rollback requirements](getting-started.md#update-from-the-panel)
 
@@ -127,7 +130,9 @@ On OpenWrt, omit `-p 222` if SSH uses its default port. Keep the tunnel open and
 
 ## Configuration and backups { #configuration-and-backups }
 
-The Entware configuration is `/opt/etc/keenproxy/config.yaml`. Native OpenWrt uses `/etc/keenproxy/config.yaml`. Back it up privately before editing DNS, interfaces, the listener, or advanced rules. It contains subscription links and connection credentials. KeenProxy reads it at service startup. [Installation paths and service commands](getting-started.md) · [Loopback control API](development.md#control-api)
+The Entware configuration is `/opt/etc/keenproxy/config.yaml`. Native OpenWrt uses `/etc/keenproxy/config.yaml`. Back it up privately before editing DNS, interfaces, the listener, or advanced rules. It contains subscription links and connection credentials. KeenProxy reads it at service startup.
+
+**Diagnostics → Configuration** downloads the applied file, checks an edited one without applying it, and applies it after a successful check. If `config.yaml` does not load at startup, KeenProxy starts with the last working configuration (`config.last-good.yaml`, kept at every save) and warns on Overview; managers see the file's problems on the Configuration page. The broken file stays as it is until you save settings; it is then kept as `config.broken.<unix seconds>.yaml`. [Installation paths and service commands](getting-started.md) · [Loopback control API](development.md#control-api)
 
 ### Edit and reload YAML { #edit-and-reload-yaml }
 

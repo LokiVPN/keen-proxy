@@ -73,7 +73,7 @@ func (c *Config) ConnectionFallbackTargets(id string) []string {
 // ActiveEntries yields original entries in order using the canonical entry
 // identity for activation. Parent activation never changes persisted child state.
 func (g Group) ActiveEntries() iter.Seq[string] {
-	return activeValues(g.Entries, g.DisabledEntries, g.Disabled, entryIdentity)
+	return activeValues(g.AllEntries(), g.DisabledEntries, g.Disabled, entryIdentity)
 }
 
 func entryIdentity(raw string) string {

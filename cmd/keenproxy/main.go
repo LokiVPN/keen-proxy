@@ -83,7 +83,7 @@ func main() {
 	}()
 	log := slog.New(journal.NewHandler(slog.NewTextHandler(os.Stderr, nil), journals[journal.System]))
 
-	cfg, err := startupConfig(*configPath, log)
+	cfg, broken, err := startupOrLastGood(*configPath, log)
 	if err != nil {
 		// The load error can quote share links with credentials, so it stays
 		// out of the journal; -dry-run prints it to the terminal only.
@@ -112,6 +112,7 @@ func main() {
 		Firewall: fw, Log: log, Journals: journals, SingBoxLog: singBoxLog(journals[journal.System], log),
 		OnStartupActive:  onStartupActive,
 		OnStartupBlocked: onStartupBlocked,
+		BrokenConfig:     broken,
 	})
 	hook, err := ndmhook.Start(*configPath, d.NotifyFirewallChange, log)
 	if err != nil {

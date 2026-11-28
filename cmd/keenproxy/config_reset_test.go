@@ -85,7 +85,7 @@ groups:
 
 // The reset happens in memory: startup, a restart and a dry run leave the
 // v0.10 file alone, so an older release can still read it. The first save
-// keeps it byte for byte as config.v1.yaml and writes schema 2.
+// keeps it byte for byte as config.v1.yaml and writes the current schema.
 func TestLoadOrResetCarriesSubscription(t *testing.T) {
 	dir, path := writeConfigFile(t, v010Config)
 	log, logs := bufferLog()
@@ -94,7 +94,7 @@ func TestLoadOrResetCarriesSubscription(t *testing.T) {
 		t.Fatal(err)
 	}
 	want := []subscription.Source{{ID: "provider", URL: "https://sub.example.net/s/x"}}
-	if cfg.SchemaVersion != 2 || !slices.Equal(cfg.Subscriptions, want) || cfg.API.Listen != "192.0.2.1:8086" ||
+	if cfg.SchemaVersion != model.SchemaVersion || !slices.Equal(cfg.Subscriptions, want) || cfg.API.Listen != "192.0.2.1:8086" ||
 		cfg.LAN != (model.LAN{Interface: "br1", WAN: "eth3"}) || len(cfg.Groups) != 0 {
 		t.Fatalf("reset config = %+v", cfg)
 	}
@@ -123,8 +123,8 @@ func TestLoadOrResetCarriesSubscription(t *testing.T) {
 	assertPrivate(t, backup)
 	assertPrivate(t, path)
 	raw, err := os.ReadFile(path)
-	if err != nil || model.FileSchemaVersion(raw) != 2 {
-		t.Fatalf("saved file %q, %v; want schema_version 2", raw, err)
+	if err != nil || model.FileSchemaVersion(raw) != model.SchemaVersion {
+		t.Fatalf("saved file %q, %v; want the current schema_version", raw, err)
 	}
 	saved, reset, err := loadOrReset(path)
 	if err != nil || reset || !slices.Equal(saved.Subscriptions, want) || saved.API.Listen != "192.0.2.1:8086" ||
@@ -139,7 +139,7 @@ func TestLoadOrResetCarriesSubscription(t *testing.T) {
 	}
 	assertFileBytes(t, backup, v010Config)
 	// One backup, the rollback copy of the previous save and no staged files.
-	assertDirNames(t, dir, "config.v1.yaml", "config.yaml", "config.yaml.previous")
+	assertDirNames(t, dir, "config.last-good.yaml", "config.v1.yaml", "config.yaml", "config.yaml.previous")
 	assertPrivate(t, path+".previous")
 }
 
@@ -232,7 +232,7 @@ func TestLoadOrResetInvalidYAML(t *testing.T) {
 	}
 	assertFileBytes(t, filepath.Join(dir, "config.v1.yaml"), garbage)
 	saved, reset, err := loadOrReset(path)
-	if err != nil || reset || saved.SchemaVersion != 2 || !bytes.Equal(mustMarshal(t, saved), mustMarshal(t, d.Config())) {
+	if err != nil || reset || saved.SchemaVersion != model.SchemaVersion || !bytes.Equal(mustMarshal(t, saved), mustMarshal(t, d.Config())) {
 		t.Fatalf("saved config = %+v, reset %t, %v", saved, reset, err)
 	}
 }

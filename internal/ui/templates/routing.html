@@ -49,74 +49,97 @@
             </label>
           </fieldset>
 
+          <section class="routing-section" aria-labelledby="routing-groups-title">
+            <div class="routing-section-head">
+              <h2 id="routing-groups-title">{{.Text.groups_title}}</h2>
+              <span class="muted small">{{.Routing.GroupsSummary}}</span>
+            </div>
+            <p class="hint">{{.Text.groups_hint}}</p>
+            <div class="grp-toolbar">
+              <a class="btn soft" href="/routing/groups/new">{{.Text.groups_add}}</a>
+              <a class="grp-check" href="/routing/check"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="6"/><path d="m15.5 15.5 4 4"/></svg>{{.Text.groups_check}}</a>
+            </div>
+            {{if .Routing.CustomTargets}}
+            <div class="note grp-offer">
+              <div>
+                <p>{{printf .Text.groups_vpn_offer .Routing.CustomTargets}}</p>
+                <div class="row-btns"><button class="btn soft" type="submit" name="groups_vpn" value="1">{{.Text.groups_vpn_apply}}</button></div>
+              </div>
+            </div>
+            {{end}}
+            {{if .Routing.Groups}}
+            <div class="grp-head-row" aria-hidden="true"><span></span><span>{{.Text.groups_col_group}}</span><span>{{.Text.groups_col_route}}</span><span></span></div>
+            <ul class="grp-list">
+              {{range .Routing.Groups}}
+              <li class="grp-row{{if not .On}} off{{end}}">
+                {{if .ReadOnly}}
+                <label class="tg"><input type="checkbox" role="switch" disabled{{if .On}} checked{{end}} aria-label="{{.Name}}"><span class="tg-track" aria-hidden="true"></span></label>
+                {{else}}
+                <input type="hidden" name="group" value="{{.ID}}">
+                <label class="tg"><input type="checkbox" role="switch" name="group_on" value="{{.ID}}"{{if .On}} checked{{end}} aria-label="{{.Name}}"><span class="tg-track" aria-hidden="true"></span></label>
+                {{end}}
+                <div class="grp-name">
+                  <div class="grp-title"><a class="clip" href="/routing/groups/{{.ID}}" title="{{.Name}}">{{.Name}}</a><span class="badge {{.BadgeClass}}">{{.Badge}}</span></div>
+                  <div class="grp-meta">{{.Meta}}</div>
+                  {{if .Flag}}<div class="grp-flag">{{.Flag}}</div>{{end}}
+                </div>
+                <div class="fld grp-action">
+                  <select name="group_target:{{.ID}}" aria-label="{{printf $.Text.groups_route_of .Name}}"{{if .ReadOnly}} disabled{{end}}>
+                    {{$target := .Target}}{{range .Options}}<option value="{{.Target}}"{{if eq .Target $target}} selected{{end}}>{{.Label}}</option>{{end}}
+                  </select>
+                </div>
+                <a class="grp-open" href="/routing/groups/{{.ID}}" aria-label="{{printf $.Text.groups_open .Name}}"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M9.5 6l6 6-6 6"/></svg></a>
+              </li>
+              {{end}}
+            </ul>
+            {{else}}
+            <p class="note">{{.Text.groups_empty}}</p>
+            {{end}}
+          </section>
+
           <section class="routing-section routing-provider" aria-labelledby="routing-rules-title">
             <div class="routing-section-head">
               <h2 id="routing-rules-title" class="clip" title="{{.Routing.ProviderHeading}}">{{.Routing.ProviderHeading}}</h2>
               {{if .Routing.SubscriptionUpdated}}<span class="muted small">{{.Routing.SubscriptionUpdated}}</span>{{end}}
             </div>
             {{if .Routing.RuleState}}<p class="note"{{if .Routing.RulesPending}} data-fragment="/fragments/routing/rules"{{end}}>{{.Routing.RuleState}}</p>{{end}}
-            <table class="tbl routing-rules" aria-labelledby="routing-rules-title">
-              <colgroup><col><col class="routing-rule-control"></colgroup>
+            {{if .Routing.RuleGroups}}<p class="hint">{{.Text.groups_provider_hint}}</p>{{end}}
+            <ul class="grp-list routing-rules" aria-labelledby="routing-rules-title">
               {{range .Routing.RuleGroups}}
-              <tbody>
-                <tr class="grp"><th colspan="2" scope="rowgroup">{{.Label}}</th></tr>
-                {{range .Rules}}
-                <tr>
-                  <td><span class="clip" title="{{.Label}}">{{.Label}}</span></td>
-                  <td class="routing-rule-setting">
-                    {{if .Reason}}<span class="muted small">{{.Reason}}</span>{{else}}
-                    <input type="hidden" name="rule" value="{{.Key}}">
-                    <label class="tg">
-                      <input type="checkbox" role="switch" name="enabled" value="{{.Key}}"{{if .Checked}} checked{{end}} aria-label="{{.Label}}">
-                      <span class="tg-track" aria-hidden="true"></span>
-                    </label>
-                    {{end}}
-                  </td>
-                </tr>
-                {{end}}
-              </tbody>
-              {{end}}
-              <tfoot><tr><td colspan="2">
-                <div class="fld routing-remaining">
-                  <label for="routing-remaining">{{.Text.routing_rest}}</label>
-                  <select id="routing-remaining" name="remaining"{{if .Routing.RemainingVPNProblem}} aria-describedby="routing-remaining-problem"{{end}}>
-                    <option value="direct"{{if eq .Routing.Remaining "direct"}} selected{{end}}>{{.Text.routing_rest_option_direct}}</option>
-                    <option value="vpn"{{if eq .Routing.Remaining "vpn"}} selected{{end}}{{if not .Routing.CanAll}} disabled{{end}}>{{.Text.routing_rest_option_vpn}}</option>
-                    <option value="profile"{{if eq .Routing.Remaining "profile"}} selected{{end}}>{{.Routing.ProfileRemaining}}</option>
-                  </select>
-                  {{if .Routing.RemainingVPNProblem}}<p id="routing-remaining-problem" class="hint">{{.Routing.RemainingVPNProblem}}</p>{{end}}
+              <li class="grp-subhead">{{.Label}}</li>
+              {{range .Rules}}
+              <li class="grp-row{{if not .Checked}} off{{end}}{{if .Reason}} dead{{end}}">
+                {{if .Switchable}}
+                <input type="hidden" name="rule" value="{{.Key}}">
+                <label class="tg"><input type="checkbox" role="switch" name="enabled" value="{{.Key}}"{{if .Checked}} checked{{end}} aria-label="{{.Label}}"><span class="tg-track" aria-hidden="true"></span></label>
+                {{else}}<span></span>{{end}}
+                <div class="grp-name">
+                  <div class="grp-title"><strong class="clip" title="{{.Label}}">{{.Label}}</strong><span class="badge sub">{{$.Text.group_badge_sub}}</span></div>
+                  {{if .Reason}}<div class="grp-flag">{{.Reason}}</div>{{end}}
                 </div>
-              </td></tr></tfoot>
-            </table>
-            {{if .Routing.HasSwitches}}<p class="hint">{{.Text.routing_switch_hint}}</p>{{end}}
-          </section>
-
-          <section class="routing-section" aria-labelledby="routing-own-title">
-            <h2 id="routing-own-title">{{.Text.routing_own_title}}</h2>
-            <p class="hint">{{.Text.routing_list_hint}}</p>
-            {{if .Routing.OtherGroups}}<p class="hint">{{.Text.routing_other_groups}}</p>{{end}}
-            <div class="routing-lists">
-              <div class="fld routing-vpn-list">
-                <label for="routing-own-vpn">{{.Routing.VPNTitle}}</label>
-                <textarea id="routing-own-vpn" name="own-vpn" rows="4" spellcheck="false"{{if .Routing.VPN.ReadOnlyNote}} disabled{{end}}{{if or .Routing.VPN.InvalidLines .Routing.Overlap}} aria-invalid="true" aria-describedby="routing-vpn-errors{{if .Routing.VPN.ReadOnlyNote}} routing-vpn-note{{end}}"{{else if .Routing.VPN.ReadOnlyNote}} aria-describedby="routing-vpn-note"{{end}}>
-{{.Routing.VPN.Value}}</textarea>
-                {{if .Routing.VPN.ReadOnlyNote}}<p class="hint" id="routing-vpn-note">{{.Routing.VPN.ReadOnlyNote}}</p>{{end}}
-                {{if or .Routing.VPN.InvalidLines .Routing.Overlap}}<ul id="routing-vpn-errors" class="routing-errors" role="alert">
-                  {{range .Routing.VPN.InvalidLines}}<li>{{printf $.Text.routing_invalid_entry .}}</li>{{end}}
-                  {{if .Routing.Overlap}}<li>{{.Text.routing_overlap}}</li>{{end}}
-                </ul>{{end}}
-              </div>
-              <div class="fld routing-direct-list">
-                <label for="routing-own-direct">{{.Text.routing_own_direct}}</label>
-                <textarea id="routing-own-direct" name="own-direct" rows="4" spellcheck="false"{{if .Routing.Direct.ReadOnlyNote}} disabled{{end}}{{if or .Routing.Direct.InvalidLines .Routing.Overlap}} aria-invalid="true" aria-describedby="routing-direct-errors{{if .Routing.Direct.ReadOnlyNote}} routing-direct-note{{end}}"{{else if .Routing.Direct.ReadOnlyNote}} aria-describedby="routing-direct-note"{{end}}>
-{{.Routing.Direct.Value}}</textarea>
-                {{if .Routing.Direct.ReadOnlyNote}}<p class="hint" id="routing-direct-note">{{.Routing.Direct.ReadOnlyNote}}</p>{{end}}
-                {{if or .Routing.Direct.InvalidLines .Routing.Overlap}}<ul id="routing-direct-errors" class="routing-errors" role="alert">
-                  {{range .Routing.Direct.InvalidLines}}<li>{{printf $.Text.routing_invalid_entry .}}</li>{{end}}
-                  {{if .Routing.Overlap}}<li>{{.Text.routing_overlap}}</li>{{end}}
-                </ul>{{end}}
-              </div>
+                {{if .Options}}
+                <div class="fld grp-action">
+                  <select name="override:{{.GroupKey}}" aria-label="{{printf $.Text.groups_route_of .Label}}"{{if .Override}} class="changed"{{end}}>
+                    {{$override := .Override}}{{range .Options}}<option value="{{.Target}}"{{if eq .Target $override}} selected{{end}}>{{.Label}}</option>{{end}}
+                  </select>
+                </div>
+                {{else}}<span></span>{{end}}
+                <span></span>
+              </li>
+              {{end}}
+              {{end}}
+            </ul>
+            <div class="fld routing-remaining">
+              <label for="routing-remaining">{{.Text.routing_rest}}</label>
+              <select id="routing-remaining" name="remaining"{{if .Routing.RemainingVPNProblem}} aria-describedby="routing-remaining-problem"{{end}}>
+                <option value="direct"{{if eq .Routing.Remaining "direct"}} selected{{end}}>{{.Text.routing_rest_option_direct}}</option>
+                <option value="vpn"{{if eq .Routing.Remaining "vpn"}} selected{{end}}{{if not .Routing.CanAll}} disabled{{end}}>{{.Text.routing_rest_option_vpn}}</option>
+                <option value="profile"{{if eq .Routing.Remaining "profile"}} selected{{end}}>{{.Routing.ProfileRemaining}}</option>
+              </select>
+              {{if .Routing.RemainingVPNProblem}}<p id="routing-remaining-problem" class="hint">{{.Routing.RemainingVPNProblem}}</p>{{end}}
+              <p class="hint">{{.Text.rest_profile_hint}}</p>
             </div>
+            {{if .Routing.HasSwitches}}<p class="hint">{{.Text.routing_switch_hint}}</p>{{end}}
           </section>
 
           <div class="actions">

@@ -5,13 +5,14 @@ import (
 )
 
 // SchemaVersion is the configuration schema this release writes. Version 1
-// files from older releases still load; those releases reject version 2.
-const SchemaVersion = 2
+// and 2 files from older releases still load (see migrateGroups); those
+// releases reject newer versions, so the daemon keeps a copy for them.
+const SchemaVersion = 3
 
 // validateFeatures checks schema and DNS route safety.
 func (c *Config) validateFeatures(add func(string, ...any)) {
-	if c.SchemaVersion != 1 && c.SchemaVersion != SchemaVersion {
-		add("schema_version: versions 1 and %d are supported, got %d", SchemaVersion, c.SchemaVersion)
+	if c.SchemaVersion < 1 || c.SchemaVersion > SchemaVersion {
+		add("schema_version: versions 1 to %d are supported, got %d", SchemaVersion, c.SchemaVersion)
 	}
 	d := c.DNS
 	for i, source := range d.BypassSources {

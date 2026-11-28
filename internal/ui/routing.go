@@ -22,17 +22,17 @@ const (
 	routingAll      = "all"
 	routingOwn      = "own"
 	routingVPN      = "vpn" // remaining traffic uses the main target
-	ownVPNGroup     = "own-vpn"
-	ownDirectGroup  = "own-direct"
+	ownVPNGroup     = model.OwnVPNGroup
 )
 
 // routingDraft holds the fields submitted for the selected mode. Omitted
-// lists and remaining-traffic choices retain their applicable saved values.
+// rows and remaining-traffic choices retain their applicable saved values.
 type routingDraft struct {
 	Mode, Source, Remaining string
-	VPN, Direct             *routingList
 	Switches                map[string]bool
-	Overlap                 bool
+	Groups                  map[string]groupEdit
+	GroupsVPN               bool
+	Overrides               map[string]string
 }
 
 type routingList struct {
@@ -110,32 +110,20 @@ func (p pages) routingPost(w http.ResponseWriter, r *http.Request) {
 		p.renderRouting(w, r, http.StatusBadRequest, cfg, &draft, "routing_invalid_form")
 		return
 	}
-	if len(form[ownVPNGroup]) > 1 || len(form[ownDirectGroup]) > 1 {
-		p.renderRouting(w, r, http.StatusBadRequest, cfg, &draft, "routing_invalid_form")
-		return
-	}
-
-	vpn, direct := routingOwnGroups(cfg, ownVPNGroup, network.Target), routingOwnGroups(cfg, ownDirectGroup, model.TargetDirect)
-	vpnEditable, directEditable := state.canUseVPN() && !vpn.readOnly(), !direct.readOnly()
-	if (form.Has(ownVPNGroup) && !vpnEditable) || (form.Has(ownDirectGroup) && !directEditable) {
-		p.renderRouting(w, r, http.StatusUnprocessableEntity, cfg, &draft, "routing_list_read_only")
-		return
-	}
-	if form.Has(ownVPNGroup) {
-		draft.VPN = parseRoutingList(form.Get(ownVPNGroup))
-	}
-	if form.Has(ownDirectGroup) {
-		draft.Direct = parseRoutingList(form.Get(ownDirectGroup))
-	}
+	groups, validGroups := submittedGroups(cfg, form)
+	draft.Groups, draft.GroupsVPN = groups, form.Get(groupsVPNField) == "1"
 	var valid bool
 	draft.Switches, valid = submittedRuleSwitches(form)
-	if !valid || (len(draft.Switches) != 0 && cfg.ProviderRules == nil) {
+	overrides, validOverrides := submittedOverrides(form)
+	draft.Overrides = overrides
+	if !valid || !validGroups || !validOverrides ||
+		((len(draft.Switches) != 0 || len(draft.Overrides) != 0) && cfg.ProviderRules == nil) {
 		p.renderRouting(w, r, http.StatusBadRequest, cfg, &draft, "routing_invalid_form")
 		return
 	}
 	if sourceChanged {
 		// The submitted switches belong to the source selected before this edit.
-		draft.Switches = nil
+		draft.Switches, draft.Overrides = nil, nil
 	}
 	if review {
 		p.renderRouting(w, r, http.StatusOK, cfg, &draft, "")
@@ -165,16 +153,8 @@ func (p pages) routingPost(w http.ResponseWriter, r *http.Request) {
 		// A ready form submits unchanged controls along with unrelated edits.
 		draft.Switches = nil
 	}
-	if (draft.VPN != nil && len(draft.VPN.InvalidLines) != 0) ||
-		(draft.Direct != nil && len(draft.Direct.InvalidLines) != 0) {
-		p.renderRouting(w, r, http.StatusUnprocessableEntity, cfg, &draft, "")
-		return
-	}
-	draft.Overlap = vpnEditable && directEditable &&
-		routingListsOverlap(vpn.effectiveEntries(draft.VPN), direct.effectiveEntries(draft.Direct))
-	if draft.Overlap {
-		p.renderRouting(w, r, http.StatusUnprocessableEntity, cfg, &draft, "")
-		return
+	if !changesOverrides(cfg.ProviderRules, draft.Overrides) {
+		draft.Overrides = nil
 	}
 	selectsProvider := draft.Mode == routingProvider && !keepsProvider
 	draft.apply(cfg, network, sourceChanged)
@@ -334,14 +314,14 @@ func (d routingDraft) apply(cfg *model.Config, network *model.Network, sourceCha
 	}
 	if cfg.ProviderRules != nil {
 		if cfg.ProviderRules.Source != d.Source {
-			cfg.ProviderRules.Source, cfg.ProviderRules.Disabled = d.Source, nil
+			cfg.ProviderRules.Source, cfg.ProviderRules.Disabled, cfg.ProviderRules.Overrides = d.Source, nil, nil
 		} else {
 			d.saveSwitches(cfg.ProviderRules)
+			saveOverrides(cfg.ProviderRules, d.Overrides)
 		}
 		cfg.ProviderRules.Off = d.Mode != routingProvider
 	}
-	saveRoutingList(cfg, ownVPNGroup, network.Target, d.VPN)
-	saveRoutingList(cfg, ownDirectGroup, model.TargetDirect, d.Direct)
+	applyGroups(cfg, d.Groups, d.GroupsVPN)
 }
 
 // changesSwitches compares submitted states with the applied revision,
@@ -422,53 +402,6 @@ func (l ownRoutingGroups) readOnly() bool {
 			len(g.DisabledEntries)+len(g.DisabledCategories)+len(g.DisabledCountries) != 0
 	default:
 		return true
-	}
-}
-
-func (l ownRoutingGroups) effectiveEntries(draft *routingList) []string {
-	if draft != nil {
-		return draft.Entries
-	}
-	if len(l.groups) == 1 {
-		return l.groups[0].Entries
-	}
-	var entries []string
-	for _, group := range l.groups {
-		entries = append(entries, group.Entries...)
-	}
-	return entries
-}
-
-func routingListsOverlap(vpn, direct []string) bool {
-	vpnEntries := make(map[model.Entry]bool, len(vpn))
-	for _, raw := range vpn {
-		if entry, err := model.ParseEntry(raw); err == nil {
-			vpnEntries[entry] = true
-		}
-	}
-	for _, raw := range direct {
-		if entry, err := model.ParseEntry(raw); err == nil && vpnEntries[entry] {
-			return true
-		}
-	}
-	return false
-}
-
-// saveRoutingList updates a reserved group in place so the order of the
-// surrounding groups keeps its meaning for overlapping entries.
-func saveRoutingList(cfg *model.Config, name, target string, list *routingList) {
-	if list == nil {
-		return
-	}
-	for i := range cfg.Groups {
-		group := &cfg.Groups[i]
-		if group.Name == name {
-			group.Entries = list.Entries
-			return
-		}
-	}
-	if len(list.Entries) != 0 {
-		cfg.Groups = append(cfg.Groups, model.Group{Name: name, Target: target, Entries: list.Entries})
 	}
 }
 

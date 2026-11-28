@@ -548,12 +548,14 @@ func TestRoutingSaveChecksWithholdingAtCommit(t *testing.T) {
 			settings := cfg.ProviderRules
 			cfg.RouteHomeThroughSubscription("sample", netip.MustParsePrefix("192.0.2.0/24"))
 			cfg.ProviderRules = settings
+			cfg.Groups = []model.Group{{ID: "work", Name: "Work", Target: model.TargetDirect, Entries: []string{"work.example"}}}
 			if err := d.Apply(t.Context(), cfg); err != nil {
 				t.Fatal(err)
 			}
 			requireAppliedProviderRules(t, d)
 			const ruleKey = "proxy:geosite:video"
-			const listEdit = "draft-direct.example"
+			// The unrelated edit switches the Work group off.
+			const groupOff = `name="group_on" value="work" aria-label="Work"`
 			before := d.Config()
 			rev := model.ConfigRevision(before)
 			saved, err := os.ReadFile(d.opt.ConfigPath)
@@ -578,7 +580,7 @@ func TestRoutingSaveChecksWithholdingAtCommit(t *testing.T) {
 			if get.Code != http.StatusOK || !strings.Contains(get.Body.String(), `name="enabled" value="`+ruleKey+`" checked`) {
 				t.Fatal("ready form did not show the enabled provider switch")
 			}
-			form := url.Values{"rev": {rev}, "mode": {"provider"}, "rule": {ruleKey}, "own-direct": {listEdit}}
+			form := url.Values{"rev": {rev}, "mode": {"provider"}, "rule": {ruleKey}, "group": {"work"}, "group_target:work": {"direct"}}
 			if !tc.editSwitch {
 				form.Set("enabled", ruleKey)
 			}
@@ -588,7 +590,7 @@ func TestRoutingSaveChecksWithholdingAtCommit(t *testing.T) {
 			h.ServeHTTP(post, request)
 			if tc.editSwitch {
 				if post.Code != http.StatusUnprocessableEntity || !strings.Contains(post.Body.String(), "The provider stopped supplying routing rules.") ||
-					!strings.Contains(post.Body.String(), listEdit) {
+					!strings.Contains(post.Body.String(), groupOff) {
 					t.Fatalf("switch edit after withholding returned HTTP %d or omitted the refusal and list draft", post.Code)
 				}
 				if after, err := os.ReadFile(d.opt.ConfigPath); err != nil || !bytes.Equal(after, saved) || model.ConfigRevision(d.Config()) != rev {
@@ -598,9 +600,7 @@ func TestRoutingSaveChecksWithholdingAtCommit(t *testing.T) {
 			}
 			current := d.Config()
 			if post.Code != http.StatusSeeOther || !reflect.DeepEqual(current.ProviderRules, before.ProviderRules) ||
-				!slices.ContainsFunc(current.Groups, func(g model.Group) bool {
-					return g.Name == "own-direct" && slices.Equal(g.Entries, []string{listEdit})
-				}) {
+				!slices.ContainsFunc(current.Groups, func(g model.Group) bool { return g.ID == "work" && g.Disabled }) {
 				t.Fatalf("list-only save after withholding returned HTTP %d or lost the list edit or saved switches", post.Code)
 			}
 		})

@@ -308,24 +308,40 @@ restore_payload() {
     done
 }
 
-# Print the most recently modified copy the daemon kept for older releases:
-# config.v1.yaml or config.v1.<unix seconds>.yaml.
+# Print the schema version a configuration file declares, 1 when it has none.
+config_schema() {
+    schema=$(sed -n 's/^schema_version:[[:space:]]*\([0-9][0-9]*\).*/\1/p' "$1" 2>/dev/null | head -n 1)
+    printf '%s' "${schema:-1}"
+}
+
+# Print the copy the daemon kept for older releases that the candidate reads:
+# for each schema older than the current file, newest schema first,
+# config.v<schema>.yaml or config.v<schema>.<unix seconds>.yaml, the most
+# recently modified copy first.
 newest_kept_config() {
-    newest_kept=
-    for kept in "${config%/*}/config.v1.yaml" "${config%/*}"/config.v1.*.yaml; do
-        [ -f "$kept" ] && [ ! -L "$kept" ] || continue
-        if [ -z "$newest_kept" ] || [ "$kept" -nt "$newest_kept" ]; then newest_kept=$kept; fi
+    kept_schema=$(($(config_schema "$config") - 1))
+    while [ "$kept_schema" -ge 1 ]; do
+        newest_kept=
+        for kept in "${config%/*}/config.v$kept_schema.yaml" "${config%/*}"/config.v"$kept_schema".*.yaml; do
+            [ -f "$kept" ] && [ ! -L "$kept" ] || continue
+            if [ -z "$newest_kept" ] || [ "$kept" -nt "$newest_kept" ]; then newest_kept=$kept; fi
+        done
+        if [ -n "$newest_kept" ] && "$work/$asset" -dry-run -config "$newest_kept" >/dev/null 2>&1; then
+            printf '%s' "$newest_kept"
+            return
+        fi
+        kept_schema=$((kept_schema - 1))
     done
-    printf '%s' "$newest_kept"
 }
 
 # An older release cannot read the newer schema. Keep a copy of the newer file
-# as config.v2.yaml, or under a timestamped name rather than replacing an
-# earlier copy, then atomically replace the configuration with the kept file.
+# as config.v<schema>.yaml, or under a timestamped name rather than replacing
+# an earlier copy, then atomically replace the configuration with the kept file.
 switch_config() {
-    config_newer="${config%/*}/config.v2.yaml"
+    newer_schema=$(config_schema "$config")
+    config_newer="${config%/*}/config.v$newer_schema.yaml"
     if [ -e "$config_newer" ] || [ -L "$config_newer" ]; then
-        config_newer="${config%/*}/config.v2.$(date +%s).yaml"
+        config_newer="${config%/*}/config.v$newer_schema.$(date +%s).yaml"
         [ ! -e "$config_newer" ] && [ ! -L "$config_newer" ] || return 1
     fi
     config_temp=$(mktemp "${config%/*}/.config.yaml.XXXXXX") || return 1
@@ -570,17 +586,15 @@ fi
 chmod 755 "$work/$asset"
 # Dry-run output can contain connection credentials. Keep it off the console.
 if ! "$work/$asset" -dry-run -config "$config_source" >/dev/null 2>&1; then
-    # A candidate that reads schema 2 rejected the file itself: refuse the
-    # update rather than give it an older file.
-    printf 'schema_version: 2\n' > "$work/schema-2.yaml"
-    if "$work/$asset" -dry-run -config "$work/schema-2.yaml" >/dev/null 2>&1; then
+    # A candidate that reads the file's schema rejected the file itself:
+    # refuse the update rather than give it an older file.
+    printf 'schema_version: %s\n' "$(config_schema "$config_source")" > "$work/schema-current.yaml"
+    if "$work/$asset" -dry-run -config "$work/schema-current.yaml" >/dev/null 2>&1; then
         fail 'candidate binary or configuration failed validation'
     fi
-    # A release older than schema 2 gets the newest file the daemon kept for it.
-    config_kept=$(newest_kept_config)
-    [ "$config_source" = "$config" ] && [ -n "$config_kept" ] &&
-        "$work/$asset" -dry-run -config "$config_kept" >/dev/null 2>&1 ||
-        fail 'candidate binary or configuration failed validation'
+    # A release older than the file's schema gets the newest kept file it reads.
+    [ "$config_source" = "$config" ] && config_kept=$(newest_kept_config)
+    [ -n "$config_kept" ] || fail 'candidate binary or configuration failed validation'
 fi
 
 if [ -e "$service" ] || [ -L "$service" ]; then

@@ -47,7 +47,7 @@ func TestOverviewStates(t *testing.T) {
 			assertContains(t, banner, ">"+tc.status+"</span>", tc.detail)
 			assertContains(t, body, tc.renewal, "18 GB of 200 GB", `value="19327352832" max="214748364800"`,
 				"Last updated", "Next update", "Maintenance tonight", `href="/connections/subscriptions/sample/replace"`, "Routing by Example VPN",
-				"1 of 2 rules enabled", "Own site entries: 1", "KeenProxy handles 2 of 3 devices")
+				"1 of 2 rules enabled", "Your groups on: 3", "KeenProxy handles 2 of 3 devices")
 			if tc.renewal == "Renew" {
 				assertContains(t, body, `href="https://provider.example/account"`)
 			}
@@ -705,9 +705,9 @@ func newOverviewFixture() *overviewFixture {
 		{ID: "disabled", Name: "Office SOCKS", Type: model.ConnLink, Link: "socks5://example.test", Disabled: true},
 	}
 	cfg.Groups = []model.Group{
-		{Name: "own-vpn", Target: cfg.Networks[0].Target, Entries: []string{"local.example"}},
-		{Name: "own-direct", Target: model.TargetDirect},
-		{Name: "additional", Target: "old"},
+		{ID: "own-vpn", Name: "own-vpn", Target: cfg.Networks[0].Target, Entries: []string{"local.example"}},
+		{ID: "own-direct", Name: "own-direct", Target: model.TargetDirect},
+		{ID: "additional", Name: "additional", Target: "old"},
 	}
 	cfg.Networks = append(cfg.Networks, model.Network{Name: "Other", CIDR: "198.51.100.0/24", Mode: model.ModeFull, Target: "old"})
 	cfg.Clients = []model.Client{{MAC: "02:00:00:00:00:01", Mode: model.ModeFull, Target: "old"}}

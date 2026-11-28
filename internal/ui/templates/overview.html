@@ -19,6 +19,13 @@
       {{template "tabs" .}}
       {{if .Flash}}<p class="note" role="status">{{.Flash}}</p>{{end}}
       {{if .Message}}<p class="note" role="alert">{{.Message}}</p>{{end}}
+      {{if .Overview.BrokenConfig}}
+      <div class="note bad" role="alert">
+        <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 4 3 19.5h18L12 4Z"/><path d="M12 10v4.5M12 17h.01"/></svg>
+        <div><strong>{{.Text.config_broken_title}}</strong><p>{{.Overview.BrokenConfig}}</p>
+          <div class="row-btns"><a class="btn soft" href="/diagnostics/config">{{.Text.config_open}}</a></div></div>
+      </div>
+      {{end}}
       {{with .Overview.RulesWarning}}{{template "rules-warning" .}}{{end}}
 
       <section class="overview-section" aria-labelledby="subscription-title">

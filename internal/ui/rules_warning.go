@@ -54,10 +54,10 @@ func providerRulesWarning(cfg *model.Config, rules RoutingRules, subs []AppliedS
 		body += " " + fmt.Sprintf(text["rules_missing_next"], overviewTimestamp(retry, text))
 	}
 	return &rulesWarning{
-		Title:   fmt.Sprintf(text["rules_missing_title"], titles.label(settings.Source, text)),
-		Body:    body,
-		Source:  settings.Source,
-		Rev:     Revision(cfg),
+		Title:  fmt.Sprintf(text["rules_missing_title"], titles.label(settings.Source, text)),
+		Body:   body,
+		Source: settings.Source,
+		Rev:    Revision(cfg),
 		Retry:  text["rules_retry"],
 	}
 }

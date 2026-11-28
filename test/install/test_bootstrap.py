@@ -10,7 +10,8 @@ import unittest
 ROOT = Path(__file__).resolve().parents[2]
 ACCESS_URL = 'http://192.0.2.10:8086'
 # A release from before schema 2: its dry run rejects files this release writes.
-SCHEMA_1_DRY_RUN = 'if grep -qx "schema_version: 2" "$3"; then exit 1; fi\nexit 0'
+SCHEMA_1_DRY_RUN = 'if grep -qxE "schema_version: (2|3)" "$3"; then exit 1; fi\nexit 0'
+SCHEMA_2_DRY_RUN = 'if grep -qx "schema_version: 3" "$3"; then exit 1; fi\nexit 0'
 FIXTURE_CONFIG = '"$KEENPROXY_PREFIX/etc/keenproxy/config.yaml"'
 # Start hooks: a release from before schema 2 cannot start on a schema 2 file,
 # and RESET_ON_START stands in for a start that leaves a schema 2 file behind,
@@ -449,6 +450,37 @@ done
         self.assertEqual(len(later), 1, later)
         self.assertRegex(later[0].name, r'^config\.v2\.\d+\.yaml$')
         self.assertEqual(later[0].read_text(), changed)
+
+    def schema_3_configuration(self):
+        """A schema 3 file with copies the daemons kept for schema 2 and 1."""
+        self.release('v1.3.0')
+        self.publish_latest('v1.3.0')
+        self.assertEqual(self.install().returncode, 0)
+        newer = 'schema_version: 3\n# groups\n'
+        kept_2 = 'schema_version: 2\n# kept for schema 2 releases\n'
+        kept_1 = 'schema_version: 1\n# kept for schema 1 releases\n'
+        self.config.write_text(newer)
+        self.config.with_name('config.v2.yaml').write_text(kept_2)
+        self.config.with_name('config.v1.yaml').write_text(kept_1)
+        return newer, kept_2, kept_1
+
+    def test_rollback_from_schema_3_restores_the_schema_2_copy(self):
+        newer, kept_2, kept_1 = self.schema_3_configuration()
+        self.release('v1.2.4', dry_run=SCHEMA_2_DRY_RUN)
+        result = self.install('--version', 'v1.2.4')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.config.read_text(), kept_2)
+        self.assertEqual(self.config.with_name('config.v3.yaml').read_text(), newer)
+        self.assertEqual(self.config.with_name('config.v1.yaml').read_text(), kept_1)
+
+    def test_rollback_from_schema_3_to_schema_1_skips_the_unreadable_copy(self):
+        newer, kept_2, kept_1 = self.schema_3_configuration()
+        self.release('v1.2.3', dry_run=SCHEMA_1_DRY_RUN)
+        result = self.install('--version', 'v1.2.3')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.config.read_text(), kept_1)
+        self.assertEqual(self.config.with_name('config.v3.yaml').read_text(), newer)
+        self.assertEqual(self.config.with_name('config.v2.yaml').read_text(), kept_2)
 
     def test_rollback_uses_the_newest_kept_configuration(self):
         newer, kept = self.newer_configuration()

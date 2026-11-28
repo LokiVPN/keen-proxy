@@ -62,6 +62,17 @@ type Options struct {
 	// OnStartupActive runs under the daemon lock after the initial apply in Run,
 	// not after a later Apply or recovery. It must return promptly without calling daemon methods.
 	OnStartupActive func()
+	// BrokenConfig, when set, tells that ConfigPath did not load and Config is
+	// the last working configuration (see LastGoodConfigPath). The first save
+	// keeps the broken file as config.broken.<unix seconds>.yaml.
+	BrokenConfig *BrokenConfig
+}
+
+// BrokenConfig describes a configuration file that did not load at startup.
+// Problems quote the file and may hold credentials; show them to managers only.
+type BrokenConfig struct {
+	Problems []model.ConfigProblem
+	LastGood time.Time // when the configuration in use was saved
 }
 
 // Daemon owns runtime components and coordinates serialized configuration changes.
@@ -128,6 +139,9 @@ type Daemon struct {
 	split atomic.Pointer[compile.SplitAddresses]
 	// coreRestarted records whether the latest applyLocked restarted the engine.
 	coreRestarted bool
+	// broken is the unloadable file the daemon started without, until the
+	// first save sets it aside. Protected by mu.
+	broken *BrokenConfig
 	// memoryBaseline is the process limit captured before configuration is applied.
 	memoryBaseline int64
 	// memoryDefault honors the startup limit, falling back to 768 MiB when unset.
@@ -173,6 +187,7 @@ func New(opt Options) *Daemon {
 	d := &Daemon{
 		domains: domaincache.New(time.Now), domainSlots: make(chan struct{}, 4), opt: opt, log: opt.Log, stats: stats.NewTracker(), journals: opt.Journals,
 		active: map[string]string{}, health: map[string]*health{}, allDown: map[string]bool{},
+		broken: opt.BrokenConfig,
 	}
 	d.tproxyProbe = opt.Firewall.TProxyReadiness
 	d.memoryBaseline = baseline
@@ -524,7 +539,7 @@ func (d *Daemon) applyConfigLocked(ctx context.Context, cfg *model.Config, save 
 
 // persistConfig saves cfg at ConfigPath while d.mu is held. Until the daemon
 // has saved the file once, it first keeps a file older releases read (see
-// keepV1Config); afterwards the file is known to be current and is not parsed
+// keepOlderConfig); afterwards the file is known to be current and is not parsed
 // again. The replaced bytes become config.yaml.previous.
 func (d *Daemon) persistConfig(cfg *model.Config, recovery bool) error {
 	raw, err := cfg.Marshal()
@@ -537,8 +552,11 @@ func (d *Daemon) persistConfig(cfg *model.Config, recovery bool) error {
 		return fmt.Errorf("current configuration could not be read: %w", err)
 	}
 	if err == nil {
+		if err := d.setBrokenConfigAside(previous); err != nil {
+			return err
+		}
 		if !d.configCurrent {
-			backup, err := keepV1Config(d.opt.ConfigPath, previous, d.log)
+			backup, err := keepOlderConfig(d.opt.ConfigPath, previous, d.log)
 			if err != nil {
 				return err
 			}
@@ -551,6 +569,7 @@ func (d *Daemon) persistConfig(cfg *model.Config, recovery bool) error {
 				return err
 			}
 			d.configCurrent = cfg.SchemaVersion >= model.SchemaVersion
+			d.keepLastGood(raw)
 			return nil
 		}
 		if err := d.warnDurability(replacePrivateFile(d.opt.ConfigPath+".previous", previous, d.log)); err != nil {
@@ -563,7 +582,49 @@ func (d *Daemon) persistConfig(cfg *model.Config, recovery bool) error {
 		return fmt.Errorf("configuration was not saved: %w", err)
 	}
 	d.configCurrent = cfg.SchemaVersion >= model.SchemaVersion
+	d.keepLastGood(raw)
 	return nil
+}
+
+// LastGoodConfigPath is the copy of the latest configuration the daemon
+// saved, which startup uses when configPath does not load.
+func LastGoodConfigPath(configPath string) string {
+	return filepath.Join(filepath.Dir(configPath), "config.last-good.yaml")
+}
+
+// keepLastGood records raw, which just loaded and applied, as the last
+// working configuration. A failure only weakens recovery from a broken file.
+func (d *Daemon) keepLastGood(raw []byte) {
+	if err := replacePrivateFile(LastGoodConfigPath(d.opt.ConfigPath), raw, d.log); err != nil {
+		d.log.Warn("last working configuration was not kept", "err", err)
+	}
+}
+
+// setBrokenConfigAside keeps the unloadable file the daemon started without
+// before the first save replaces it.
+func (d *Daemon) setBrokenConfigAside(previous []byte) error {
+	if d.broken == nil {
+		return nil
+	}
+	path := filepath.Join(filepath.Dir(d.opt.ConfigPath), fmt.Sprintf("config.broken.%d.yaml", time.Now().Unix()))
+	if err := replacePrivateFile(path, previous, d.log); err != nil {
+		return fmt.Errorf("the unloadable configuration file was not kept: %w", err)
+	}
+	d.log.Info("unloadable configuration file kept", "backup", path)
+	d.broken = nil
+	return nil
+}
+
+// BrokenConfig reports the configuration file that did not load at startup,
+// until a save replaces it; nil when the file loaded.
+func (d *Daemon) BrokenConfig() *BrokenConfig {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if d.broken == nil {
+		return nil
+	}
+	copied := *d.broken
+	return &copied
 }
 
 // persistRecoveryConfig stages the main YAML before publishing its backup.

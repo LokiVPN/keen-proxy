@@ -325,9 +325,18 @@ signed-in KeeneticOS accounts. Page refusals show the sign-in screen with
 errors. The journal is available on loopback and in redacted form in the
 diagnostic ZIP.
 
-## Configuration schema 2 and rollback { #config-schema }
+## Configuration schemas and rollback { #config-schema }
 
-New configurations are written with `schema_version: 2`.
+New configurations are written with `schema_version: 3`.
+
+- A schema 1 or 2 file loads; its groups move to schema 3 in memory. A group
+  that holds every entry of the catalog preset with its name or ID references
+  the preset and keeps only its other entries, so no route is lost and the
+  group follows later catalog updates; a group missing a preset entry stays
+  an own list. The `own-vpn` list that targets the home network's main
+  connection targets `vpn`. Other targets are unchanged. Every group gets an
+  `id`. Before the first write the file is copied byte for byte to
+  `config.v<schema>.yaml`, as for schema 1 below.
 
 - A schema 1 file that still loads is used as is. Before the first write it is
   copied byte for byte to `config.v1.yaml` (mode 0600, never overwritten; a
@@ -339,14 +348,18 @@ New configurations are written with `schema_version: 2`.
   everything else starts from defaults. When a subscription is kept and the
   `lan.interface` has a private IPv4 address, the reset also adds the `Home`
   network for that subnet: split mode, target `subscription:<id>:auto`,
-  `default: direct`, with `provider_rules` on for the kept subscription
+  `default: profile`, with `provider_rules` on for the kept subscription
   (`Config.RouteHomeThroughSubscription`, shared with the first-run setup).
   Without such an address no network is created. Startup does not change the file. The
   first save copies it byte for byte to `config.v1.yaml` (unless it holds only
-  installer starter settings) and then writes schema 2, so an older release can still read its file if the update is
+  installer starter settings) and then writes the current schema, so an older release can still read its file if the update is
   rolled back before any save, and every restart until then computes the same
-  reset. A broken schema 2 file is still an error: the daemon does not start
-  and its log names only the file, because the error can quote credentials.
+  reset. A broken schema 2 or 3 file is not reset. The daemon starts with
+  `config.last-good.yaml`, the copy every save keeps, and leaves the file
+  untouched until a save, which first keeps it as
+  `config.broken.<unix seconds>.yaml`; Overview and **Diagnostics →
+  Configuration** report it. Without that copy the daemon does not start.
+  Its log names only the files, because the error can quote credentials.
   Run `keenproxy -dry-run -config <path>` on the router to see the error on
   the terminal. `-dry-run` and `--url` use the reset without writing.
 - `keenproxy -dry-run` compiles the configuration without subscription nodes
@@ -356,9 +369,11 @@ New configurations are written with `schema_version: 2`.
   running daemon compiles.
 - This release's `tools/bootstrap.sh` also snapshots the configuration before
   installing and restores it if the update fails. When the target release
-  cannot read schema 2 at all, it atomically switches to the newest kept
-  `config.v1*.yaml` and keeps the newer file as `config.v2*.yaml`. A target
-  that reads schema 2 but rejects the file is refused and nothing changes. A
+  cannot read the file's schema at all, it atomically switches to the newest
+  kept copy of the highest older schema that the target reads
+  (`config.v2*.yaml`, then `config.v1*.yaml`) and keeps the newer file as
+  `config.v<schema>*.yaml`. A target that reads the file's schema but rejects
+  the file is refused and nothing changes. A
   fresh install of this release has no v1 backup, so a rollback to an older
   release is refused at validation and changes nothing.
 

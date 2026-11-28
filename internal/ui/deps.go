@@ -30,6 +30,16 @@ type Deps interface {
 	Devices() []DiscoveredDevice
 	Subscriptions() []AppliedSubscription
 	ProviderRules() RoutingRules
+	// GroupOverlaps compares cfg's groups with each other and with the
+	// applied provider groups of its rules source.
+	GroupOverlaps(cfg *model.Config) []GroupOverlap
+	// CheckConfig compiles a parsed configuration without applying it.
+	CheckConfig(cfg *model.Config) error
+	// BrokenConfig reports a configuration file that did not load at
+	// startup while the daemon runs on the last working one; nil otherwise.
+	BrokenConfig() *BrokenConfig
+	// CheckAddress follows the applied routing for host from source.
+	CheckAddress(source netip.Addr, host string) AddressCheck
 	TrafficSeries() []stats.Point
 	RefreshSubscription(id, revision string) error
 	CheckSubscription(source, node, revision string) error
@@ -100,9 +110,41 @@ type RoutingRules struct {
 }
 
 // RoutingRule describes one switchable category or one list of literals.
+// GroupKey identifies its provider group for provider_rules.overrides.
 type RoutingRule struct {
-	Key, Action, Kind, Source, Unavailable string
-	LiteralCount                           int
+	Key, GroupKey, Action, Kind, Source, Unavailable string
+	LiteralCount                                     int
+}
+
+// BrokenConfig is a configuration file that did not load; Problems quote it
+// and are shown to managers only.
+type BrokenConfig struct {
+	Problems []model.ConfigProblem
+	LastGood time.Time
+}
+
+// AddressCheck is the routing decision for a name or address: Mode is the
+// source's policy mode, Target "" for direct or "block", Missing the provider
+// groups without data the check could not use.
+type AddressCheck struct {
+	Mode, Target string
+	Missing      int
+	Steps        []AddressStep
+}
+
+// AddressStep is one matching routing step (see compile.CheckStep).
+type AddressStep struct {
+	Group, Entry, Target              string
+	Provider, Decides, Off, Remaining bool
+}
+
+// GroupOverlap reports names a configured group shares with another group
+// or a provider group (Provider, keyed by GroupKey), and whether the
+// configured group decides them.
+type GroupOverlap struct {
+	Group, Other, Example string
+	Provider, Wins        bool
+	Count                 int
 }
 
 // SetupPreview contains display data from a checked subscription.

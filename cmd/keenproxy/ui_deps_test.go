@@ -763,9 +763,9 @@ func TestRoutingRulesProjection(t *testing.T) {
 	want := ui.RoutingRules{
 		Source: "fixture", State: "partial", HasProfile: true, GlobalProxy: true,
 		Rules: []ui.RoutingRule{
-			{Key: "direct:literals:site", Action: "direct", Kind: "site", Source: "literals", LiteralCount: 4},
-			{Key: "direct:literals:ip", Action: "direct", Kind: "ip", Source: "literals", LiteralCount: 1},
-			{Key: "proxy:geosite:youtube", Action: "proxy", Kind: "site", Source: "geosite:youtube", Unavailable: "provider sent no geosite file"},
+			{Key: "direct:literals:site", GroupKey: "direct:literals:site", Action: "direct", Kind: "site", Source: "literals", LiteralCount: 4},
+			{Key: "direct:literals:ip", GroupKey: "direct:literals:ip", Action: "direct", Kind: "ip", Source: "literals", LiteralCount: 1},
+			{Key: "proxy:geosite:youtube", GroupKey: "geosite:youtube", Action: "proxy", Kind: "site", Source: "geosite:youtube", Unavailable: "provider sent no geosite file"},
 		},
 	}
 	if !reflect.DeepEqual(want, got) {
@@ -907,7 +907,11 @@ func (d routingSnapshotDaemon) ProviderRules() (compile.ProviderRules, *model.Pr
 	return d.rules, &model.ProviderRulesSettings{Source: "fixture"}, daemon.ProviderRulesPartial
 }
 
-func (d routingSnapshotDaemon) Config() *model.Config { return d.cfg.Clone() }
+func (d routingSnapshotDaemon) Config() *model.Config              { return d.cfg.Clone() }
+func (d routingSnapshotDaemon) BrokenConfig() *daemon.BrokenConfig { return nil }
+func (d routingSnapshotDaemon) GroupOverlaps(*model.Config) []compile.GroupOverlap {
+	return nil
+}
 
 func (d routingSnapshotDaemon) RoutingStatus() daemon.RoutingStatus {
 	return daemon.RoutingStatus{
