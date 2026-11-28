@@ -316,7 +316,11 @@ install_payload() {
 
 restore_payload() {
     for path in $payload; do
-        if [ -f "$work/previous/$path" ]; then
+        if [ "$work/previous/$path" -ef "$prefix/$path" ]; then
+            # The hard-linked backup is still the installed file; GNU mv
+            # refuses to move a file onto itself.
+            rm -f "$work/previous/$path" || return 1
+        elif [ -f "$work/previous/$path" ]; then
             mv -f "$work/previous/$path" "$prefix/$path" || return 1
         else
             rm -f "$prefix/$path" || return 1
