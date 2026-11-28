@@ -112,16 +112,17 @@ func render(w http.ResponseWriter, r *http.Request, status int, name string, dat
 		http.Error(w, "could not render page", http.StatusInternalServerError)
 		return
 	}
+	page := buf.Bytes()
 	if data.LuCI != "" {
-		if bytes.HasPrefix(buf.Bytes(), []byte(luciPageStart)) {
+		if bytes.HasPrefix(page, []byte(luciPageStart)) {
 			h.Set(luciFrameHeader, "page")
 		}
-		buf = *bytes.NewBuffer(luciURLs.ReplaceAll(buf.Bytes(), []byte("${1}"+data.LuCI+"/${2}")))
+		page = luciURLs.ReplaceAll(page, []byte("${1}"+data.LuCI+"/${2}"))
 	}
 	h.Set("Content-Type", "text/html; charset=utf-8")
 	w.WriteHeader(status)
 	if r.Method != http.MethodHead {
-		_, _ = buf.WriteTo(w)
+		_, _ = w.Write(page)
 	}
 }
 

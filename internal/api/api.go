@@ -212,7 +212,8 @@ func (s *Server) refuse(w http.ResponseWriter, r *http.Request, status int, reas
 }
 
 // decide applies the access policy: trusted loopback requests manage
-// everything unless they carry a LuCI relay, which grants the relayed role. The control API under /api serves nobody else, so a KeeneticOS
+// everything unless they carry a LuCI relay, which grants the relayed role.
+// The control API under /api serves nobody else, so a KeeneticOS or LuCI
 // session never reads configuration, keys or journals there (ruling R14).
 // Pages need a verified KeeneticOS session, and without that mode other peers
 // are refused. Writes (methods other than GET and HEAD) need RoleManage.
