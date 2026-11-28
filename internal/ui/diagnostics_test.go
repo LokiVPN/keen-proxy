@@ -515,3 +515,19 @@ func TestDiagnosticsForbidsViewActions(t *testing.T) {
 		t.Errorf("view ZIP returned HTTP %d, want 403", w.Code)
 	}
 }
+
+func TestDiagnosticsExplainsIPv6Interception(t *testing.T) {
+	for _, tc := range []struct {
+		ipv6, reason, want string
+	}{
+		{"on", "", "Intercepted"},
+		{"off", "", "intercept.ipv6: off"},
+		{"unavailable", "no_ip6tables", "install ip6tables"},
+		{"unavailable", "no_targets", "lacks IPv6 NAT or TPROXY"},
+		{"unavailable", "no_kernel_ipv6", "IPv6 is off on the router"},
+	} {
+		f := &diagnosticsFixture{state: DiagnosticStatus{Started: time.Now(), Core: true, Firewall: true, DNS: true, IPv6: tc.ipv6, IPv6Reason: tc.reason}}
+		w := diagnosticRequest(diagnosticsHandler(f), http.MethodGet, "/diagnostics", "owner", nil)
+		assertContains(t, w.Body.String(), tc.want)
+	}
+}

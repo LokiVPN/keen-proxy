@@ -281,7 +281,16 @@ type Intercept struct {
 	UDPPort    uint16        `yaml:"udp_port" json:"udp_port"`
 	FWMark     uint32        `yaml:"fwmark" json:"fwmark"`
 	RouteTable int           `yaml:"route_table" json:"route_table"`
+	// IPv6 is "off" to intercept IPv4 only. Empty or "auto" also intercepts
+	// IPv6 where the router has IPv6 and working ip6tables.
+	IPv6 string `yaml:"ipv6,omitempty" json:"ipv6,omitempty"`
 }
+
+// IPv6 interception settings.
+const (
+	IPv6Auto = "auto"
+	IPv6Off  = "off"
+)
 
 // Connection types select exactly one protocol description.
 const (
@@ -573,6 +582,9 @@ func (c *Config) Validate() error {
 	case InterceptRedirect, InterceptTProxy:
 	default:
 		add("intercept.mode: unknown mode %q", c.Intercept.Mode)
+	}
+	if v := c.Intercept.IPv6; v != "" && v != IPv6Auto && v != IPv6Off {
+		add("intercept.ipv6: must be auto or off, not %q", v)
 	}
 	if c.Intercept.RouteTable < 1 || c.Intercept.RouteTable > 252 {
 		// Keenetic BusyBox ip accepts table IDs up to 255; 253–255 are reserved.

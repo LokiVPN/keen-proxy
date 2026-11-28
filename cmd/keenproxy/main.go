@@ -41,6 +41,8 @@ func main() {
 	dryRun := flag.Bool("dry-run", false, "print derived engine/firewall settings without applying them")
 	iptables := flag.String("iptables", "/opt/sbin/iptables", "Entware iptables executable")
 	restore := flag.String("iptables-restore", "/opt/sbin/iptables-restore", "Entware iptables-restore executable")
+	ip6tables := flag.String("ip6tables", "", "ip6tables executable; empty uses ip6tables next to -iptables when present, off disables IPv6 interception")
+	restore6 := flag.String("ip6tables-restore", "", "ip6tables-restore executable; empty uses the one next to -iptables-restore when present")
 	showURL := flag.Bool("url", false, "print the configured panel URL and exit")
 	keeneticAuth := flag.String("keenetic-auth-origin", os.Getenv("KEENPROXY_KEENETIC_AUTH_ORIGIN"), "local KeeneticOS HTTP origin for browser sign-in; empty derives it on Keenetic, off disables")
 	startupProtocol := flag.Bool("startup-state-protocol", false, "print the service readiness protocol version and exit")
@@ -102,6 +104,7 @@ func main() {
 
 	fw := netfilter.NewFirewall()
 	fw.IPTables, fw.Restore = *iptables, *restore
+	fw.IP6Tables, fw.Restore6 = siblingTool(*ip6tables, *iptables, "ip6tables"), siblingTool(*restore6, *restore, "ip6tables-restore")
 	var onStartupActive func()
 	var onStartupBlocked func()
 	var onAPIListening func(context.Context)
@@ -323,4 +326,21 @@ func printDryRun(configPath, arpPath, ruleSetDir string) error {
 		fmt.Printf("iptables -t %s -I %s 1 -j %s\n", j.Table, j.From, j.To)
 	}
 	return nil
+}
+
+// siblingTool returns an explicit IPv6 command, or the named command next to
+// its IPv4 counterpart when that file exists. "off" and a missing file yield
+// "", which leaves IPv6 uninstalled.
+func siblingTool(explicit, ipv4, name string) string {
+	if explicit != "" {
+		if explicit == "off" {
+			return ""
+		}
+		return explicit
+	}
+	path := filepath.Join(filepath.Dir(ipv4), name)
+	if _, err := os.Stat(path); err != nil {
+		return ""
+	}
+	return path
 }

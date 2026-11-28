@@ -70,6 +70,8 @@ type DiagnosticStatus struct {
 	Restorations                int
 	System                      stats.System
 	Build                       string
+	// IPv6 is on, off or unavailable; IPv6Reason names why it is unavailable.
+	IPv6, IPv6Reason string
 }
 
 // DiagnosticProbe carries only the outcome of an allowlisted probe.

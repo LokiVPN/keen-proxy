@@ -31,6 +31,7 @@ func (d uiDeps) DiagnosticStatus(ctx context.Context) ui.DiagnosticStatus {
 		Core: st.CoreRunning, Firewall: st.Firewall, DNS: st.DNS != "", Paused: st.Paused,
 		Mode: st.Mode, GeoBuilt: st.GeoIP.Built, GeoLoaded: st.GeoIP.Loaded,
 		Restorations: st.Restored, System: d.daemon.SystemStats(),
+		IPv6: st.IPv6, IPv6Reason: st.IPv6Reason,
 		Build: strings.Join(slices.DeleteFunc(info, func(part string) bool { return part == "" }), " · "),
 	}
 }

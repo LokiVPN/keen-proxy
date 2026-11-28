@@ -126,7 +126,7 @@ Choose **Show parameters** only when you need to read credentials on screen, or 
 
 ## Diagnostics { #diagnostics }
 
-- Read core, interception, DNS, configuration, country database, watchdog, and load status. Use the refresh link for a new status snapshot.
+- Read core, interception, [IPv6](network-flow.md#ipv6), DNS, configuration, country database, watchdog, and load status. Use the refresh link for a new status snapshot.
 - **Run check** measures HTTP, HTTPS with certificate verification, and a 64 KiB transfer separately. The check uses the current main VPN path without triggering a switch to its reserve. The result identifies the subscription alongside the tested node. When the selected subscription path uses a reserve or blocks traffic, the report names that path and skips the VPN measurements. This applies to automatic selection, balancing without an eligible TCP node, and a missing pinned node. KeenProxy also reports when routing is stopped or paused. Verify the affected app from a device before deciding the issue is resolved.
 - **Open Configuration** downloads the settings as YAML (with subscription links and keys, for managers only), or checks a file or pasted text up to 3 MiB and shows problems with their line numbers before applying it. [Configuration and backups](#configuration-and-backups)
 - Under **Support report**, choose **Download ZIP** with a management account. The archive includes status, build details, and recent errors. Review the archive before sharing it. **Copy** copies the build identity. [Diagnostic ZIP contents](troubleshooting.md#download-the-diagnostic-zip)

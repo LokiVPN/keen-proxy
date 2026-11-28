@@ -36,11 +36,17 @@ func (ExecRunner) Run(ctx context.Context, stdin, name string, args ...string) e
 	return nil
 }
 
-// Firewall installs and removes rules through Entware iptables.
+// Firewall installs and removes rules through iptables and, for plans with
+// IPv6 enabled, ip6tables. Empty IPv6 commands leave IPv6 untouched.
 type Firewall struct {
-	Run      Runner
-	IPTables string // iptables executable name or path
-	Restore  string // iptables-restore executable name or path
+	Run       Runner
+	IPTables  string // iptables executable name or path
+	Restore   string // iptables-restore executable name or path
+	IP6Tables string // ip6tables executable name or path; "" disables IPv6
+	Restore6  string // ip6tables-restore executable name or path
+	// KernelIPv6 is a file present only with kernel IPv6; empty means
+	// /proc/net/if_inet6.
+	KernelIPv6 string
 }
 
 // NewFirewall resolves iptables commands through PATH and executes them on the host.
@@ -48,13 +54,39 @@ func NewFirewall() *Firewall {
 	return &Firewall{Run: ExecRunner{}, IPTables: "iptables", Restore: "iptables-restore"}
 }
 
+// family is one address family's commands and the plan part it owns.
+type family struct {
+	iptables, restore string
+	plan              Plan
+}
+
+// families returns IPv4 first, then IPv6 when the plan asks for it and the
+// commands exist. Every operation applies to the families in this order.
+func (f *Firewall) families(p Plan) []family {
+	out := []family{{f.IPTables, f.Restore, p.only(false)}}
+	if p.IPv6 && f.IPv6() {
+		out = append(out, family{f.IP6Tables, f.Restore6, p.only(true)})
+	}
+	return out
+}
+
+// IPv6 reports whether IPv6 commands are configured.
+func (f *Firewall) IPv6() bool {
+	return f != nil && f.IP6Tables != "" && f.Restore6 != ""
+}
+
 // Apply loads owned chains and installs jumps idempotently, restoring rules
 // after an NDM firewall rebuild when needed.
 func (f *Firewall) Apply(ctx context.Context, p Plan) error {
-	if err := f.restore(ctx, p.Render()); err != nil {
-		return err
+	for _, fam := range f.families(p) {
+		if err := f.restore(ctx, fam, fam.plan.Render()); err != nil {
+			return err
+		}
+		if err := f.installJumps(ctx, fam, fam.plan.Jumps()); err != nil {
+			return err
+		}
 	}
-	return f.installJumps(ctx, p.Jumps())
+	return nil
 }
 
 // ApplyProtected assumes Protect has installed the rollback guard. It loads
@@ -62,57 +94,78 @@ func (f *Firewall) Apply(ctx context.Context, p Plan) error {
 // would bypass the replacement plan. A failed jump check is a verification
 // result so the caller can retry after a firmware rebuild.
 func (f *Firewall) ApplyProtected(ctx context.Context, p Plan) (*CheckFailure, error) {
-	var rules strings.Builder
-	p.renderPrerouting(&rules)
-	if err := f.restore(ctx, rules.String()); err != nil {
-		return nil, err
-	}
-	if err := f.installJumps(ctx, p.preroutingJumps()); err != nil {
-		return nil, err
+	fams := f.families(p)
+	for _, fam := range fams {
+		var rules strings.Builder
+		fam.plan.renderPrerouting(&rules)
+		if err := f.restore(ctx, fam, rules.String()); err != nil {
+			return nil, err
+		}
+		if err := f.installJumps(ctx, fam, fam.plan.preroutingJumps()); err != nil {
+			return nil, err
+		}
 	}
 	if failure := f.Check(ctx, p); failure != nil {
 		return failure, nil
 	}
-	rules.Reset()
-	p.renderFilter(&rules, true)
-	return nil, f.restore(ctx, rules.String())
+	for _, fam := range fams {
+		var rules strings.Builder
+		fam.plan.renderFilter(&rules, true)
+		if err := f.restore(ctx, fam, rules.String()); err != nil {
+			return nil, err
+		}
+	}
+	return nil, nil
 }
 
 // ReleaseProtection restores the ordinary filter and immediately verifies
 // the entry jumps. Probe DNS first because another local resolver can receive
 // queries as soon as the drops are removed if that jump has disappeared.
 func (f *Firewall) ReleaseProtection(ctx context.Context, p Plan) (*CheckFailure, error) {
-	var rules strings.Builder
-	p.renderFilter(&rules, false)
-	jumps := p.Jumps()
-	for i, j := range jumps {
-		if j.To == ChainDNS {
-			jumps[0], jumps[i] = j, jumps[0]
-			break
+	fams := f.families(p)
+	for _, fam := range fams {
+		var rules strings.Builder
+		fam.plan.renderFilter(&rules, false)
+		if err := f.restore(ctx, fam, rules.String()); err != nil {
+			return nil, err
 		}
 	}
-	if err := f.restore(ctx, rules.String()); err != nil {
-		return nil, err
+	for _, fam := range fams {
+		jumps := fam.plan.Jumps()
+		for i, j := range jumps {
+			if j.To == ChainDNS {
+				jumps[0], jumps[i] = j, jumps[0]
+				break
+			}
+		}
+		if failure := f.checkJumps(ctx, fam, jumps); failure != nil {
+			return failure, nil
+		}
 	}
-	return f.checkJumps(ctx, jumps), nil
+	return nil, nil
 }
 
 // Protect installs temporary drops in the normal filter chains. DNSListen
 // is unset when the frontend is unavailable and cannot accept local DNS.
 func (f *Firewall) Protect(ctx context.Context, p Plan) error {
-	if err := f.restore(ctx, p.renderProtection()); err != nil {
-		return err
+	for _, fam := range f.families(p) {
+		if err := f.restore(ctx, fam, fam.plan.renderProtection()); err != nil {
+			return err
+		}
+		if err := f.installJumps(ctx, fam, filterJumps()); err != nil {
+			return err
+		}
 	}
-	return f.installJumps(ctx, filterJumps())
+	return nil
 }
 
-func (f *Firewall) restore(ctx context.Context, rules string) error {
+func (f *Firewall) restore(ctx context.Context, fam family, rules string) error {
 	wait := true
-	err := f.Run.Run(ctx, rules, f.Restore, "-w", "--noflush")
+	err := f.Run.Run(ctx, rules, fam.restore, "-w", "--noflush")
 	if restoreRejectsWait(err) {
 		wait = false
 		// Legacy restore rejects the option before reading or applying the plan.
-		err = f.Run.Run(ctx, rules, f.Restore, "--noflush")
+		err = f.Run.Run(ctx, rules, fam.restore, "--noflush")
 	}
 	if err != nil {
 		return describeRestoreFailure(err, rules, wait)
@@ -120,12 +173,12 @@ func (f *Firewall) restore(ctx context.Context, rules string) error {
 	return nil
 }
 
-func (f *Firewall) installJumps(ctx context.Context, jumps []Jump) error {
+func (f *Firewall) installJumps(ctx context.Context, fam family, jumps []Jump) error {
 	for _, j := range jumps {
-		if f.Run.Run(ctx, "", f.IPTables, "-w", "-t", j.Table, "-C", j.From, "-j", j.To) == nil {
+		if f.Run.Run(ctx, "", fam.iptables, "-w", "-t", j.Table, "-C", j.From, "-j", j.To) == nil {
 			continue
 		}
-		if err := f.Run.Run(ctx, "", f.IPTables, "-w", "-t", j.Table, "-I", j.From, "1", "-j", j.To); err != nil {
+		if err := f.Run.Run(ctx, "", fam.iptables, "-w", "-t", j.Table, "-I", j.From, "1", "-j", j.To); err != nil {
 			return err
 		}
 	}
@@ -146,15 +199,19 @@ func restoreRejectsWait(err error) bool {
 // Detach removes only the exact owned entry jumps, leaving their chains and
 // unrelated rules untouched. A missing jump is already detached.
 func (f *Firewall) Detach(ctx context.Context, p Plan) error {
-	return f.detach(ctx, p.Jumps())
+	var errs []error
+	for _, fam := range f.families(p) {
+		errs = append(errs, f.detach(ctx, fam, fam.plan.Jumps()))
+	}
+	return errors.Join(errs...)
 }
 
-func (f *Firewall) detach(ctx context.Context, jumps []Jump) error {
+func (f *Firewall) detach(ctx context.Context, fam family, jumps []Jump) error {
 	var errs []error
 	for i := len(jumps) - 1; i >= 0; i-- {
 		j := jumps[i]
 		for {
-			err := f.Run.Run(ctx, "", f.IPTables, "-w", "-t", j.Table, "-D", j.From, "-j", j.To)
+			err := f.Run.Run(ctx, "", fam.iptables, "-w", "-t", j.Table, "-D", j.From, "-j", j.To)
 			if err == nil {
 				continue // Remove duplicate jumps as well.
 			}
@@ -175,23 +232,32 @@ func jumpAbsent(err error, j Jump) bool {
 	return bytes.Contains(exit.Stderr, []byte("Bad rule (does a matching rule exist in that chain?)")) ||
 		bytes.Contains(exit.Stderr, []byte("No chain/target/match by that name.")) ||
 		bytes.Contains(exit.Stderr, []byte("Couldn't load target `"+j.To+"':No such file or directory")) ||
-		bytes.Contains(exit.Stderr, []byte("can't initialize iptables table `"+j.Table+"': Table does not exist"))
+		// iptables and ip6tables name themselves before "table `nat'".
+		bytes.Contains(exit.Stderr, []byte("table `"+j.Table+"': Table does not exist"))
 }
 
 // Remove detaches jumps before flushing and deleting owned chains so client
 // DNS immediately returns to the router resolver (fail-open).
 func (f *Firewall) Remove(ctx context.Context, p Plan) error {
-	return f.remove(ctx, p.Jumps())
+	var errs []error
+	for _, fam := range f.families(p) {
+		errs = append(errs, f.remove(ctx, fam, fam.plan.Jumps()))
+	}
+	return errors.Join(errs...)
 }
 
 // RemovePrerouting retires obsolete interception chains on a mode change
 // while keeping any rollback protection attached to the filter hooks.
 func (f *Firewall) RemovePrerouting(ctx context.Context, p Plan) error {
-	return f.remove(ctx, p.preroutingJumps())
+	var errs []error
+	for _, fam := range f.families(p) {
+		errs = append(errs, f.remove(ctx, fam, fam.plan.preroutingJumps()))
+	}
+	return errors.Join(errs...)
 }
 
-func (f *Firewall) remove(ctx context.Context, jumps []Jump) error {
-	_ = f.detach(ctx, jumps)
+func (f *Firewall) remove(ctx context.Context, fam family, jumps []Jump) error {
+	_ = f.detach(ctx, fam, jumps)
 	var errs []error
 	seen := map[string]bool{}
 	for _, j := range jumps {
@@ -200,8 +266,8 @@ func (f *Firewall) remove(ctx context.Context, jumps []Jump) error {
 			continue
 		}
 		seen[key] = true
-		_ = f.Run.Run(ctx, "", f.IPTables, "-w", "-t", j.Table, "-F", j.To)
-		if err := f.Run.Run(ctx, "", f.IPTables, "-w", "-t", j.Table, "-X", j.To); err != nil {
+		_ = f.Run.Run(ctx, "", fam.iptables, "-w", "-t", j.Table, "-F", j.To)
+		if err := f.Run.Run(ctx, "", fam.iptables, "-w", "-t", j.Table, "-X", j.To); err != nil {
 			errs = append(errs, err)
 		}
 	}

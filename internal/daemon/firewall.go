@@ -103,7 +103,7 @@ func (d *Daemon) detachStartupJumps() error {
 	defer cancel()
 	// After a crash the old mode is unknown. TPROXY's plan includes the entry
 	// jumps shared with REDIRECT, and Detach leaves all chains and routes alone.
-	return d.opt.Firewall.Detach(ctx, netfilter.Plan{Mode: model.InterceptTProxy})
+	return d.opt.Firewall.Detach(ctx, netfilter.Plan{Mode: model.InterceptTProxy, IPv6: true})
 }
 
 // checkFirewall runs under d.mu. A guard can be maintained even when the

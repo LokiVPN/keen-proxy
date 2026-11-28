@@ -12,6 +12,16 @@ Run HTTPS and transfer checks separately. Inspect certificate/time errors, profi
 
 Check the saved group or provider rule, then resolve the domain from the affected device. Check the configured DNS path in YAML, resolver availability, and DNS errors or fallback events in the local journals. Provider rules learn addresses from DNS answers seen by KeenProxy and keep them for the answer's TTL. [Provider rules](routing.md#provider-rules) · [Inspect local journals](#inspect-local-journals)
 
+## IPv6 devices bypass KeenProxy { #ipv6-bypass }
+
+**Diagnostics → IPv6** names the cause while IPv4 interception keeps working:
+
+- **Install ip6tables**: on OpenWrt install `ip6tables-nft` (with `iptables-mod-tproxy` and `iptables-mod-nat-extra` for TPROXY and REDIRECT); on Entware install the package that provides `/opt/sbin/ip6tables` and `ip6tables-restore`. Restart the service: KeenProxy checks IPv6 support at startup.
+- **Missing IPv6 NAT or TPROXY**: the firmware kernel lacks the IPv6 targets. On KeeneticOS this depends on the installed firmware components. Until they are available, turn IPv6 off for LAN devices in the router or accept that IPv6 bypasses KeenProxy.
+- **IPv6 is off on the router**: nothing to do; no IPv6 traffic exists.
+
+`intercept.ipv6: off` restores IPv4-only interception. [How IPv6 interception works](network-flow.md#ipv6)
+
 ## Why does the watchdog restore interception rules?
 
 Older Keenetic Entware builds (such as `iptables 1.4.21-6`) can accept `-w` in `iptables` but reject it in `iptables-restore`. KeenProxy retries once without `-w` only for the known glibc (`invalid option -- 'w'`) or musl (`unrecognized option: w`) diagnostic. It keeps `--noflush` to preserve unrelated firewall rules. Other restore errors are reported as-is. This does not bypass missing Netfilter or TPROXY support.

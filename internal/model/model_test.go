@@ -394,3 +394,15 @@ func TestRouteHomeThroughSubscription(t *testing.T) {
 		t.Fatalf("result is invalid: %v", err)
 	}
 }
+
+func TestInterceptIPv6Setting(t *testing.T) {
+	for _, value := range []string{"", IPv6Auto, IPv6Off, "on"} {
+		c := &Config{}
+		c.Defaults()
+		c.Intercept.IPv6 = value
+		err := c.Validate()
+		if invalid := err != nil && strings.Contains(err.Error(), "intercept.ipv6"); invalid != (value == "on") {
+			t.Errorf("ipv6 %q: %v", value, err)
+		}
+	}
+}

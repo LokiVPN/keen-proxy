@@ -13,6 +13,7 @@ fail() { echo "FAIL: $*"; exit 1; }
 ok() { echo "ok   $*"; }
 
 update-alternatives --set iptables /usr/sbin/iptables-legacy >/dev/null 2>&1 || true
+update-alternatives --set ip6tables /usr/sbin/ip6tables-legacy >/dev/null 2>&1 || true
 echo 1 >/proc/sys/net/ipv4/ip_forward
 
 # --- Isolated LAN/router/WAN topology
@@ -33,6 +34,12 @@ ip -n wan addr add 198.51.100.4/24 dev eth0 # Steam: reachable directly, but map
 ip -n wan addr add 198.51.100.5/24 dev eth0 # DNS fallback: RU, direct without a rule
 ip -n wan link set eth0 up && ip -n wan link set lo up
 ip -n wan route add 192.168.77.11/32 via 198.51.100.1
+# IPv6: the router has no route to the hidden 2001:db8:113::/48 site and does
+# not forward IPv6 from the LAN, so only the engine can reach it.
+ip addr add fd77::1/64 dev br0 nodad
+ip -n client addr add fd77::10/64 dev eth0 nodad
+ip -n client -6 route add default via fd77::1
+ip -n wan addr add 2001:db8:113::80/128 dev lo
 
 # --- Synthetic internet: controlled DNS and HTTP targets
 ip netns exec wan dnsmasq -k --no-resolv --no-hosts --listen-address=198.51.100.2,198.51.100.3 --bind-interfaces \
@@ -47,6 +54,7 @@ ip -n wan addr add 203.0.113.80/32 dev lo
 ip -n wan addr add 203.0.113.81/32 dev lo
 ip netns exec wan python3 -u -m http.server 80 --bind 203.0.113.80 >/tmp/hidden.log 2>&1 &
 ip netns exec wan python3 -u -m http.server 80 --bind 203.0.113.81 >/tmp/hidden2.log 2>&1 &
+ip netns exec wan python3 -u -m http.server 80 --bind 2001:db8:113::80 >/tmp/hidden6.log 2>&1 &
 cat >/tmp/server.json <<'JSON'
 {
   "log": {"level": "info"},
@@ -75,6 +83,10 @@ if ip netns exec client curl -s -m 3 -o /dev/null http://198.51.100.3/; then
 	fail "HTTP must fail without keenProxy (no NAT)"
 fi
 ok "client HTTP fails without keenProxy"
+if ip netns exec client curl -6 -s -m 3 -o /dev/null 'http://[2001:db8:113::80]/'; then
+	fail "IPv6 HTTP must fail without keenProxy (no route)"
+fi
+ok "client IPv6 HTTP fails without keenProxy"
 
 /work/mkgeo /tmp/geo.mmdb 198.51.100.0/24=RU 198.51.100.4/32=FI 203.0.113.0/24=FI
 SS="ss://$(printf 'aes-128-gcm:test-pass' | base64 | tr -d '=\n')@198.51.100.2:8388"
@@ -127,6 +139,10 @@ for i in $(seq 1 50); do
 done
 iptables -t nat -C PREROUTING -j KEENPROXY_TCP 2>/dev/null || { cat /tmp/keenproxy.log; fail "interception rules were not installed"; }
 ok "keenProxy started with interception rules installed"
+for table in nat:KEENPROXY_TCP nat:KEENPROXY_DNS; do
+	ip6tables -t "${table%%:*}" -C PREROUTING -j "${table#*:}" 2>/dev/null || { cat /tmp/keenproxy.log; fail "IPv6 jump $table missing"; }
+done
+ok "IPv6 interception rules installed next to IPv4"
 
 # --- Intercept UDP/TCP DNS to any destination and block a selected domain
 a=$(ip netns exec client dig +short +time=2 +tries=1 @8.8.8.8 example.test A)
@@ -151,6 +167,16 @@ ok "DNS bypass permits UDP/TCP port 53 only for the configured source"
 r=$(ip netns exec client curl --interface 192.168.77.11 -s -m 5 -o /dev/null -w '%{http_code}' http://198.51.100.3/)
 [ "$r" = "200" ] && grep -q '^198.51.100.1 ' /tmp/http.log || fail "DNS bypass must not exempt HTTP"
 ok "DNS bypass source still uses TCP application interception"
+
+# --- IPv6: DNS to any resolver and TCP reach the engine
+a=$(ip netns exec client dig -6 +short +time=2 +tries=1 @2001:4860:4860::8888 example.test A)
+[ "$a" = "198.51.100.2" ] || fail "IPv6 DNS hijack: '$a'"
+a=$(ip netns exec client dig -6 +short +time=2 +tries=1 @fd77::1 x.ads.test AAAA)
+[ "$a" = "::" ] || fail "IPv6 DNS blocking: '$a'"
+ok "IPv6 DNS intercepted: a query to a public resolver and a blocked name were answered by KeenProxy"
+ip netns exec client curl -6 -s -m 5 -o /dev/null 'http://[2001:db8:113::80]/' || { cat /tmp/keenproxy.log /tmp/sbserver.log; fail "IPv6 HTTP through the tunnel"; }
+grep -q 'inbound/shadowsocks.*2001:db8:113::80' /tmp/sbserver.log || { cat /tmp/sbserver.log; fail "IPv6 connection did not arrive through Shadowsocks"; }
+ok "IPv6 client HTTP reached an unrouted site through the Shadowsocks tunnel"
 
 # --- Prove TCP forwarding through sing-box
 ip netns exec client curl -s -m 5 -o /dev/null http://198.51.100.3/ || { cat /tmp/keenproxy.log; fail "HTTP through keenProxy"; }
@@ -561,11 +587,12 @@ timeout -k 3s 55s python3 -B /work/test/netns/simple_ui_cases.py reserve || {
 # --- Shutdown removes all interception owned by KeenProxy
 kill -TERM $KPID
 wait $KPID || true
-if iptables-save | grep -q KEENPROXY; then
+if iptables-save | grep -q KEENPROXY || ip6tables-save | grep -q KEENPROXY; then
 	iptables-save | grep KEENPROXY
+	ip6tables-save | grep KEENPROXY
 	fail "interception rules remain after shutdown"
 fi
-ok "SIGTERM removed all KEENPROXY rules"
+ok "SIGTERM removed all KEENPROXY rules of both families"
 # --- Optional NDM callback: emulate only the firmware socket and callback launch.
 # Polling above ran on a non-NDM instance. Here an hour-long interval proves
 # that the real generated shell hook, rather than polling, repairs traffic.
@@ -649,7 +676,7 @@ ip addr add 2001:db8:1::1/64 dev br0 nodad
 ip addr add 2001:db8:2::1/64 dev veth-w nodad
 ip -n client addr add 2001:db8:1::2/64 dev eth0 nodad
 ip -n wan addr add 2001:db8:2::2/64 dev eth0 nodad
-ip -n client -6 route add default via 2001:db8:1::1
+ip -n client -6 route replace default via 2001:db8:1::1
 ip -n wan -6 route add default via 2001:db8:2::1
 echo 1 >/proc/sys/net/ipv6/conf/all/forwarding
 PYTHONPATH=/work/test/install python3 -B /work/test/netns/update_guard.py

@@ -40,6 +40,45 @@ type Plan struct {
 	Excluded []netip.Addr
 	// Bypass lists destinations that must never be intercepted.
 	Bypass []netip.Prefix
+	// IPv6 also renders the IPv6 addresses of the lists above for ip6tables.
+	// Without it, IPv6 addresses are ignored and IPv6 rules are not touched.
+	IPv6 bool
+	// v6 marks a plan narrowed to IPv6 by only.
+	v6 bool
+}
+
+// only narrows the address lists to one family; IPv4 is the default view.
+func (p Plan) only(v6 bool) Plan {
+	// Host addresses may arrive IPv4-mapped; a prefix such as ::ffff:0:0/96
+	// is an IPv6 rule.
+	host := func(a netip.Addr) bool { return a.Unmap().Is6() == v6 }
+	prefix := func(a netip.Addr) bool { return a.Is6() == v6 }
+	p.v6 = v6
+	p.DNSBypassSources = filterAddrs(p.DNSBypassSources, host)
+	p.Excluded = filterAddrs(p.Excluded, host)
+	p.Sources = filterPrefixes(p.Sources, prefix)
+	p.Bypass = filterPrefixes(p.Bypass, prefix)
+	return p
+}
+
+func filterAddrs(in []netip.Addr, keep func(netip.Addr) bool) []netip.Addr {
+	var out []netip.Addr
+	for _, a := range in {
+		if keep(a) {
+			out = append(out, a)
+		}
+	}
+	return out
+}
+
+func filterPrefixes(in []netip.Prefix, keep func(netip.Addr) bool) []netip.Prefix {
+	var out []netip.Prefix
+	for _, p := range in {
+		if keep(p.Addr()) {
+			out = append(out, p)
+		}
+	}
+	return out
 }
 
 // Jump connects a built-in chain to an owned interception chain.
@@ -54,6 +93,16 @@ func DefaultBypass() []netip.Prefix {
 		"0.0.0.0/8", "10.0.0.0/8", "100.64.0.0/10", "127.0.0.0/8", "169.254.0.0/16",
 		"172.16.0.0/12", "192.168.0.0/16", "224.0.0.0/4", "240.0.0.0/4",
 	} {
+		out = append(out, netip.MustParsePrefix(s))
+	}
+	return out
+}
+
+// DefaultBypass6 returns loopback, unspecified, IPv4-mapped, unique-local,
+// link-local and multicast IPv6 ranges.
+func DefaultBypass6() []netip.Prefix {
+	var out []netip.Prefix
+	for _, s := range []string{"::/127", "::ffff:0:0/96", "fc00::/7", "fe80::/10", "ff00::/8"} {
 		out = append(out, netip.MustParsePrefix(s))
 	}
 	return out
@@ -86,9 +135,13 @@ func filterJumps() []Jump {
 	}
 }
 
-// Render builds iptables-restore --noflush input. Declaring a chain
-// (":NAME - [0:0]") creates or flushes it without altering other chains.
+// Render builds iptables-restore --noflush input for the plan's family
+// (IPv4 unless narrowed by only). Declaring a chain (":NAME - [0:0]")
+// creates or flushes it without altering other chains.
 func (p Plan) Render() string {
+	if !p.v6 {
+		p = p.only(false)
+	}
 	var b strings.Builder
 	p.renderPrerouting(&b)
 	p.renderFilter(&b, false)
@@ -153,8 +206,8 @@ func (p Plan) renderPrerouting(b *strings.Builder) {
 				w("-A %s -s %s -j RETURN", ChainUDP, host(e))
 			}
 			for _, s := range p.Sources {
-				w("-A %s %s -s %s -p udp -j TPROXY --on-port %d --on-ip 127.0.0.1 --tproxy-mark %s",
-					ChainUDP, in, s, p.UDPPort, mark)
+				w("-A %s %s -s %s -p udp -j TPROXY --on-port %d --on-ip %s --tproxy-mark %s",
+					ChainUDP, in, s, p.UDPPort, p.loopback(), mark)
 			}
 		}
 		w("COMMIT")
@@ -182,7 +235,7 @@ func (p Plan) renderFilter(b *strings.Builder, recovery bool) {
 		w("-A %s -s %s -j RETURN", ChainQUIC, host(e))
 	}
 	for _, s := range p.Sources {
-		w("-A %s %s -s %s -p udp -m udp --dport 443 -j REJECT --reject-with icmp-port-unreachable", ChainQUIC, in, s)
+		w("-A %s %s -s %s -p udp -m udp --dport 443 -j REJECT --reject-with %s", ChainQUIC, in, s, p.portUnreachable())
 	}
 	if recovery && len(p.Sources) > 0 {
 		p.renderRecoveryDrops(b)
@@ -211,7 +264,7 @@ func (p Plan) renderRecoveryDrops(b *strings.Builder) {
 		// because a newly destination-translated flow has both states.
 		w("-A %s %s -m conntrack --ctstate DNAT -j RETURN", chain, in)
 		for _, proto := range []string{"tcp", "udp"} {
-			if chain == ChainDNSGuard && p.DNSListen.Port() == 53 && front.Is4() {
+			if chain == ChainDNSGuard && p.DNSListen.Port() == 53 && !front.IsUnspecified() && front.Is6() == p.v6 {
 				w("-A %s %s -d %s -p %s --dport 53 -j RETURN", chain, in, host(front), proto)
 			}
 			for _, addr := range p.DNSBypassSources {
@@ -237,6 +290,21 @@ func (p Plan) renderProtection() string {
 	var b strings.Builder
 	p.renderFilter(&b, true)
 	return b.String()
+}
+
+// loopback is the TPROXY socket address of the plan's family.
+func (p Plan) loopback() string {
+	if p.v6 {
+		return "::1"
+	}
+	return "127.0.0.1"
+}
+
+func (p Plan) portUnreachable() string {
+	if p.v6 {
+		return "icmp6-port-unreachable"
+	}
+	return "icmp-port-unreachable"
 }
 
 func host(a netip.Addr) string {

@@ -14,11 +14,22 @@ KeenProxy runs on the router. Devices keep their usual LAN gateway and can use o
 | TCP from a participating source to a destination outside the bypass ranges | Uses REDIRECT to hand the connection to sing-box. The engine can recover the original destination and open a separate outbound connection. |
 | Other UDP from a participating source | In TPROXY mode, eligible packets are marked and policy routing delivers them locally without rewriting the destination. In REDIRECT mode, ordinary UDP is outside application interception. |
 | Forwarded UDP to port 443 from a participating source | Rejected in either mode. Browsers commonly retry over TCP, but an application that requires QUIC may fail. |
-| Traffic outside the configured scope | Follows the router's usual path. Examples include bypassed local ranges for application traffic and IPv6, which this IPv4 interception does not cover. Traffic switched directly between LAN devices may never reach these firewall rules. |
+| Traffic outside the configured scope | Follows the router's usual path. Examples include bypassed local ranges for application traffic and, when the router cannot intercept IPv6, IPv6 traffic. Traffic switched directly between LAN devices may never reach these firewall rules. |
 
 A network policy matches the source subnet. A device override is configured by MAC address and matched using its current IPv4 address learned through the router's neighbor table, or a configured static address. **Not included** excludes the device from both application and DNS interception, so its DNS follows the router's usual path. Locally originated router traffic does not arrive through the LAN interception rules.
 
 On startup, KeenProxy brings up the engine and DNS listeners before installing interception. On a normal shutdown it removes interception first. While running, it checks whether the router has removed its firewall rules and attempts to restore them. An intentional shutdown returns traffic to the router's usual forwarding rules, so it is distinct from a tunnel failing while KeenProxy is still running.
+
+## IPv6 { #ipv6 }
+
+KeenProxy intercepts IPv6 the same way as IPv4 when the router supports it. It sends IPv6 DNS to its own resolver, redirects IPv6 TCP, and in `tproxy` mode also intercepts IPv6 UDP. These rules live in `ip6tables` next to the IPv4 rules. IPv6 addresses take the policy of the device or network they belong to:
+
+- **A network** gets the IPv6 prefixes of the router interface that holds its IPv4 network, such as the unique-local and delegated prefixes of `br-lan`. A new delegated prefix after a provider reconnect is picked up by the watchdog without restarting the engine.
+- **A device** gets the IPv6 addresses that the router's neighbor table lists for its MAC address, including temporary privacy addresses. A new address can follow the network policy for up to one watchdog interval (30 seconds) before the device's own policy applies. A device policy needs a current IPv4 address too.
+
+Link-local, unique-local destinations, multicast and loopback addresses are not intercepted, just like private IPv4 ranges.
+
+When `ip6tables`, IPv6 in the kernel, or the IPv6 NAT/TPROXY targets are missing, KeenProxy keeps intercepting IPv4 and shows the reason under **Diagnostics → IPv6**. IPv6 devices then bypass KeenProxy unless IPv6 is turned off on the router. To keep IPv4-only behavior, set `intercept.ipv6: off`.
 
 ## How firewall rules recover after a firmware change
 

@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- **Intercept IPv6 (behavior change, also on Keenetic).** DNS, TCP and, in `tproxy` mode, UDP from IPv6 devices now go through KeenProxy like IPv4: networks use the IPv6 prefixes of their router interface, devices use their IPv6 neighbor addresses. Before, IPv6 traffic and IPv6 DNS bypassed KeenProxy. Routers without `ip6tables` or the IPv6 NAT/TPROXY targets keep IPv4 interception and show the reason under **Diagnostics → IPv6**. Set `intercept.ipv6: off` to keep the previous IPv4-only behavior. IPv6 interception has not been tested on Keenetic hardware.
 - Answer LAN names (`nas`, `nas.lan`, `home.arpa`, the OpenWrt dnsmasq domain) and reverse lookups of private addresses only through the router's system resolver, on every DNS route, directly rather than through a DNS connection. They used to go to public resolvers and fail with NXDOMAIN for intercepted devices.
 - OpenWrt: name devices from dnsmasq leases and LuCI host hints.
 - OpenWrt: the native service sets the Go memory limit to half of physical RAM, between 128 and 768 MiB, instead of 768 MiB on every router. `system.memory_limit_mib` still overrides it.

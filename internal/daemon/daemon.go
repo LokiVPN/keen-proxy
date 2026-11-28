@@ -69,6 +69,10 @@ type Options struct {
 	// DHCPConfigPath is the OpenWrt UCI dnsmasq file naming the LAN domain;
 	// empty means /etc/config/dhcp. Other systems simply lack the file.
 	DHCPConfigPath string
+	// Neighbors6 and Interfaces read IPv6 neighbors of the LAN interface and
+	// host interface addresses; nil uses the system tables.
+	Neighbors6 func(iface string) (map[string][]netip.Addr, error)
+	Interfaces func() []devices.InterfaceAddrs
 }
 
 // BrokenConfig describes a configuration file that did not load at startup.
@@ -108,6 +112,8 @@ type Daemon struct {
 	planPending  bool            // installation failed after the plan and its dependencies were prepared
 	planGuard    *netfilter.Plan // desired protection until a replacement plan is verified
 	neighbors    map[string]netip.Addr
+	addrs6       addresses6 // IPv6 neighbors and LAN prefixes while IPv6 is intercepted
+	ipv6Probe    map[model.InterceptMode]error
 	deviceNames  map[string]cachedDeviceName
 	started      time.Time
 	appliedAt    time.Time // latest successful application to the running core
@@ -174,6 +180,12 @@ func New(opt Options) *Daemon {
 	}
 	if opt.DeviceNames == nil {
 		opt.DeviceNames = devices.NewNameLookup()
+	}
+	if opt.Neighbors6 == nil {
+		opt.Neighbors6 = devices.ReadNeighbors6
+	}
+	if opt.Interfaces == nil {
+		opt.Interfaces = devices.SystemInterfaces
 	}
 	if opt.WatchInterval == 0 {
 		opt.WatchInterval = 30 * time.Second
@@ -278,6 +290,7 @@ func (d *Daemon) startLocked(ctx context.Context) (<-chan struct{}, error) {
 	d.adoptLegacyGeo(cfg)
 	d.reloadGeoLocked(cfg)
 	d.neighbors = d.readNeighbors(cfg)
+	d.addrs6 = d.readAddresses6(cfg)
 	if blocked != nil {
 		d.stopInterceptionLocked()
 		if err := d.detachStartupJumps(); err != nil {
@@ -791,6 +804,9 @@ func (d *Daemon) applyLocked(ctx context.Context, cfg *model.Config) error {
 	if d.startupBlocked != nil {
 		d.neighbors = d.readNeighbors(cfg)
 	}
+	if d.startupBlocked != nil || prev == nil || prev.Intercept != cfg.Intercept || !slices.EqualFunc(prev.Networks, cfg.Networks, func(a, b model.Network) bool { return a.CIDR == b.CIDR }) {
+		d.addrs6 = d.readAddresses6(cfg)
+	}
 	// A new attempt may change the old plan's dependencies before it reaches iptables.
 	d.planPending = false
 	if err := d.stageMemoryLimit(cfg); err != nil {
@@ -834,7 +850,7 @@ func (d *Daemon) applyLocked(ctx context.Context, cfg *model.Config) error {
 		}
 	}
 
-	newRoute := netfilter.TProxyRoute{Mark: cfg.Intercept.FWMark, Table: cfg.Intercept.RouteTable}
+	newRoute := netfilter.TProxyRoute{Mark: cfg.Intercept.FWMark, Table: cfg.Intercept.RouteTable, IPv6: out.Plan.IPv6}
 	wantRoute := cfg.Intercept.Mode == model.InterceptTProxy
 	if d.routeOn && (!wantRoute || newRoute != d.route) {
 		d.removeRouteLocked()
@@ -855,7 +871,7 @@ func (d *Daemon) applyLocked(ctx context.Context, cfg *model.Config) error {
 
 	// Mode changes retire the old prerouting chains. Keep recovery drops
 	// attached until the replacement can take over.
-	if hadPlan && d.plan.Mode != out.Plan.Mode {
+	if hadPlan && (d.plan.Mode != out.Plan.Mode || d.plan.IPv6 != out.Plan.IPv6) {
 		d.removeFirewall(d.planGuard != nil)
 	}
 	d.setFirewallPlan(out.Plan)
@@ -1021,12 +1037,13 @@ func (d *Daemon) watch(ctx context.Context) {
 	if ctx.Err() != nil || (!d.planOn && !d.planPending) {
 		return
 	}
-	if n := d.readNeighbors(d.cfg); d.neighborUpdatePending || !maps.Equal(n, d.neighbors) {
-		previous := d.neighbors
-		d.neighbors = n
+	n, a6 := d.readNeighbors(d.cfg), d.readAddresses6(d.cfg)
+	if d.neighborUpdatePending || !maps.Equal(n, d.neighbors) || !a6.equal(d.addrs6) {
+		previous, previous6 := d.neighbors, d.addrs6
+		d.neighbors, d.addrs6 = n, a6
 		out, err := d.compileLocked()
 		if err != nil {
-			d.neighbors = previous
+			d.neighbors, d.addrs6 = previous, previous6
 			d.neighborUpdatePending = true
 			d.log.Error("recompile", "err", err)
 			return
@@ -1034,6 +1051,9 @@ func (d *Daemon) watch(ctx context.Context) {
 		d.neighborUpdatePending = false
 		if !maps.Equal(previous, n) {
 			d.audit("watchdog", "Device addresses updated", "clients", "info", neighborsChange(previous, n))
+		}
+		if changed := neighbors6Change(previous6.neighbors, a6.neighbors); len(changed) > 0 {
+			d.log.Info("IPv6 device addresses updated", "devices", changed)
 		}
 		// Client addresses live in watched rule-set files, so sing-box can
 		// pick up changes without restarting.
@@ -1072,8 +1092,10 @@ func (d *Daemon) compileRuntimeLocked() (compile.Output, error) {
 }
 
 func (d *Daemon) runtimeCompileInputLocked(cfg *model.Config) compile.Input {
+	state, _ := d.ipv6State(cfg)
 	return compile.Input{
 		Config: cfg, Neighbors: d.neighbors, RuleSetDir: d.opt.RuleSetDir,
+		IPv6: state == IPv6On, Neighbors6: d.addrs6.neighbors, Prefixes6: d.addrs6.prefixes,
 		Subscriptions: d.subscriptionCompileInputLocked(),
 		ProviderRules: d.providerRulesLocked(),
 	}
@@ -1206,6 +1228,9 @@ type Status struct {
 	Failover map[string]FailoverInfo `json:"failover"`
 	// Health maps connection IDs to their latest probe results.
 	Health map[string]ConnHealth `json:"health"`
+	// IPv6 is on, off or unavailable; IPv6Reason explains unavailable.
+	IPv6       string `json:"ipv6"`
+	IPv6Reason string `json:"ipv6_reason,omitempty"`
 }
 
 // Status snapshots runtime health under d.mu and checks active firewall entry jumps.
@@ -1229,6 +1254,7 @@ func (d *Daemon) Status(ctx context.Context) Status {
 		st.DNS = d.dns.Addr()
 	}
 	st.Firewall = d.planOn && d.opt.Firewall.Healthy(ctx, d.plan)
+	st.IPv6, st.IPv6Reason = d.ipv6State(d.cfg)
 	st.GeoIP = d.geoInfoLocked()
 	st.ConnCountries = d.geo.conns
 	st.Failover, st.Health = d.failoverInfoLocked()
