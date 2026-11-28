@@ -15,7 +15,7 @@ func TestSchemaAndDNSPolicy(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if c.SchemaVersion != 2 {
+	if c.SchemaVersion != SchemaVersion {
 		t.Fatal(c.SchemaVersion)
 	}
 	c.DNS.Route = "connection"
@@ -36,16 +36,16 @@ func TestSchemaAndDNSPolicy(t *testing.T) {
 	}
 }
 
-// Files written by older releases keep loading as version 1; this release
-// writes version 2 and rejects versions it does not know.
-func TestSchemaVersionsOneAndTwoLoad(t *testing.T) {
-	for raw, want := range map[string]int{"schema_version: 1": 1, "schema_version: 2": 2} {
+// Files written by older releases keep loading as versions 1 and 2; this
+// release writes version 3 and rejects versions it does not know.
+func TestSchemaVersionsOneToThreeLoad(t *testing.T) {
+	for raw, want := range map[string]int{"schema_version: 1": 1, "schema_version: 2": 2, "schema_version: 3": 3} {
 		c, err := Parse([]byte(raw))
 		if err != nil || c.SchemaVersion != want {
 			t.Fatalf("Parse(%q) = %v, %v; want version %d", raw, c, err, want)
 		}
 	}
-	for _, raw := range []string{"schema_version: 3", "schema_version: -1"} {
+	for _, raw := range []string{"schema_version: 4", "schema_version: -1"} {
 		if _, err := Parse([]byte(raw)); err == nil || !strings.Contains(err.Error(), "schema_version") {
 			t.Fatalf("Parse(%q) error = %v", raw, err)
 		}

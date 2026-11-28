@@ -209,7 +209,8 @@ func TestParseRejectsRemovedSections(t *testing.T) {
 	for _, tc := range []struct{ name, raw, field string }{
 		{"filters", validYAML + "filters:\n  sources: []\n", "filters"},
 		{"local presets", validYAML + "local_presets:\n  - id: mine\n    name: Mine\n", "local_presets"},
-		{"group preset", preset, "preset"},
+		// The v0.10 provenance mapping cannot be read as a schema 3 preset ID.
+		{"group preset", preset, "cannot unmarshal !!map"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			if _, err := Parse([]byte(tc.raw)); err == nil || !strings.Contains(err.Error(), tc.field) {

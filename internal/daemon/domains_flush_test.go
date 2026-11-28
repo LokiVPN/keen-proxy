@@ -187,7 +187,7 @@ func TestApplyReclassifiesCachedProviderNames(t *testing.T) {
 	}
 
 	next := cfg.Clone()
-	own := model.Group{Name: "Own", Target: model.TargetDirect, Entries: []string{"selected.direct.example"}}
+	own := model.Group{ID: "own", Name: "Own", Target: model.TargetDirect, Entries: []string{"selected.direct.example"}}
 	next.Groups = append(next.Groups, own)
 	if err := d.Apply(t.Context(), next); err != nil {
 		t.Fatal(err)
@@ -242,7 +242,7 @@ func TestDNSCacheEvictionFollowsPublishedOwnLists(t *testing.T) {
 			d.opt.Firewall.Run = runner
 			now := time.Now()
 			d.domains = domaincache.New(func() time.Time { return now })
-			own := model.Group{Name: "Own", Target: model.TargetDirect, Entries: []string{"selected.direct.example"}}
+			own := model.Group{ID: "own", Name: "Own", Target: model.TargetDirect, Entries: []string{"selected.direct.example"}}
 			if tc.rollback {
 				cfg.Groups = append(cfg.Groups, own)
 			}

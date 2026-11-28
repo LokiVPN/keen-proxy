@@ -37,11 +37,11 @@ func TestApplyBacksUpV1BeforeFirstWrite(t *testing.T) {
 		t.Fatalf("backup mode: %v, %v", info, err)
 	}
 	saved, err := model.Load(path)
-	if err != nil || saved.SchemaVersion != 2 {
-		t.Fatalf("saved config = %+v, %v; want schema_version 2", saved, err)
+	if err != nil || saved.SchemaVersion != model.SchemaVersion {
+		t.Fatalf("saved config = %+v, %v; want the current schema_version", saved, err)
 	}
-	if got := d.Config().SchemaVersion; got != 2 {
-		t.Fatalf("applied schema_version %d, want 2", got)
+	if got := d.Config().SchemaVersion; got != model.SchemaVersion {
+		t.Fatalf("applied schema_version %d, want %d", got, model.SchemaVersion)
 	}
 
 	if err := d.Apply(context.Background(), d.Config()); err != nil {
@@ -50,6 +50,31 @@ func TestApplyBacksUpV1BeforeFirstWrite(t *testing.T) {
 	assertSavedBytes(t, backup, original)
 	if matches, err := filepath.Glob(filepath.Join(dir, "config.v1*")); err != nil || len(matches) != 1 {
 		t.Fatalf("backups after a second save = %v, %v", matches, err)
+	}
+}
+
+// A schema 2 file from 0.11 and 0.12 is kept as config.v2.yaml, next to an
+// earlier config.v1.yaml, so a rollback to either release finds its file.
+func TestApplyBacksUpV2BeforeFirstWrite(t *testing.T) {
+	cfg := withConnection(t)
+	cfg.SchemaVersion = 2
+	raw, err := cfg.Marshal()
+	if err != nil {
+		t.Fatal(err)
+	}
+	original := append([]byte("# saved by 0.12\n"), raw...)
+	d, path := startDaemonOn(t, original, nil)
+	dir := filepath.Dir(path)
+	if err := os.WriteFile(filepath.Join(dir, "config.v1.yaml"), []byte("schema_version: 1\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := d.Apply(context.Background(), d.Config()); err != nil {
+		t.Fatal(err)
+	}
+	assertSavedBytes(t, filepath.Join(dir, "config.v2.yaml"), original)
+	assertSavedBytes(t, filepath.Join(dir, "config.v1.yaml"), []byte("schema_version: 1\n"))
+	if saved, err := model.Load(path); err != nil || saved.SchemaVersion != model.SchemaVersion {
+		t.Fatalf("saved config = %+v, %v", saved, err)
 	}
 }
 
@@ -70,8 +95,8 @@ func TestApplySkipsBackupOfPlaceholderV1(t *testing.T) {
 			if matches, err := filepath.Glob(filepath.Join(filepath.Dir(path), "config.v1*")); err != nil || len(matches) != 0 {
 				t.Fatalf("placeholder backups = %v, %v", matches, err)
 			}
-			if saved, err := model.Load(path); err != nil || saved.SchemaVersion != 2 {
-				t.Fatalf("saved config = %+v, %v; want schema_version 2", saved, err)
+			if saved, err := model.Load(path); err != nil || saved.SchemaVersion != model.SchemaVersion {
+				t.Fatalf("saved config = %+v, %v; want the current schema_version", saved, err)
 			}
 		})
 	}
@@ -119,11 +144,11 @@ func TestBackupV1ConfigNeverReplacesAFile(t *testing.T) {
 		t.Fatal(err)
 	}
 	now := time.Unix(1700000000, 0)
-	got, err := backupV1Config(path, []byte("second\n"), now, slog.New(slog.DiscardHandler))
+	got, err := backupOlderConfig(path, []byte("second\n"), 1, now, slog.New(slog.DiscardHandler))
 	if want := filepath.Join(dir, "config.v1.1700000000.yaml"); err != nil || got != want {
 		t.Fatalf("backup = %q, %v; want %q", got, err, want)
 	}
-	if _, err := backupV1Config(path, []byte("third\n"), now, slog.New(slog.DiscardHandler)); err == nil {
+	if _, err := backupOlderConfig(path, []byte("third\n"), 1, now, slog.New(slog.DiscardHandler)); err == nil {
 		t.Fatal("a third backup in the same second replaced an existing file")
 	}
 	assertSavedBytes(t, first, []byte("first\n"))
@@ -235,8 +260,8 @@ func TestDirectorySyncUnsupportedIsAWarning(t *testing.T) {
 			} else if err != nil {
 				t.Fatalf("unsupported directory sync failed the save: %v", err)
 			}
-			if saved, err := model.Load(path); err != nil || saved.SchemaVersion != 2 {
-				t.Fatalf("saved config = %+v, %v; want schema_version 2", saved, err)
+			if saved, err := model.Load(path); err != nil || saved.SchemaVersion != model.SchemaVersion {
+				t.Fatalf("saved config = %+v, %v; want the current schema_version", saved, err)
 			}
 			if !d.configCurrent {
 				t.Fatal("daemon did not record the file as current")

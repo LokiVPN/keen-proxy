@@ -524,7 +524,7 @@ func (d *Daemon) applyConfigLocked(ctx context.Context, cfg *model.Config, save 
 
 // persistConfig saves cfg at ConfigPath while d.mu is held. Until the daemon
 // has saved the file once, it first keeps a file older releases read (see
-// keepV1Config); afterwards the file is known to be current and is not parsed
+// keepOlderConfig); afterwards the file is known to be current and is not parsed
 // again. The replaced bytes become config.yaml.previous.
 func (d *Daemon) persistConfig(cfg *model.Config, recovery bool) error {
 	raw, err := cfg.Marshal()
@@ -538,7 +538,7 @@ func (d *Daemon) persistConfig(cfg *model.Config, recovery bool) error {
 	}
 	if err == nil {
 		if !d.configCurrent {
-			backup, err := keepV1Config(d.opt.ConfigPath, previous, d.log)
+			backup, err := keepOlderConfig(d.opt.ConfigPath, previous, d.log)
 			if err != nil {
 				return err
 			}

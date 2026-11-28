@@ -6,6 +6,7 @@ import (
 	"crypto/sha256"
 	"fmt"
 	"io"
+	"maps"
 	"net"
 	"net/netip"
 	"net/url"
@@ -24,6 +25,9 @@ import (
 const (
 	TargetDirect = "direct"
 	TargetBlock  = "block"
+	// TargetVPN is a group target meaning the main connection of the policy
+	// that routes the traffic: its network's or device's own target.
+	TargetVPN = "vpn"
 )
 
 // Mode controls whether a source uses split routing, a full tunnel, or bypass.
@@ -76,6 +80,11 @@ type ProviderRulesSettings struct {
 	// Disabled holds rule keys. Keys the provider no longer sends stay valid,
 	// so a rule returning to the provider's lists stays off.
 	Disabled []string `yaml:"disabled,omitempty" json:"disabled,omitempty"`
+	// Overrides replaces the provider's action for a provider group, keyed by
+	// the group's action-independent key (see compile.ProviderRule.GroupKey),
+	// so the choice survives the provider moving the group between lists.
+	// Values are TargetVPN, TargetDirect or TargetBlock.
+	Overrides map[string]string `yaml:"overrides,omitempty" json:"overrides,omitempty"`
 }
 
 // ActiveProviderRules returns the settings that participate in routing.
@@ -129,6 +138,20 @@ func (c *Config) validateProviderRules(add func(string, ...any)) {
 	for i, key := range r.Disabled {
 		if key == "" || len(key) > MaxProviderRuleKey {
 			add("provider_rules.disabled[%d]: a key must have 1 to %d bytes", i, MaxProviderRuleKey)
+		}
+	}
+	if len(r.Overrides) > maxDisabledProviderRules {
+		add("provider_rules.overrides: at most %d groups", maxDisabledProviderRules)
+		return
+	}
+	for _, key := range slices.Sorted(maps.Keys(r.Overrides)) {
+		if key == "" || len(key) > MaxProviderRuleKey {
+			add("provider_rules.overrides: a key must have 1 to %d bytes", MaxProviderRuleKey)
+		}
+		switch target := r.Overrides[key]; target {
+		case TargetVPN, TargetDirect, TargetBlock:
+		default:
+			add("provider_rules.overrides[%s]: expected vpn, direct or block, got %q", key, target)
 		}
 	}
 }
@@ -340,9 +363,16 @@ type WGPeer struct {
 // target. Countries come from country databases and Categories from category
 // databases (labels such as RU-BLOCKED); Except negates their union.
 type Group struct {
-	Disabled   bool     `yaml:"disabled,omitempty" json:"disabled,omitempty"`
-	Name       string   `yaml:"name" json:"name"`
-	Target     string   `yaml:"target" json:"target"` // connection ID, direct, or block
+	// ID is stable and unique; Defaults derives it from Name when absent.
+	ID       string `yaml:"id,omitempty" json:"id,omitempty"`
+	Disabled bool   `yaml:"disabled,omitempty" json:"disabled,omitempty"`
+	Name     string `yaml:"name" json:"name"`
+	// Target is a connection ID, a managed subscription target, direct,
+	// block, or vpn (the routing policy's own target).
+	Target string `yaml:"target" json:"target"`
+	// Preset references a bundled catalog preset whose entries the group
+	// includes; Entries then holds the user's additions.
+	Preset     string   `yaml:"preset,omitempty" json:"preset,omitempty"`
 	Entries    []string `yaml:"entries,omitempty" json:"entries"`
 	Countries  []string `yaml:"countries,omitempty" json:"countries,omitempty"`   // uppercase ISO country codes
 	Categories []string `yaml:"categories,omitempty" json:"categories,omitempty"` // uppercase category labels
@@ -423,6 +453,7 @@ func (c *Config) Defaults() {
 		c.SchemaVersion = SchemaVersion
 	}
 	c.GeoIP.defaults()
+	c.assignGroupIDs()
 	for i := range c.Groups {
 		g := &c.Groups[i]
 		for _, labels := range [...][]string{g.Countries, g.Categories, g.DisabledCountries, g.DisabledCategories} {
@@ -610,9 +641,16 @@ func (c *Config) Validate() error {
 		}
 	}
 
+	c.validateGroupIdentity(add)
+	vpnGroups := false
 	for i, g := range c.Groups {
 		where := fmt.Sprintf("groups[%d] %q", i, g.Name)
-		target(where, g.Target, false)
+		if g.Target == TargetVPN {
+			vpnGroups = vpnGroups || !g.Disabled
+		} else {
+			target(where, g.Target, false)
+		}
+		c.validatePreset(where, g, add)
 		if g.IsGeo() && len(g.Entries) > 0 {
 			add("%s: entries and countries or categories must be in separate groups", where)
 		}
@@ -646,6 +684,7 @@ func (c *Config) Validate() error {
 	// Provider proxy rules and the profile default go to the policy target;
 	// without one they would go direct without saying so.
 	const splitNeedsTarget = "split mode needs a target while provider_rules is set"
+	const splitNeedsVPNTarget = "split mode needs a target while a group goes through the vpn target"
 	providerRulesActive := c.ActiveProviderRules() != nil
 	var prefixes []netip.Prefix // of c.Networks, invalid ones as the zero prefix
 	for i, n := range c.Networks {
@@ -673,6 +712,9 @@ func (c *Config) Validate() error {
 		if n.Mode == ModeSplit && n.Target == "" && providerRulesActive {
 			add("%s: %s", where, splitNeedsTarget)
 		}
+		if n.Mode == ModeSplit && n.Target == "" && vpnGroups {
+			add("%s: %s", where, splitNeedsVPNTarget)
+		}
 	}
 	macs := map[string]bool{}
 	for i, cl := range c.Clients {
@@ -699,9 +741,13 @@ func (c *Config) Validate() error {
 		// network holding its address, as routing does. A device known only
 		// by its MAC address gets that address at run time, so it cannot be
 		// checked here; the documentation asks for its own target.
-		if ip, err := netip.ParseAddr(cl.IP); err == nil && cl.Mode == ModeSplit && cl.Target == "" && providerRulesActive {
+		if ip, err := netip.ParseAddr(cl.IP); err == nil && cl.Mode == ModeSplit && cl.Target == "" && (providerRulesActive || vpnGroups) {
 			if i := slices.IndexFunc(prefixes, func(p netip.Prefix) bool { return p.Contains(ip) }); i < 0 || c.Networks[i].Target == "" {
-				add("%s: %s; its address is in no network with one", where, splitNeedsTarget)
+				reason := splitNeedsTarget
+				if !providerRulesActive {
+					reason = splitNeedsVPNTarget
+				}
+				add("%s: %s; its address is in no network with one", where, reason)
 			}
 		}
 	}
@@ -827,6 +873,9 @@ func Parse(raw []byte) (*Config, error) {
 	var extra any
 	if err := dec.Decode(&extra); err != io.EOF {
 		return nil, fmt.Errorf("expected exactly one YAML document")
+	}
+	if c.SchemaVersion < SchemaVersion {
+		c.migrateGroups()
 	}
 	c.Defaults()
 	if err := c.Validate(); err != nil {
