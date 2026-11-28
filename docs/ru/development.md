@@ -259,9 +259,51 @@ ssh -p 222 -L 8086:127.0.0.1:8086 root@ROUTER
 # затем откройте http://127.0.0.1:8086
 ```
 
-В OpenWrt и других системах без KeeneticOS вход выключен, поэтому панель
-доступна только через такой туннель. См.
+В OpenWrt и других системах без KeeneticOS вход через KeeneticOS выключен.
+Без LuCI панель доступна только через такой туннель. См.
 [восстановление доступа к панели](troubleshooting.md#recover-access).
+
+### Прокси LuCI { #luci-relay }
+
+Файлы LuCI лежат в `tools/luci-app-keenproxy/`. Каталог `root/` ставится как
+есть: меню (`/usr/share/luci/menu.d/luci-app-keenproxy.json`, узел
+`admin/services/keenproxy`) и группа ACL `luci-app-keenproxy`
+(`/usr/share/rpcd/acl.d/`). `ucode/controller/keenproxy.uc` ставится в
+`/usr/share/ucode/luci/controller/keenproxy.uc`, а
+`ucode/template/keenproxy.ut` — в `/usr/share/ucode/luci/template/keenproxy.ut`.
+Пакет зависит от `luci-base`, `ucode-mod-socket` и `keenproxy`.
+
+LuCI проверяет вход браузера и ACL до вызова контроллера. Контроллер
+пересылает запросы `GET`, `HEAD` и `POST` ниже `admin/services/keenproxy` на
+`127.0.0.1:8086` по HTTP/1.0 с исходным телом. Вкладка `overview`
+соответствует `/`; `/api` не пересылается никогда. `POST`, чей `Origin`
+указывает на другой хост, отклоняется — в дополнение к cookie сеанса LuCI с
+`SameSite=strict`. Демону передаются только cookie `keenproxy_*`.
+Контроллер добавляет:
+
+| Заголовок | Значение |
+| --- | --- |
+| `X-KeenProxy-LuCI-Secret` | Содержимое файла, доступного только root, из `KEENPROXY_LUCI_SECRET_FILE` (`/var/run/keenproxy/luci.secret`). Демон записывает новый секрет с правами `0600` при запуске. |
+| `X-KeenProxy-LuCI-Role` | `write` или `read`, если LuCI помечает узел для сеанса как только для чтения. |
+| `X-KeenProxy-LuCI-User`, `X-KeenProxy-LuCI-Session` | Имя пользователя LuCI и идентификатор сеанса. Демон хранит только хеш идентификатора, чтобы привязать черновики. |
+| `X-KeenProxy-LuCI-Base` | Префикс страниц, например `/cgi-bin/luci/admin/services/keenproxy`. |
+| `Accept-Language` | Язык LuCI. |
+
+Демон учитывает эти заголовки только в [доверенном запросе с loopback](#control-api).
+Запрос с ними, но с неверным или отсутствующим секретом, ролью кроме
+`read`/`write`, небезопасным префиксом или путём под `/api` получает `403`;
+роль `read` не может изменять настройки. Обычные запросы с loopback без этих
+заголовков сохраняют права управления, поэтому прокси может только сузить их.
+
+Страницы, пересланные из LuCI, выводятся без обёртки документа, шапки,
+вкладок и выхода, подключают `static/luci.css` вместо `static/style.css` и
+получают префикс LuCI в адресах страниц в атрибутах `href`, `action`,
+`formaction`, `src` и `data-fragment` и в заголовке `Location` перенаправлений.
+Шаблоны должны по-прежнему писать адреса страниц как `/path`. Полная страница
+отдаёт `X-KeenProxy-Frame: page`, и контроллер оборачивает её в шапку и подвал
+LuCI; фрагменты, ресурсы, скачивания и перенаправления проходят без изменений.
+Кнопки и уведомления несут классы LuCI `cbi-button-*` и `alert-message`,
+которые оформляет только тема LuCI.
 
 ## Управляющий API { #control-api }
 

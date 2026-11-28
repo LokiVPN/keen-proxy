@@ -174,11 +174,13 @@ function action_proxy() {
 	if (path == null || !(method in [ 'GET', 'HEAD', 'POST' ]))
 		return render_error(403, _('This KeenProxy address is not available in LuCI.'));
 
-	// Browsers send Sec-Fetch-Site on every request; LuCI's SameSite=strict
-	// session cookie already keeps other sites out, this refuses the rest.
-	let site = http.getenv('HTTP_SEC_FETCH_SITE');
+	// LuCI's SameSite=strict session cookie already keeps other sites out;
+	// a browser Origin that names another host is refused as well. uhttpd
+	// passes Origin but not Sec-Fetch-Site to LuCI.
+	let origin = http.getenv('HTTP_ORIGIN');
 
-	if (method == 'POST' && site != null && !(site in [ 'same-origin', 'none' ]))
+	if (method == 'POST' && origin != null &&
+	    replace(origin, /^[A-Za-z][A-Za-z0-9+.-]*:\/\//, '') != http.getenv('HTTP_HOST'))
 		return render_error(403, _('Cross-site request refused.'));
 
 	let secret = trim(readfile(SECRET_FILE) ?? '');

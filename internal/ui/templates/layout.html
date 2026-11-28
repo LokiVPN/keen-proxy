@@ -1,6 +1,6 @@
 {{define "page-start"}}{{if .LuCI}}<div class="kp-luci" data-kp-base="{{.LuCI}}">
-  <link rel="stylesheet" href="/static/luci.css">
-  {{if .SignedIn}}<script src="/static/app.js" defer></script>{{end}}
+  <link rel="stylesheet" href="/static/luci.css?v={{.AssetVersion}}">
+  {{if .SignedIn}}<script src="/static/app.js?v={{.AssetVersion}}" defer></script>{{end}}
   <div class="kp-page">
       {{if .ViewOnly}}{{template "view-note" .}}{{end}}
 {{else}}<!doctype html>
@@ -9,8 +9,8 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>{{.Title}}{{if ne .Title "KeenProxy"}} · KeenProxy{{end}}</title>
-  <link rel="stylesheet" href="/static/style.css">
-  {{if .SignedIn}}<script src="/static/app.js" defer></script>{{end}}
+  <link rel="stylesheet" href="/static/style.css?v={{.AssetVersion}}">
+  {{if .SignedIn}}<script src="/static/app.js?v={{.AssetVersion}}" defer></script>{{end}}
 </head>
 <body class="kp">
   {{template "header" .}}

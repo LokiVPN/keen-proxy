@@ -12,18 +12,6 @@
 			]
 		}
 	},
-	"admin/services/keenproxy/*": {
-		"action": {
-			"type": "function",
-			"module": "luci.controller.keenproxy",
-			"function": "action_proxy"
-		},
-		"depends": {
-			"acl": [
-				"luci-app-keenproxy"
-			]
-		}
-	},
 	"admin/services/keenproxy/overview": {
 		"title": "Overview",
 		"order": 10,
@@ -98,6 +86,62 @@
 		}
 	},
 	"admin/services/keenproxy/diagnostics/*": {
+		"action": {
+			"type": "function",
+			"module": "luci.controller.keenproxy",
+			"function": "action_proxy"
+		}
+	},
+	"admin/services/keenproxy/setup": {
+		"action": {
+			"type": "function",
+			"module": "luci.controller.keenproxy",
+			"function": "action_proxy"
+		}
+	},
+	"admin/services/keenproxy/setup/*": {
+		"action": {
+			"type": "function",
+			"module": "luci.controller.keenproxy",
+			"function": "action_proxy"
+		}
+	},
+	"admin/services/keenproxy/fragments": {
+		"action": {
+			"type": "function",
+			"module": "luci.controller.keenproxy",
+			"function": "action_proxy"
+		}
+	},
+	"admin/services/keenproxy/fragments/*": {
+		"action": {
+			"type": "function",
+			"module": "luci.controller.keenproxy",
+			"function": "action_proxy"
+		}
+	},
+	"admin/services/keenproxy/updates": {
+		"action": {
+			"type": "function",
+			"module": "luci.controller.keenproxy",
+			"function": "action_proxy"
+		}
+	},
+	"admin/services/keenproxy/updates/*": {
+		"action": {
+			"type": "function",
+			"module": "luci.controller.keenproxy",
+			"function": "action_proxy"
+		}
+	},
+	"admin/services/keenproxy/static": {
+		"action": {
+			"type": "function",
+			"module": "luci.controller.keenproxy",
+			"function": "action_proxy"
+		}
+	},
+	"admin/services/keenproxy/static/*": {
 		"action": {
 			"type": "function",
 			"module": "luci.controller.keenproxy",

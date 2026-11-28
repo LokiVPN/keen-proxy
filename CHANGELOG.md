@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Show KeenProxy inside LuCI on OpenWrt (`luci-app-keenproxy`): **Services → KeenProxy** opens every page, including routing groups, the preset catalog, **Check an address** and **Configuration**, in the LuCI menu, language and theme, with light and dark modes and phone widths. LuCI sign-in and its `luci-app-keenproxy` read/write access decide who views and who manages; the SSH tunnel keeps working.
+
 ## 0.13.1
 
 - Never pick a link-local address (169.254.x, fe80::) for a device. When the router sees several addresses for one device, KeenProxy prefers the one inside a policy network. A Windows computer with an APIPA address beside its DHCP lease no longer appears outside the home network, and its VPN switch works again.

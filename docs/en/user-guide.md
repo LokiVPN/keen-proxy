@@ -14,7 +14,21 @@
 
 If your session expires, follow **Sign in to KeeneticOS** and reopen KeenProxy. **Sign out** ends the router session. KeenProxy follows your browser's preferred language (Russian or English) and your system's light or dark preference. On phones, swipe the tab bar sideways to see all five tabs.
 
-If the sign-in check is unavailable or your installation runs on OpenWrt, use [SSH tunnel access](#ssh-tunnel).
+If the sign-in check is unavailable, use [SSH tunnel access](#ssh-tunnel).
+
+### OpenWrt: LuCI { #openwrt-luci }
+
+With the `luci-app-keenproxy` package installed, open the router's LuCI web interface and choose **Services → KeenProxy**. LuCI handles sign-in, sign-out, the menu and the theme. KeenProxy pages appear inside it in the LuCI language (Russian or English; other languages show English) and follow the selected theme, including dark mode and phone widths. The tabs use LuCI's own names, so **Connections** may read differently from the KeenProxy page headings.
+
+| LuCI access to `luci-app-keenproxy` | Access |
+| --- | --- |
+| `write` (root and full administrators) | Manage settings, run checks, download support reports and control updates. |
+| `read` only | View pages and status. Settings and management actions are disabled, and connection credentials stay hidden. |
+| None | The menu item is hidden and LuCI refuses the page. |
+
+To give another LuCI user read-only access, list `luci-app-keenproxy` under `read` (not `write`) in that user's `rpcd` login section, for example `uci add_list rpcd.USER.read='luci-app-keenproxy'`, then `uci commit rpcd` and `/etc/init.d/rpcd reload`.
+
+If the page reports that KeenProxy is not running, start the service with `/etc/init.d/keenproxy start` and reload the page. LuCI reaches the service on `127.0.0.1:8086`, so keep `api.listen` on port `8086` and include loopback (the default `[::]:8086` does). Without LuCI, use [SSH tunnel access](#ssh-tunnel).
 
 <a name="first-run"></a>
 

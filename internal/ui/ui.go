@@ -8,8 +8,10 @@ import (
 	"embed"
 	"fmt"
 	"io/fs"
+	"maps"
 	"net/http"
 	"path"
+	"slices"
 	"time"
 )
 
@@ -166,6 +168,17 @@ type asset struct {
 }
 
 var assets = loadAssets()
+
+// assetVersion changes with any embedded asset. Pages append it to asset
+// URLs so a browser holding the hour-long cached copy loads a new release's
+// files at once.
+var assetVersion = func() string {
+	sum := sha256.New()
+	for _, name := range slices.Sorted(maps.Keys(assets)) {
+		sum.Write([]byte(assets[name].etag))
+	}
+	return fmt.Sprintf("%x", sum.Sum(nil))[:12]
+}()
 
 // loadAssets computes validators once for the immutable embedded files.
 func loadAssets() map[string]asset {

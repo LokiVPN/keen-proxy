@@ -259,9 +259,50 @@ ssh -p 222 -L 8086:127.0.0.1:8086 root@ROUTER
 # then open http://127.0.0.1:8086
 ```
 
-On OpenWrt and other non-Keenetic systems sign-in is off, so the panel is
-reachable only through such a tunnel. See
+On OpenWrt and other non-Keenetic systems KeeneticOS sign-in is off. Without
+LuCI the panel is reachable only through such a tunnel. See
 [recovering panel access](troubleshooting.md#recover-access).
+
+### LuCI relay { #luci-relay }
+
+`tools/luci-app-keenproxy/` holds the LuCI files. `root/` installs as is:
+the menu (`/usr/share/luci/menu.d/luci-app-keenproxy.json`, node
+`admin/services/keenproxy`) and the ACL group `luci-app-keenproxy`
+(`/usr/share/rpcd/acl.d/`). `ucode/controller/keenproxy.uc` installs as
+`/usr/share/ucode/luci/controller/keenproxy.uc` and
+`ucode/template/keenproxy.ut` as `/usr/share/ucode/luci/template/keenproxy.ut`.
+The package depends on `luci-base`, `ucode-mod-socket` and `keenproxy`.
+
+LuCI authenticates the browser and resolves the ACL before it calls the
+controller. The controller forwards `GET`, `HEAD` and `POST` requests below
+`admin/services/keenproxy` to `127.0.0.1:8086` over HTTP/1.0 with the raw
+body. The `overview` tab maps to `/`; `/api` is never forwarded. A `POST`
+whose `Origin` names another host is refused, in addition to LuCI's
+`SameSite=strict` session cookie. Only `keenproxy_*` cookies reach the daemon.
+The controller adds:
+
+| Header | Value |
+| --- | --- |
+| `X-KeenProxy-LuCI-Secret` | Contents of the root-only file named by `KEENPROXY_LUCI_SECRET_FILE` (`/var/run/keenproxy/luci.secret`). The daemon writes a new secret with mode `0600` at startup. |
+| `X-KeenProxy-LuCI-Role` | `write`, or `read` when LuCI marks the node read-only for the session. |
+| `X-KeenProxy-LuCI-User`, `X-KeenProxy-LuCI-Session` | LuCI user name and session ID. The daemon keeps only a hash of the session ID to bind drafts. |
+| `X-KeenProxy-LuCI-Base` | Page prefix, for example `/cgi-bin/luci/admin/services/keenproxy`. |
+| `Accept-Language` | LuCI language. |
+
+The daemon honours these headers only from a [trusted loopback](#control-api)
+request. A request that carries them with a wrong or missing secret, a role
+other than `read`/`write`, an unsafe prefix, or a path under `/api` gets
+`403`; `read` cannot write. Plain loopback requests without the headers
+keep management access, so the relay can only narrow it.
+
+Pages relayed from LuCI omit the document wrapper, header, tabs and sign-out,
+load `static/luci.css` instead of `static/style.css`, and prefix page URLs in
+`href`, `action`, `formaction`, `src` and `data-fragment` attributes and
+redirect `Location` headers with the LuCI base. Templates must keep writing
+page URLs as `/path`. A full page sets `X-KeenProxy-Frame: page`, and the
+controller wraps it in the LuCI header and footer; fragments, assets,
+downloads and redirects pass through. Buttons and notes carry LuCI
+`cbi-button-*` and `alert-message` classes, which only the LuCI theme styles.
 
 ## Control API { #control-api }
 

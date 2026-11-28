@@ -29,6 +29,7 @@ var tabs = []pageTab{
 type pageData struct {
 	Lang, Title, Message    string
 	LuCI                    string // LuCI page prefix; empty for the standalone panel
+	AssetVersion            string
 	User, Origin, DirectURL string
 	ActiveTab, Flash        string
 	Text                    map[string]string
@@ -62,7 +63,7 @@ func (opts Options) pageData(r *http.Request) pageData {
 		Lang: lang, Text: translations[lang],
 		Origin: opts.KeeneticOrigin, DirectURL: opts.DirectURL,
 		User: opts.requestUser(r), Tabs: tabs, ActiveTab: r.URL.Path,
-		LuCI: opts.luciBase(r),
+		LuCI: opts.luciBase(r), AssetVersion: assetVersion,
 	}
 	if data.LuCI != "" {
 		// LuCI owns sign-in, sign-out and the account menu.

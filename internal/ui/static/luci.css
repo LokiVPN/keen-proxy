@@ -46,7 +46,24 @@
 .kp-luci .caut-t, .kp-luci .grp-flag { color: var(--kp-warn); }
 .kp-luci .warn-t, .kp-luci .grp-flag.bad, .kp-luci .setup-error,
 .kp-luci .detail-field-error, .kp-luci .wizard-field-error, .kp-luci .routing-errors { color: var(--kp-bad); }
+/* Text-style actions: themes style every button, so undo that here. */
+.kp-luci .linkbtn {
+  min-height: 0;
+  padding: 0;
+  border: 0;
+  background: none;
+  box-shadow: none;
+  color: var(--kp-accent);
+  font: inherit;
+  line-height: inherit;
+  cursor: pointer;
+}
+.kp-luci .linkbtn:hover:not(:disabled) { text-decoration: underline; }
+.kp-luci .linkbtn:disabled { color: var(--kp-muted); cursor: not-allowed; }
 .kp-luci .center { max-width: 560px; margin: 32px auto 0; }
+
+.kp-luci :is(.setup-submit, .setup-check, .setup-result-message, .setup-hwid, .setup-error) { margin-top: 12px; }
+.kp-luci .setup-rules { display: grid; gap: 6px; margin: 8px 0 0; padding: 0; list-style: none; }
 
 /* Layout rows */
 .kp-luci :is(.title-row, .prov, .row-btns, .actions, .overview-switch, .overview-status,
@@ -86,8 +103,19 @@
 /* Fields: label above the control, LuCI widgets inside. */
 .kp-luci .fld { max-width: 560px; margin-top: 16px; }
 .kp-luci .fld > label { display: block; margin-bottom: 4px; font-weight: bold; }
-.kp-luci .fld :is(input:not([type="checkbox"], [type="radio"]), select, textarea) { box-sizing: border-box; width: 100%; max-width: 100%; }
+.kp-luci .fld :is(input:not([type="checkbox"], [type="radio"]), select, textarea) { box-sizing: border-box; width: 100%; min-width: 0; max-width: 100%; }
 .kp-luci .fld textarea { min-height: 112px; resize: vertical; }
+/* Some themes style only text and password inputs. */
+.kp-luci input:is([type="url"], [type="time"], [type="search"]) {
+  box-sizing: border-box;
+  min-height: 2.2em;
+  padding: 4px 8px;
+  border: 1px solid var(--kp-line);
+  border-radius: 3px;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+}
 .kp-luci textarea.mono, .kp-luci .fld textarea.mono { font-family: var(--kp-mono); }
 .kp-luci [aria-invalid="true"] { border-color: var(--kp-bad) !important; }
 .kp-luci :is(.routing-fields, .routing-modes, .devices-fields, .wizard-fields) { min-width: 0; margin: 0; padding: 0; border: 0; }
@@ -155,6 +183,8 @@
 .kp-luci .dev-ip, .kp-luci .res-inline { display: none; }
 .kp-luci .device-detail { display: block; }
 .kp-luci .devices-table tr:not(:has(input[name="full"]:checked)) .device-full-note { display: none; }
+.kp-luci .chk-steps :is(th, td):first-child { width: 36px; text-align: right; color: var(--kp-muted); }
+.kp-luci .chk-steps :is(th, td):nth-child(3) { width: 30%; }
 .kp-luci .chk-steps tr.hit td { background: var(--kp-subtle); font-weight: bold; }
 .kp-luci .chk-steps tr.skip td { color: var(--kp-muted); }
 .kp-luci .chk-result { margin-top: 24px; padding: 16px; border: 1px solid var(--kp-line); border-radius: 4px; max-width: 860px; }

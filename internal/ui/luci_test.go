@@ -1,9 +1,11 @@
 package ui
 
 import (
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"os"
 	"regexp"
 	"strings"
 	"testing"
@@ -30,7 +32,29 @@ func outsidePrefix(body string) string {
 	return ""
 }
 
+// luciMenuNodes lists the first path segments that the LuCI menu routes to
+// the proxy; LuCI answers 404 for any other segment.
+func luciMenuNodes(t *testing.T) map[string]bool {
+	t.Helper()
+	raw, err := os.ReadFile("../../tools/luci-app-keenproxy/root/usr/share/luci/menu.d/luci-app-keenproxy.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var menu map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &menu); err != nil {
+		t.Fatal(err)
+	}
+	nodes := map[string]bool{"": true}
+	for path := range menu {
+		if rest, ok := strings.CutPrefix(path, "admin/services/keenproxy/"); ok {
+			nodes[strings.SplitN(rest, "/", 2)[0]] = true
+		}
+	}
+	return nodes
+}
+
 func TestLuCIPagesRenderInsideTheLuCIFrame(t *testing.T) {
+	nodes := luciMenuNodes(t)
 	overview := New(newOverviewFixture(), luciTestOptions(RoleManage))
 	routing := New(newRoutingFixture(), luciTestOptions(RoleManage))
 	diagnostics := New(&diagnosticsFixture{}, luciTestOptions(RoleManage))
@@ -56,9 +80,15 @@ func TestLuCIPagesRenderInsideTheLuCIFrame(t *testing.T) {
 				strings.Contains(body, "/api/logout") || strings.Contains(body, "KeeneticOS</a>") {
 				t.Fatal("LuCI owns the document, tabs, sign-out and the router link")
 			}
-			assertContains(t, body, `href="`+testLuCIBase+`/static/luci.css"`, `src="`+testLuCIBase+`/static/app.js"`)
+			assertContains(t, body, `href="`+testLuCIBase+`/static/luci.css?v=`+assetVersion+`"`, `src="`+testLuCIBase+`/static/app.js?v=`)
 			if m := outsidePrefix(body); m != "" {
 				t.Fatalf("URL outside the LuCI prefix: %s", m)
+			}
+			for _, m := range pageURL.FindAllStringSubmatch(body, -1) {
+				rest := strings.TrimPrefix(m[1], testLuCIBase+"/")
+				if segment := strings.SplitN(strings.SplitN(rest, "?", 2)[0], "/", 2)[0]; !nodes[segment] {
+					t.Errorf("%s has no LuCI menu node", m[1])
+				}
 			}
 		})
 	}
@@ -91,7 +121,7 @@ func TestStandalonePagesIgnoreTheLuCIFrame(t *testing.T) {
 	if w.Header().Get(luciFrameHeader) != "" || strings.Contains(w.Body.String(), "kp-luci") {
 		t.Fatal("standalone page rendered the LuCI variant")
 	}
-	assertContains(t, w.Body.String(), `href="/static/style.css"`, `class="tabs"`)
+	assertContains(t, w.Body.String(), `href="/static/style.css?v=`+assetVersion+`"`, `class="tabs"`)
 }
 
 func TestLuCIAccessErrorRendersInsideTheFrame(t *testing.T) {
