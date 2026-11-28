@@ -84,7 +84,7 @@ func TestFetchShareListAndMetadata(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			provider := tlsProvider(t, func(w http.ResponseWriter, r *http.Request) {
-				if r.Method != http.MethodGet || !strings.Contains(r.UserAgent(), "KeenProxy") || !strings.Contains(r.Header.Get("Accept"), "text/plain") {
+				if r.Method != http.MethodGet || r.UserAgent() != subscription.UserAgent() || !strings.Contains(r.Header.Get("Accept"), "text/plain") {
 					t.Error("subscription GET did not ask for a share-list response")
 				}
 				w.Header().Set("Profile-Title", "base64:"+base64.StdEncoding.EncodeToString([]byte("Example \u2764")))

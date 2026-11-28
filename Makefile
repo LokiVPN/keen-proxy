@@ -6,6 +6,7 @@ LDFLAGS := -s -w -buildid=
 ifneq ($(RELEASE_VERSION),)
 LDFLAGS += -X github.com/ordo-systems/keen-proxy/internal/api.releaseVersion=$(RELEASE_VERSION)
 LDFLAGS += -X github.com/ordo-systems/keen-proxy/internal/api.releaseRevision=$(RELEASE_REVISION)
+LDFLAGS += -X github.com/ordo-systems/keen-proxy/internal/subscription.releaseVersion=$(RELEASE_VERSION)
 endif
 
 # Use the compiler pinned by go.mod, not whichever Go is on PATH.
