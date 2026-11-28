@@ -6,6 +6,7 @@ import (
 	"html/template"
 	"net/http"
 	"regexp"
+	"strconv"
 	"strings"
 )
 
@@ -120,6 +121,7 @@ func render(w http.ResponseWriter, r *http.Request, status int, name string, dat
 		page = luciURLs.ReplaceAll(page, []byte("${1}"+data.LuCI+"/${2}"))
 	}
 	h.Set("Content-Type", "text/html; charset=utf-8")
+	h.Set("Content-Length", strconv.Itoa(len(page)))
 	w.WriteHeader(status)
 	if r.Method != http.MethodHead {
 		_, _ = w.Write(page)
@@ -145,6 +147,10 @@ type luciRedirects struct {
 	http.ResponseWriter
 	base string
 }
+
+// Unwrap lets http.ResponseController reach the connection, for example
+// for the support archive's write deadline.
+func (w luciRedirects) Unwrap() http.ResponseWriter { return w.ResponseWriter }
 
 func (w luciRedirects) WriteHeader(status int) {
 	if loc := w.Header().Get("Location"); strings.HasPrefix(loc, "/") && !strings.HasPrefix(loc, "//") {

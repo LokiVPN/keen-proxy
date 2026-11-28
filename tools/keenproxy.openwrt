@@ -80,9 +80,10 @@ start_service() {
         -rule-sets "$keenproxy_root/var/lib/keenproxy/rule-sets" \
         -iptables "$keenproxy_root/usr/sbin/iptables" \
         -iptables-restore "$keenproxy_root/usr/sbin/iptables-restore"
-    # luci-app-keenproxy reads this root-only secret to relay LuCI sessions.
+    # luci-app-keenproxy relays LuCI pages through this socket; the daemon
+    # keeps its directory private to root.
     set -- "KEENPROXY_STARTUP_STATE_FILE=$keenproxy_startup_state" \
-        "KEENPROXY_LUCI_SECRET_FILE=$keenproxy_state/luci.secret"
+        "KEENPROXY_LUCI_SOCKET=$keenproxy_state/luci/relay.sock"
     if [ -r "$keenproxy_root/etc/ssl/certs/ca-certificates.crt" ]; then
         set -- "$@" "SSL_CERT_FILE=$keenproxy_root/etc/ssl/certs/ca-certificates.crt"
     fi
@@ -132,7 +133,7 @@ service_stopped() {
         echo 'KeenProxy: process did not stop cleanly' >&2
         return 1
     fi
-    rm -f "$keenproxy_startup_state"
+    rm -f "$keenproxy_startup_state" "$keenproxy_state/luci/relay.sock"
 }
 
 # Lock before rc.common loads procd.sh and takes its flock. Taking this lock

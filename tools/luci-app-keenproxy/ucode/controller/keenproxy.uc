@@ -1,42 +1,70 @@
 // SPDX-License-Identifier: GPL-3.0-only
 //
-// LuCI proxy for the KeenProxy management pages.
+// LuCI relay for the KeenProxy management pages.
 //
 // LuCI authenticates the browser and checks the luci-app-keenproxy ACL before
-// it calls action_proxy. The proxy forwards the request to the daemon on
-// loopback with the resolved role and a root-only secret, and wraps full pages
-// in the active LuCI theme. The daemon renders every page; this file only
-// relays bytes.
+// it calls action_proxy. The relay forwards the request to the daemon over a
+// Unix socket in a private root directory, adds the role LuCI resolved, and
+// wraps full pages in the active LuCI theme. The daemon renders every page;
+// this file only validates and relays bytes.
 
 'use strict';
 
 import * as socket from 'socket';
-import { readfile } from 'fs';
+import { lstat } from 'fs';
 
-const DAEMON_HOST = '127.0.0.1';
-// ponytail: fixed port matching the default api.listen; read api.listen from
-// config.yaml if operators start moving the panel port.
-const DAEMON_PORT = '8086';
-const SECRET_FILE = '/var/run/keenproxy/luci.secret';
-const TIMEOUT_MS = 60000;
-const MAX_BODY = 8 * 1024 * 1024;
+const RUN_DIR = '/var/run/keenproxy';
+const RELAY_DIR = RUN_DIR + '/luci';
+const RELAY_SOCKET = RELAY_DIR + '/relay.sock';
+
+// uhttpd ends a script after 60 s without output; give up on the daemon first.
+const TIMEOUT_S = 55;
+const MAX_BODY = 8 * 1024 * 1024;	// request bodies (configuration uploads)
+const MAX_HEAD = 64 * 1024;		// response status line and headers
+const MAX_PAGE = 4 * 1024 * 1024;	// HTML pages wrapped in the theme
+const MAX_DOWNLOAD = 32 * 1024 * 1024;	// archives without a declared length
+
+// The daemon's first path segments; LuCI routes nothing else here.
+const SEGMENTS = [ '', 'overview', 'routing', 'devices', 'connections', 'diagnostics',
+	'setup', 'fragments', 'updates', 'static' ];
 
 // Response headers the browser may see. Everything else stays between the
-// proxy and the daemon.
+// relay and the daemon.
 const PASS_HEADERS = [
 	'cache-control', 'content-disposition', 'content-language', 'content-type',
 	'etag', 'last-modified', 'location', 'set-cookie', 'vary'
 ];
 
-// The daemon keeps its own cookies (flash messages) under the keenproxy_ prefix.
-// LuCI session cookies never leave LuCI.
+const NOT_RUNNING = 'KeenProxy is not running or does not accept LuCI requests. Start the service and reload the page.';
+
+// Header values and request targets travel into a raw HTTP request. Accept
+// printable ASCII only: a control byte such as a bare LF, which some uhttpd
+// releases pass through, would otherwise start a header of its own.
+function printable(v) {
+	return type(v) == 'string' && match(v, /^[\x20-\x7e]*$/) != null;
+}
+
+// The relay directory must be root's alone, so no other user can have
+// placed a listener there or can read what LuCI sends.
+function trusted_relay() {
+	let run = lstat(RUN_DIR), dir = lstat(RELAY_DIR), sock = lstat(RELAY_SOCKET);
+
+	return run?.type == 'directory' && run.uid == 0 && !run.perm.group_write && !run.perm.other_write &&
+		dir?.type == 'directory' && dir.uid == 0 &&
+		!dir.perm.group_read && !dir.perm.group_write && !dir.perm.group_exec &&
+		!dir.perm.other_read && !dir.perm.other_write && !dir.perm.other_exec &&
+		sock?.type == 'socket' && sock.uid == 0;
+}
+
+// The daemon keeps its own cookies (flash messages) under the keenproxy_
+// prefix. LuCI session cookies never leave LuCI.
 function daemon_cookies(header) {
 	let out = [];
 
 	for (let part in split(header ?? '', ';')) {
 		part = trim(part);
 
-		if (index(part, 'keenproxy_') == 0)
+		if (match(part, /^keenproxy_[A-Za-z0-9_]+=[A-Za-z0-9._~%+\/=-]*$/))
 			push(out, part);
 	}
 
@@ -44,40 +72,47 @@ function daemon_cookies(header) {
 }
 
 // Map the LuCI request URI to a daemon path. The overview tab is the
-// daemon's home page; the control API is never reachable through LuCI.
+// daemon's home page; the control API and unknown sections are never
+// forwarded, and dot segments never reach the daemon.
 function daemon_path(base) {
 	let uri = http.getenv('REQUEST_URI') ?? '';
-	let query = '';
-	let q = index(uri, '?');
 
-	if (q >= 0) {
-		query = substr(uri, q);
-		uri = substr(uri, 0, q);
-	}
-
-	if (index(uri, base) != 0)
+	if (!match(uri, /^[\x21-\x7e]+$/) || index(uri, base) != 0)
 		return null;
 
-	let path = substr(uri, length(base));
+	let rest = substr(uri, length(base));
+	let q = index(rest, '?');
+	let path = (q >= 0) ? substr(rest, 0, q) : rest;
+	let query = (q >= 0) ? substr(rest, q) : '';
 
 	if (path == '' || path == '/overview' || path == '/overview/')
 		path = '/';
 
-	if (substr(path, 0, 1) != '/' || substr(path, 0, 2) == '//' ||
-	    match(path, /^\/api(\/|$)/i) || match(path, /[\r\n ]/))
+	if (!match(path, /^(\/[A-Za-z0-9._~%!$&'()*+,;=:@-]*)+$/) ||
+	    match(path, /\/\.\.?(\/|$)/) || match(path, /\/\//) ||
+	    match(query, /#/))
+		return null;
+
+	if (!(split(path, '/')[1] in SEGMENTS))
 		return null;
 
 	return path + query;
 }
 
+// Read the request body, or return an HTTP status when it cannot be read.
 function read_body() {
+	let declared = +(http.getenv('CONTENT_LENGTH') ?? 0);
+
+	if (declared > MAX_BODY)
+		return 413;
+
 	let chunks = [], size = 0, chunk;
 
 	while ((chunk = http.input()) != null && chunk != '') {
 		size += length(chunk);
 
 		if (size > MAX_BODY)
-			return null;
+			return 413;
 
 		push(chunks, chunk);
 	}
@@ -85,68 +120,163 @@ function read_body() {
 	return join('', chunks);
 }
 
-function send_all(sock, data) {
-	while (length(data) > 0) {
-		let n = sock.send(data);
+// Upstream is one HTTP/1.1 exchange on a fresh socket. The reader buffers
+// what it has received and frames the body by Content-Length or chunked
+// encoding, so a cut connection is never taken for a complete answer.
+function upstream(sock) {
+	return {
+		sock, buf: '', failed: false,
 
-		if (n == null || n <= 0)
-			return false;
+		fill: function() {
+			let chunk = this.sock.recv(65536);
 
-		data = substr(data, n);
-	}
+			if (chunk == null || chunk == '') {
+				this.failed = (chunk == null);
+				return false;
+			}
 
-	return true;
+			this.buf += chunk;
+			return true;
+		},
+
+		line: function(limit) {
+			let at;
+
+			while ((at = index(this.buf, '\r\n')) < 0) {
+				if (length(this.buf) > limit || !this.fill())
+					return null;
+			}
+
+			let line = substr(this.buf, 0, at);
+			this.buf = substr(this.buf, at + 2);
+			return line;
+		},
+
+		take: function(n) {
+			while (length(this.buf) < n)
+				if (!this.fill())
+					return null;
+
+			let out = substr(this.buf, 0, n);
+			this.buf = substr(this.buf, n);
+			return out;
+		},
+
+		// Call emit for each body piece; return false on a truncated body.
+		body: function(res, emit) {
+			if (res.length != null) {
+				let left = res.length;
+
+				while (left > 0) {
+					if (this.buf == '' && !this.fill())
+						return false;
+
+					let piece = substr(this.buf, 0, left);
+					this.buf = substr(this.buf, length(piece));
+					left -= length(piece);
+
+					if (emit(piece) === false)
+						return false;
+				}
+
+				return true;
+			}
+
+			while (true) {
+				let size = this.line(1024);
+
+				if (size == null || !match(size, /^[0-9A-Fa-f]{1,8}(;.*)?$/))
+					return false;
+
+				let n = hex(split(size, ';')[0]);
+
+				if (n == 0)
+					return this.line(MAX_HEAD) != null;
+
+				let piece = this.take(n);
+
+				if (piece == null || this.take(2) != '\r\n' || emit(piece) === false)
+					return false;
+			}
+		}
+	};
 }
 
-// Exchange one HTTP/1.0 request with the daemon. HTTP/1.0 keeps the response
-// unchunked and ends it by closing the connection.
 function exchange(method, path, headers, body) {
-	let sock = socket.connect(DAEMON_HOST, DAEMON_PORT, { socktype: socket.SOCK_STREAM }, TIMEOUT_MS);
+	let sock = socket.connect({ family: socket.AF_UNIX, path: RELAY_SOCKET }, null, null, 5000);
 
 	if (!sock)
 		return null;
 
-	sock.setopt(socket.SOL_SOCKET, socket.SO_RCVTIMEO, { tv_sec: TIMEOUT_MS / 1000, tv_usec: 0 });
+	sock.setopt(socket.SOL_SOCKET, socket.SO_RCVTIMEO, { tv_sec: TIMEOUT_S, tv_usec: 0 });
+	sock.setopt(socket.SOL_SOCKET, socket.SO_SNDTIMEO, { tv_sec: TIMEOUT_S, tv_usec: 0 });
 
-	let req = `${method} ${path} HTTP/1.0\r\nHost: ${DAEMON_HOST}:${DAEMON_PORT}\r\n`;
+	let req = `${method} ${path} HTTP/1.1\r\nHost: keenproxy\r\nConnection: close\r\n`;
 
 	for (let k, v in headers)
 		if (v != null && v != '')
 			req += `${k}: ${v}\r\n`;
 
-	req += `Content-Length: ${length(body)}\r\n\r\n`;
+	req += `Content-Length: ${length(body)}\r\n\r\n${body}`;
 
-	if (!send_all(sock, req + body)) {
+	for (let sent = 0; sent < length(req);) {
+		let n = sock.send(substr(req, sent));
+
+		if (n == null || n <= 0) {
+			sock.close();
+			return null;
+		}
+
+		sent += n;
+	}
+
+	let up = upstream(sock);
+	let status = match(up.line(1024), /^HTTP\/1\.[01] ([0-9]{3}) ?([\x20-\x7e]*)$/);
+
+	if (!status) {
 		sock.close();
 		return null;
 	}
 
-	let chunks = [], chunk;
+	let res = { up, status: +status[1], message: status[2], headers: [], length: null, chunked: false };
+	let size = 0;
 
-	while ((chunk = sock.recv(65536)) != null && chunk != '')
-		push(chunks, chunk);
+	while (true) {
+		let line = up.line(MAX_HEAD);
 
-	sock.close();
+		size += length(line ?? '') + 2;
 
-	let raw = join('', chunks);
-	let split_at = index(raw, '\r\n\r\n');
+		if (line == null || size > MAX_HEAD) {
+			sock.close();
+			return null;
+		}
 
-	if (split_at < 0)
+		if (line == '')
+			break;
+
+		let kv = match(line, /^([!#$%&'*+.^_`|~0-9A-Za-z-]+):[ \t]*([\x20-\x7e]*?)[ \t]*$/);
+
+		if (!kv) {
+			sock.close();
+			return null;
+		}
+
+		let name = lc(kv[1]);
+
+		if (name == 'content-length' && match(kv[2], /^[0-9]{1,10}$/))
+			res.length = +kv[2];
+		else if (name == 'transfer-encoding')
+			res.chunked = (lc(kv[2]) == 'chunked');
+
+		push(res.headers, [ name, kv[2] ]);
+	}
+
+	// A bodiless status or HEAD has nothing more to read.
+	if (method == 'HEAD' || res.status == 204 || res.status == 304)
+		res.length = 0;
+	else if (res.length == null && !res.chunked) {
+		sock.close();
 		return null;
-
-	let lines = split(substr(raw, 0, split_at), '\r\n');
-	let status = match(lines[0], /^HTTP\/1\.[01] ([0-9]{3}) ?(.*)$/);
-
-	if (!status)
-		return null;
-
-	let res = { status: +status[1], message: status[2], headers: [], body: substr(raw, split_at + 4) };
-
-	for (let i = 1; i < length(lines); i++) {
-		let kv = match(lines[i], /^([^:]+):[ \t]*(.*)$/);
-
-		if (kv)
-			push(res.headers, [ lc(kv[1]), kv[2] ]);
 	}
 
 	return res;
@@ -160,68 +290,134 @@ function header_value(res, name) {
 	return null;
 }
 
-// Show a LuCI-styled page when the daemon cannot answer.
+// Show a LuCI-styled page when the relay or the daemon cannot answer.
 function render_error(status, text) {
-	http.status(status, status == 502 ? 'Bad Gateway' : 'Forbidden');
+	const reasons = { '400': 'Bad Request', '403': 'Forbidden', '413': 'Payload Too Large', '502': 'Bad Gateway' };
+
+	http.status(status, reasons[`${status}`]);
+	http.header('Cache-Control', 'no-store');
 	include('keenproxy', { body: `<div class="alert-message warning"><p>${entityencode(text)}</p></div>` });
+}
+
+// Read a whole body up to limit; null when it is cut or too large.
+function read_all(res, limit) {
+	let chunks = [], size = 0;
+	let complete = res.up.body(res, (piece) => {
+		size += length(piece);
+
+		if (size > limit)
+			return false;
+
+		push(chunks, piece);
+	});
+
+	res.up.sock.close();
+	return complete ? join('', chunks) : null;
+}
+
+function pass_headers(res) {
+	for (let h in res.headers)
+		if (h[0] in PASS_HEADERS)
+			http.header(h[0], h[1]);
 }
 
 function action_proxy() {
 	const base = dispatcher.build_url('admin', 'services', 'keenproxy');
 	const method = http.getenv('REQUEST_METHOD');
 	const path = daemon_path(base);
+	const readonly = !!dispatched?.readonly;
 
 	if (path == null || !(method in [ 'GET', 'HEAD', 'POST' ]))
 		return render_error(403, _('This KeenProxy address is not available in LuCI.'));
 
-	// LuCI's SameSite=strict session cookie already keeps other sites out;
-	// a browser Origin that names another host is refused as well. uhttpd
-	// passes Origin but not Sec-Fetch-Site to LuCI.
+	// LuCI's SameSite=strict session cookie already keeps other sites out. A
+	// browser Origin must also name this exact origin; uhttpd passes Origin
+	// but not Sec-Fetch-Site to LuCI.
 	let origin = http.getenv('HTTP_ORIGIN');
+	let self = `${http.getenv('HTTPS') == 'on' ? 'https' : 'http'}://${http.getenv('HTTP_HOST')}`;
 
-	if (method == 'POST' && origin != null &&
-	    replace(origin, /^[A-Za-z][A-Za-z0-9+.-]*:\/\//, '') != http.getenv('HTTP_HOST'))
+	if (method == 'POST' && origin != null && origin != self)
 		return render_error(403, _('Cross-site request refused.'));
 
-	let secret = trim(readfile(SECRET_FILE) ?? '');
-	let body = (method == 'POST') ? read_body() : '';
+	// The daemon refuses writes from read-only users too; refuse them before
+	// LuCI spends time on the body.
+	if (method == 'POST' && readonly)
+		return render_error(403, _('Your LuCI account can only view KeenProxy.'));
 
-	if (secret == '' || body == null)
-		return render_error(502, _('KeenProxy is not running or does not accept LuCI requests. Start the service and reload the page.'));
-
-	let res = exchange(method, path, {
+	let headers = {
 		'Accept': http.getenv('HTTP_ACCEPT'),
 		'Accept-Language': dispatcher.lang,
 		'Content-Type': http.getenv('CONTENT_TYPE'),
 		'Cookie': daemon_cookies(http.getenv('HTTP_COOKIE')),
-		'If-None-Match': http.getenv('HTTP_IF_NONE_MATCH'),
-		'X-KeenProxy-LuCI-Secret': secret,
-		'X-KeenProxy-LuCI-Role': dispatched?.readonly ? 'read' : 'write',
+		'X-KeenProxy-LuCI-Role': readonly ? 'read' : 'write',
 		'X-KeenProxy-LuCI-User': ctx.authuser,
-		'X-KeenProxy-LuCI-Session': ctx.authsession,
+		// The CSRF token LuCI already gives the page binds drafts to the
+		// session without handing the session ID itself to the daemon.
+		'X-KeenProxy-LuCI-Session': ctx.authtoken,
 		'X-KeenProxy-LuCI-Base': base
-	}, body);
+	};
+
+	for (let k, v in headers)
+		if (v != null && !printable(v))
+			return render_error(400, _('The request contains characters KeenProxy does not accept.'));
+
+	if (!trusted_relay())
+		return render_error(502, _(NOT_RUNNING));
+
+	let body = (method == 'POST') ? read_body() : '';
+
+	if (body == 413)
+		return render_error(413, _('The upload is too large for KeenProxy.'));
+
+	let res = exchange(method, path, headers, body);
 
 	if (!res)
-		return render_error(502, _('KeenProxy is not running or does not accept LuCI requests. Start the service and reload the page.'));
-
-	http.status(res.status, res.message);
+		return render_error(502, _(NOT_RUNNING));
 
 	if (header_value(res, 'x-keenproxy-frame') == 'page') {
+		let page = read_all(res, MAX_PAGE);
+
+		if (page == null)
+			return render_error(502, _(NOT_RUNNING));
+
+		http.status(res.status, res.message);
+
 		for (let h in res.headers)
 			if (h[0] in [ 'set-cookie', 'content-language' ])
 				http.header(h[0], h[1]);
 
-		include('keenproxy', { body: res.body });
+		// Pages can show private connection parameters; keep them out of caches.
+		http.header('Cache-Control', 'no-store');
+		include('keenproxy', { body: page });
 		return;
 	}
 
-	for (let h in res.headers)
-		if (h[0] in PASS_HEADERS)
-			http.header(h[0], h[1]);
+	// Without a declared length the browser could not tell a cut download
+	// from a whole one, so such bodies are read completely before sending.
+	if (res.length == null) {
+		let data = read_all(res, MAX_DOWNLOAD);
+
+		if (data == null)
+			return render_error(502, _(NOT_RUNNING));
+
+		http.status(res.status, res.message);
+		pass_headers(res);
+		http.header('Content-Length', `${length(data)}`);
+		print(data);
+		return;
+	}
+
+	// A declared length streams through: if the daemon stops early, the
+	// browser receives fewer bytes than announced and reports a failed download.
+	http.status(res.status, res.message);
+	pass_headers(res);
 
 	if (method != 'HEAD')
-		print(res.body);
+		http.header('Content-Length', `${res.length}`);
+
+	http.write_headers();
+	res.up.body(res, (piece) => { http.output(piece); });
+	res.up.sock.close();
 }
 
 // LuCI loads controllers with require(), which takes a returned object.

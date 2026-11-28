@@ -273,42 +273,76 @@ the menu (`/usr/share/luci/menu.d/luci-app-keenproxy.json`, node
 `ucode/template/keenproxy.ut` as `/usr/share/ucode/luci/template/keenproxy.ut`.
 The package depends on `luci-base`, `ucode-mod-socket` and `keenproxy`.
 
+The OpenWrt service sets `KEENPROXY_LUCI_SOCKET=/var/run/keenproxy/luci/relay.sock`.
+The daemon serves LuCI pages only on that Unix socket. It creates the
+`luci` directory with mode `0700` and refuses to listen if the directory or
+its parent belongs to another user, is a symbolic link, or lets group or
+others in (the parent must not be group- or other-writable). It replaces
+only a stale socket and removes the socket on exit; the service removes it
+after a stop or a failed start. Before connecting, the controller checks
+that the directory and socket belong to root and the directory is `0700`.
+Only root can reach the socket, so its listener is the daemon and its client
+is LuCI. No secret is needed.
+
 LuCI authenticates the browser and resolves the ACL before it calls the
-controller. The controller forwards `GET`, `HEAD` and `POST` requests below
-`admin/services/keenproxy` to `127.0.0.1:8086` over HTTP/1.0 with the raw
-body. The `overview` tab maps to `/`; `/api` is never forwarded. A `POST`
-whose `Origin` names another host is refused, in addition to LuCI's
-`SameSite=strict` session cookie. Only `keenproxy_*` cookies reach the daemon.
-The controller adds:
+controller. The controller then:
+
+- accepts only `GET`, `HEAD` and `POST`, a request target of printable ASCII
+  under `admin/services/keenproxy` whose first segment is a daemon section
+  (`overview` maps to `/`), with no dot segments or empty segments. `/api`
+  is never forwarded;
+- refuses a `POST` from a read-only session before reading its body, and a
+  `POST` whose `Origin` is not exactly this LuCI origin (scheme, host and
+  port). LuCI's `SameSite=strict` session cookie applies as well;
+- accepts header values of printable ASCII only. A control byte, such as a
+  bare LF that uhttpd 24.10 passes to CGI, gets `400`;
+- forwards `Accept`, `Content-Type`, the LuCI language as
+  `Accept-Language`, only `keenproxy_*` cookies, and the relay headers below;
+- limits request bodies to 8 MiB (`413` beyond), response headers to 64 KiB,
+  wrapped pages to 4 MiB and downloads without a declared length to 32 MiB,
+  and waits at most 55 s for the daemon, under uhttpd's 60 s script timeout.
 
 | Header | Value |
 | --- | --- |
-| `X-KeenProxy-LuCI-Secret` | Contents of the root-only file named by `KEENPROXY_LUCI_SECRET_FILE` (`/var/run/keenproxy/luci.secret`). The daemon writes a new secret with mode `0600` at startup. |
 | `X-KeenProxy-LuCI-Role` | `write`, or `read` when LuCI marks the node read-only for the session. |
-| `X-KeenProxy-LuCI-User`, `X-KeenProxy-LuCI-Session` | LuCI user name and session ID. The daemon keeps only a hash of the session ID to bind drafts. |
+| `X-KeenProxy-LuCI-User` | LuCI user name. |
+| `X-KeenProxy-LuCI-Session` | LuCI's per-session CSRF token, which LuCI already shows to the page and which cannot sign in. The daemon keeps a hash of it to bind drafts to the session. |
 | `X-KeenProxy-LuCI-Base` | Page prefix, for example `/cgi-bin/luci/admin/services/keenproxy`. |
-| `Accept-Language` | LuCI language. |
 
-The daemon honours these headers only from a [trusted loopback](#control-api)
-request. A request that carries them with a wrong or missing secret, a role
-other than `read`/`write`, an unsafe prefix, or a path under `/api` gets
-`403`; `read` cannot write. Plain loopback requests without the headers
-keep management access, so the relay can only narrow it.
+The daemon requires exactly one value of each relay header, a role of `read`
+or `write`, a user and token of plain characters and a plain absolute prefix;
+otherwise it answers `403`. `read` cannot write, and `/api` stays closed on
+the socket. On the TCP listener any relay header gets `403`, even from
+[trusted loopback](#control-api), so the relay never changes TCP access.
+
+The controller speaks HTTP/1.1 to the daemon and checks `Content-Length` or
+chunked framing. A full page sets `X-KeenProxy-Frame: page`; the controller
+reads it completely, wraps it in the LuCI header and footer, and sends it
+with `Cache-Control: no-store`. A response with a declared length streams
+through with that length, so a cut download stays incomplete in the browser.
+A chunked response, such as the support archive, is read completely first
+and sent only when its final chunk arrived. Otherwise the controller shows a
+LuCI error page with `502`.
 
 Pages relayed from LuCI omit the document wrapper, header, tabs and sign-out,
 load `static/luci.css` instead of `static/style.css`, and prefix page URLs in
 `href`, `action`, `formaction`, `src` and `data-fragment` attributes and
 redirect `Location` headers with the LuCI base. Templates must keep writing
-page URLs as `/path`. A full page sets `X-KeenProxy-Frame: page`, and the
-controller wraps it in the LuCI header and footer; fragments, assets,
-downloads and redirects pass through. Buttons and notes carry LuCI
-`cbi-button-*` and `alert-message` classes, which only the LuCI theme styles.
+page URLs as `/path`, and a new top-level section needs a node in the LuCI
+menu. Buttons and notes carry LuCI `cbi-button-*` and `alert-message`
+classes, which only the LuCI theme styles.
 
-`test/luci/smoke.sh URL ADMIN_PASSWORD [VIEWER_USER VIEWER_PASSWORD]` checks
-an installed system through LuCI: pages inside the frame with prefixed links,
-assets, fragments and downloads, refusal of `/api`, anonymous and cross-site
-requests, a same-site write, and, with viewer credentials, a read-only
-account. Run it only against disposable test routers or VMs.
+`make integration-luci` (CI job **LuCI relay integration**) imports the
+pinned OpenWrt 24.10.5 and 25.12.6 arm64 userspaces into Docker, installs
+the LuCI files from the tree, starts ubusd, rpcd, uhttpd and the daemon with
+the relay socket, and runs
+`test/luci/smoke.sh URL ADMIN_PASSWORD VIEWER_USER VIEWER_PASSWORD`. The
+smoke test checks pages inside the frame with prefixed links, assets,
+fragments and downloads, refusal of `/api`, anonymous and cross-site
+requests, a same-site write, and a read-only account that can neither write
+nor download the configuration. The run also checks that relay headers on
+TCP are refused. Run the smoke test by hand only against disposable test
+routers or VMs.
 
 ## Control API { #control-api }
 

@@ -217,13 +217,6 @@ func serveAPI(ctx context.Context, cfg *model.Config, d managementDaemon, update
 			"origin", source, "reason", err.Error())
 		keenetic, unavailable = nil, true
 	}
-	var luci *api.LuCIFrame
-	// The OpenWrt service names a root-only runtime file for luci-app-keenproxy.
-	if path := os.Getenv("KEENPROXY_LUCI_SECRET_FILE"); path != "" {
-		if luci, err = api.NewLuCIFrame(path); err != nil {
-			log.Error("LuCI pages unavailable; loopback keeps working", "err", err)
-		}
-	}
 	opts := ui.Options{
 		LuCIBase: func(r *http.Request) string { return api.LuCIBaseFrom(r.Context()) },
 		Role:     pageRole,
@@ -238,7 +231,7 @@ func serveAPI(ctx context.Context, cfg *model.Config, d managementDaemon, update
 		opts.DirectURL, _ = panelURL(cfg.API.Listen, cfg.LAN.Interface, interfaceAddrs)
 	}
 	management := &api.Server{
-		D: d, Log: log, Updates: updates, Keenetic: keenetic, LuCI: luci, Unavailable: unavailable,
+		D: d, Log: log, Updates: updates, Keenetic: keenetic, Unavailable: unavailable,
 		PageError: opts.AccessError,
 	}
 	management.Pages = ui.New(uiDeps{daemon: d, updates: updates, bundle: management.ServeSupportBundle}, opts)
@@ -253,11 +246,16 @@ func serveAPI(ctx context.Context, cfg *model.Config, d managementDaemon, update
 	}
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
+	// The OpenWrt service names the luci-app-keenproxy relay socket.
+	relay := serveLuCIRelay(os.Getenv("KEENPROXY_LUCI_SOCKET"), management.RelayHandler(), log)
 	go func() {
 		<-ctx.Done()
 		shutdownCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
 		srv.Shutdown(shutdownCtx)
+		if relay != nil {
+			relay.Shutdown(shutdownCtx)
+		}
 	}()
 	log.Info("web interface", "addr", "http://"+cfg.API.Listen)
 	if onListening != nil {

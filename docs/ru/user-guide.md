@@ -28,7 +28,9 @@
 
 Чтобы дать другому пользователю LuCI доступ только на просмотр, добавьте `luci-app-keenproxy` в список `read` (не `write`) его секции входа `rpcd`, например `uci add_list rpcd.USER.read='luci-app-keenproxy'`, затем выполните `uci commit rpcd` и `/etc/init.d/rpcd reload`.
 
-Если страница сообщает, что KeenProxy не запущен, запустите службу командой `/etc/init.d/keenproxy start` и обновите страницу. LuCI обращается к службе по адресу `127.0.0.1:8086`, поэтому оставьте в `api.listen` порт `8086` и доступ по loopback (стандартный `[::]:8086` подходит). Без LuCI используйте [SSH-туннель](#ssh-tunnel).
+Если страница сообщает, что KeenProxy не запущен, запустите службу командой `/etc/init.d/keenproxy start` и обновите страницу. LuCI обращается к службе через приватный сокет `/var/run/keenproxy/luci/relay.sock`, поэтому не зависит от `api.listen` (по умолчанию `0.0.0.0:8086`). Без LuCI используйте [SSH-туннель](#ssh-tunnel).
+
+Файлы LuCI ставит пакет `luci-app-keenproxy`; пока он не опубликован, [установите файлы LuCI вручную](getting-started.md#install-luci-files).
 
 <a name="first-run"></a>
 

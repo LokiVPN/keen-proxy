@@ -1,97 +1,90 @@
 package api
 
 import (
-	"crypto/rand"
+	"context"
 	"crypto/sha256"
-	"crypto/subtle"
-	"fmt"
 	"net/http"
-	"os"
-	"path/filepath"
 	"regexp"
-	"strings"
 )
 
-// Headers set by the luci-app-keenproxy ucode proxy. LuCI has already
-// authenticated the browser session and resolved the ACL; the proxy relays
-// that result to the daemon over loopback.
+// Headers set by the luci-app-keenproxy ucode controller. LuCI has already
+// authenticated the browser and resolved the ACL; the controller relays that
+// result over the relay socket.
 const (
-	luciSecretHeader  = "X-KeenProxy-LuCI-Secret"
 	luciRoleHeader    = "X-KeenProxy-LuCI-Role"
 	luciUserHeader    = "X-KeenProxy-LuCI-User"
 	luciSessionHeader = "X-KeenProxy-LuCI-Session"
 	luciBaseHeader    = "X-KeenProxy-LuCI-Base"
 )
 
-// luciBase limits the page prefix to a plain absolute path: the page renderer
-// writes it into URLs without further escaping.
-var luciBase = regexp.MustCompile(`^(/[A-Za-z0-9._~-]+)+$`)
+var luciHeaders = []string{luciRoleHeader, luciUserHeader, luciSessionHeader, luciBaseHeader}
 
-// LuCIFrame authenticates requests relayed by the LuCI proxy. The proxy proves
-// itself with a random secret that the daemon writes to a root-only file at
-// startup; the daemon honours the relayed role only for loopback peers. Plain
-// loopback access already manages everything, so the relayed role can only
-// narrow it, and a forged or stale secret is refused instead of ignored.
-type LuCIFrame struct {
-	secret []byte
+var (
+	// luciBase limits the page prefix to a plain absolute path: the page
+	// renderer writes it into URLs without further escaping.
+	luciBase = regexp.MustCompile(`^(/[A-Za-z0-9._~-]+)+$`)
+	// luciUser and luciSession admit what LuCI produces (rpcd user names and
+	// hex session tokens) and nothing that could split or extend a header.
+	luciUser    = regexp.MustCompile(`^[A-Za-z0-9._@-]{1,64}$`)
+	luciSession = regexp.MustCompile(`^[A-Za-z0-9]{16,128}$`)
+)
+
+type relayKey struct{}
+
+// RelayHandler serves the LuCI relay socket. The socket lives in a private
+// root directory, so only root processes (uhttpd running LuCI) reach it, and
+// requests on it carry the role LuCI resolved. The same headers on the TCP
+// listener are refused, so the relay never widens TCP access.
+func (s *Server) RelayHandler() http.Handler {
+	inner := s.authorize(s.dispatch())
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		inner.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), relayKey{}, true)))
+	})
 }
 
-// NewLuCIFrame creates a fresh secret and publishes it at path with mode 0600.
-// The file is replaced atomically so the proxy never reads a partial secret.
-func NewLuCIFrame(path string) (*LuCIFrame, error) {
-	secret := []byte(rand.Text())
-	dir := filepath.Dir(path)
-	if err := os.MkdirAll(dir, 0o700); err != nil {
-		return nil, err
-	}
-	f, err := os.CreateTemp(dir, ".luci-secret-*")
-	if err != nil {
-		return nil, err
-	}
-	defer os.Remove(f.Name())
-	_, err = f.Write(secret)
-	if closeErr := f.Close(); err == nil {
-		err = closeErr
-	}
-	if err == nil {
-		err = os.Chmod(f.Name(), 0o600)
-	}
-	if err == nil {
-		err = os.Rename(f.Name(), path)
-	}
-	if err != nil {
-		return nil, fmt.Errorf("LuCI proxy secret: %w", err)
-	}
-	return &LuCIFrame{secret: secret}, nil
+func onRelay(r *http.Request) bool {
+	relay, _ := r.Context().Value(relayKey{}).(bool)
+	return relay
 }
 
-// relayed reports whether the request claims to come from the LuCI proxy.
-func relayed(r *http.Request) bool {
-	return r.Header.Get(luciSecretHeader) != "" || r.Header.Get(luciRoleHeader) != ""
+// carriesRelayHeaders reports whether a request names any LuCI relay header.
+func carriesRelayHeaders(r *http.Request) bool {
+	for _, name := range luciHeaders {
+		if len(r.Header.Values(name)) > 0 {
+			return true
+		}
+	}
+	return false
 }
 
-// verify returns the relayed LuCI identity. The caller has already checked
-// that the peer is loopback. The control API stays closed to LuCI users, as
-// it is to KeeneticOS sessions.
-func (f *LuCIFrame) verify(r *http.Request) verdict {
-	if f == nil {
-		return verdict{status: http.StatusForbidden, reason: "LuCI integration is not enabled"}
+// relayValue returns the single value of a relay header. A missing or
+// repeated header is malformed: a second value can only come from a value
+// smuggled through the controller, never from LuCI itself.
+func relayValue(r *http.Request, name string) (string, bool) {
+	values := r.Header.Values(name)
+	if len(values) != 1 {
+		return "", false
 	}
-	got := []byte(r.Header.Get(luciSecretHeader))
-	if subtle.ConstantTimeCompare(got, f.secret) != 1 {
-		return verdict{status: http.StatusForbidden, reason: "LuCI proxy not authenticated"}
-	}
+	return values[0], true
+}
+
+// luciVerdict returns the relayed LuCI identity for a request that arrived on
+// the relay socket. The control API stays closed to LuCI users, as it is to
+// KeeneticOS sessions.
+func luciVerdict(r *http.Request) verdict {
 	if isAPI(r.URL.Path) {
 		return verdict{status: http.StatusForbidden, reason: "local access only"}
 	}
-	base := r.Header.Get(luciBaseHeader)
-	user := r.Header.Get(luciUserHeader)
-	sid := r.Header.Get(luciSessionHeader)
-	if !luciBase.MatchString(base) || len(user) > 128 || strings.ContainsFunc(user, isControl) || sid == "" {
-		return verdict{status: http.StatusForbidden, reason: "LuCI proxy request malformed"}
+	role, okRole := relayValue(r, luciRoleHeader)
+	user, okUser := relayValue(r, luciUserHeader)
+	session, okSession := relayValue(r, luciSessionHeader)
+	base, okBase := relayValue(r, luciBaseHeader)
+	if !okRole || !okUser || !okSession || !okBase || !luciBase.MatchString(base) ||
+		!luciUser.MatchString(user) || !luciSession.MatchString(session) {
+		return verdict{status: http.StatusForbidden, reason: "LuCI relay request malformed"}
 	}
-	caller := account{user: user, sessionKey: sha256.Sum256([]byte("luci\x00" + sid)), luciBase: base}
-	switch r.Header.Get(luciRoleHeader) {
+	caller := account{user: user, sessionKey: sha256.Sum256([]byte("luci\x00" + session)), luciBase: base}
+	switch role {
 	case "write":
 		caller.role = RoleManage
 	case "read":
@@ -104,5 +97,3 @@ func (f *LuCIFrame) verify(r *http.Request) verdict {
 	}
 	return verdict{account: caller, status: http.StatusOK}
 }
-
-func isControl(r rune) bool { return r < 0x20 || r == 0x7f }

@@ -1,19 +1,21 @@
 #!/bin/sh
 # Smoke test for luci-app-keenproxy against a running OpenWrt system.
 #
-# Usage: test/luci/smoke.sh URL ADMIN_PASSWORD [VIEWER_USER VIEWER_PASSWORD]
+# Usage: test/luci/smoke.sh URL ADMIN_PASSWORD VIEWER_USER VIEWER_PASSWORD
 #   URL is the LuCI origin, for example http://127.0.0.1:8080.
 #
 # It signs in through LuCI, checks that pages arrive inside the LuCI frame
 # with prefixed URLs, that assets and fragments pass through, that the control
-# API and cross-site posts are refused, and, with viewer credentials, that a
-# read-only LuCI account cannot write. Use synthetic routers only.
+# API and cross-site posts are refused, and that a read-only LuCI account
+# (VIEWER_USER, with only `read` access to luci-app-keenproxy) cannot write.
+# Use synthetic routers only.
 set -eu
 
-origin=${1:?usage: $0 URL ADMIN_PASSWORD [VIEWER_USER VIEWER_PASSWORD]}
-password=${2:?admin password required}
-viewer=${3:-}
-viewer_password=${4:-}
+usage="usage: $0 URL ADMIN_PASSWORD VIEWER_USER VIEWER_PASSWORD"
+origin=${1:?$usage}
+password=${2:?$usage}
+viewer=${3:?$usage}
+viewer_password=${4:?$usage}
 base=/cgi-bin/luci/admin/services/keenproxy
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
@@ -69,14 +71,14 @@ code=$(curl -s -b "$work/admin" -o /dev/null -D "$work/headers" -w '%{http_code}
 [ "$code" = 303 ] && grep -qi "^location: $base/" "$work/headers" || fail "same-site POST returned HTTP $code"
 echo "refusals and writes: ok"
 
-if [ -n "$viewer" ]; then
-	login "$work/viewer" "$viewer" "$viewer_password"
-	code=$(get "$work/viewer" /routing)
-	[ "$code" = 200 ] || fail "viewer page returned HTTP $code"
-	token=$(rev "$work/viewer" /)
-	code=$(curl -s -b "$work/viewer" -o /dev/null -w '%{http_code}' \
-		--data-urlencode "rev=$token" --data-urlencode enabled=1 "$origin$base/overview/pause")
-	[ "$code" = 403 ] || fail "viewer POST returned HTTP $code, want 403"
-	echo "read-only role: ok"
-fi
+login "$work/viewer" "$viewer" "$viewer_password"
+code=$(get "$work/viewer" /routing)
+[ "$code" = 200 ] || fail "viewer page returned HTTP $code"
+token=$(rev "$work/viewer" /)
+code=$(curl -s -b "$work/viewer" -o /dev/null -w '%{http_code}' \
+	--data-urlencode "rev=$token" --data-urlencode enabled=1 "$origin$base/overview/pause")
+[ "$code" = 403 ] || fail "viewer POST returned HTTP $code, want 403"
+code=$(get "$work/viewer" /diagnostics/config.yaml)
+[ "$code" = 403 ] || fail "viewer configuration download returned HTTP $code, want 403"
+echo "read-only role: ok"
 echo "luci smoke: passed"
