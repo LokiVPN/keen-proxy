@@ -1,4 +1,5 @@
 """Native release transactions against an isolated OpenWrt filesystem."""
+from pathlib import Path
 import subprocess
 import unittest
 
@@ -72,6 +73,12 @@ native_action() {
         self.write_checksums(binary.parent)
         return binary
 
+    def assert_native_access(self, result):
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn('Panel: ssh -L 8086:127.0.0.1:8086 root@192.0.2.10, '
+                      'then open http://127.0.0.1:8086\n', result.stdout)
+        self.assertNotIn('Access URL', result.stdout)
+
     def assert_clean(self):
         self.assertFalse((self.prefix / 'var/lock/keenproxy-install.lock').exists())
         self.assertFalse((self.prefix / 'var/run/keenproxy/action.lock').exists())
@@ -88,7 +95,7 @@ native_action() {
 class OpenWrtTest(NativeFixture):
     def test_install_update_downgrade_uninstall_preserves_config_and_token(self):
         first = self.release('v1.2.3')
-        self.assert_panel_access(self.install())
+        self.assert_native_access(self.install())
         self.assert_installed(first)
         self.assertTrue((self.prefix / 'enabled').exists())
         self.assertFalse((self.prefix / 'bin/keenproxy').exists())
@@ -452,3 +459,117 @@ start_service && service_started && service_stopped
                     self.assertIn('killed keenproxy', result.stdout)
                 self.assertFalse(marker.exists())
                 self.assertFalse(marker.with_name('action.lock').exists())
+
+
+class ControllerMemoryTest(NativeFixture):
+    def service_env(self, meminfo):
+        """Return the environment the controller hands to procd."""
+        if meminfo is not None:
+            (self.prefix / 'proc').mkdir(exist_ok=True)
+            (self.prefix / 'proc/meminfo').write_text(meminfo)
+        self.executable(self.binary, 'echo 1')
+        result = subprocess.run(
+            ['sh', '-c', '''
+action=start
+. "$1"
+procd_running() { return 1; }
+procd_open_instance() { :; }
+procd_close_instance() { :; }
+procd_set_param() { [ "$1" != env ] || { shift; printf '%s\\n' "$@"; }; }
+start_service
+''', 'fixture', str(ROOT / 'tools/keenproxy.openwrt')],
+            env=self.env, text=True, capture_output=True, timeout=5)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        return result.stdout.splitlines()
+
+    def test_go_memory_limit_follows_physical_memory(self):
+        for total_kib, limit in ((239616, '117MiB'), (497664, '243MiB'), (8 << 20, '768MiB')):
+            with self.subTest(total_kib=total_kib):
+                env = self.service_env(f'MemTotal:       {total_kib} kB\nMemFree: 1 kB\n')
+                self.assertIn(f'GOMEMLIMIT={limit}', env)
+
+    def test_unreadable_meminfo_keeps_the_daemon_default(self):
+        env = self.service_env(None)
+        self.assertFalse([item for item in env if item.startswith('GOMEMLIMIT=')], env)
+
+
+class NativeInstallerTest(NativeFixture):
+    def without_curl(self):
+        """Hide curl, as on a stock OpenWrt image that has only uclient-fetch."""
+        tools = self.root / 'tools'
+        tools.mkdir()
+        for directory in self.env['PATH'].split(':')[1:]:
+            path = Path(directory)
+            for entry in path.glob('*') if path.is_dir() else ():
+                link = tools / entry.name
+                if entry.name not in ('curl', 'wget') and not link.exists():
+                    link.symlink_to(entry)
+        (self.commands / 'curl').rename(self.commands / 'fixture-curl')
+        self.env['PATH'] = f'{self.commands}:{tools}'
+
+    def test_wget_downloads_releases_without_curl(self):
+        self.without_curl()
+        self.command('wget', '[ "$1 $2 $3 $4" = "-q -T 240 -O" ] || exit 9\n'
+                             'exec fixture-curl -o "$5" "$6"')
+        first = self.release('v1.2.3')
+        self.assert_native_access(self.install())
+        self.assert_installed(first)
+
+    def test_missing_download_tools_fail_before_changes(self):
+        self.without_curl()
+        self.release('v1.2.3')
+        result = self.install()
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn('missing dependency: curl or wget', result.stderr)
+        self.assertFalse(self.binary.exists())
+
+    def test_failed_download_reports_exhausted_flash(self):
+        self.release('v1.2.3')
+        self.command('curl', 'exit 23')
+        self.command('df', "printf 'Filesystem 1K-blocks Used Available Use%% Mounted on\\n"
+                           "/dev/ubi0 90000 89500 500 99%% /overlay\\n'")
+        result = self.install()
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn('only 0 MiB free on the installation filesystem', result.stderr)
+        self.assertFalse(self.binary.exists())
+        self.assert_clean()
+
+    def test_failed_update_restores_the_original_binary_file(self):
+        first = self.release('v1.2.3')
+        self.assertEqual(self.install().returncode, 0)
+        inode = self.binary.stat().st_ino
+        self.release('v1.2.4', start=False)
+        result = self.install('--version', 'v1.2.4')
+        self.assertNotEqual(result.returncode, 0)
+        self.assert_installed(first)
+        # The rollback copy shares the original file instead of a second copy on flash.
+        self.assertEqual(self.binary.stat().st_ino, inode)
+
+    def test_luci_menu_replaces_tunnel_instructions(self):
+        self.release('v1.2.3')
+        menu = self.prefix / 'usr/share/luci/menu.d/luci-app-keenproxy.json'
+        menu.parent.mkdir(parents=True)
+        menu.write_text('{}')
+        result = self.install()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn('Panel: LuCI, Services > KeenProxy '
+                      '(http://192.0.2.10/cgi-bin/luci/admin/services/keenproxy)', result.stdout)
+
+    def test_active_flow_offloading_warns_and_updates(self):
+        self.command('nft', '[ "$*" = "list flowtable inet fw4 ft" ]')
+        self.release('v1.2.3')
+        self.assertEqual(self.install().returncode, 0)
+        second = self.release('v1.2.4')
+        result = self.install('--version', 'v1.2.4')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn('flow offloading is active', result.stderr)
+        self.assert_installed(second, 'v1.2.4', 'v1.2.3')
+
+    def test_enabled_conflicting_services_are_reported(self):
+        for name, enabled in (('podkop', 0), ('mwan3', 1)):
+            self.executable(self.prefix / 'etc/init.d' / name, f'[ "$1" = enabled ] && exit {enabled}')
+        self.release('v1.2.3')
+        result = self.install()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn('warning: podkop is enabled', result.stderr)
+        self.assertNotIn('mwan3', result.stderr)

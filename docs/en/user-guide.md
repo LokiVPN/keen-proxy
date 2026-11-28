@@ -168,7 +168,7 @@ system:
   memory_limit_mib: 400
 ```
 
-Omit the key to use the inherited Go limit, including `GOMEMLIMIT=off`. With no inherited limit, KeenProxy uses 768 MiB. This recommendation can be exceeded and does not cap process RSS.
+Omit the key to use the inherited Go limit, including `GOMEMLIMIT=off`. With no inherited limit, KeenProxy uses 768 MiB. The native OpenWrt service starts KeenProxy with a limit of half the physical RAM, at most 768 MiB. This recommendation can be exceeded and does not cap process RSS.
 
 ## Connection compatibility { #connection-compatibility }
 

@@ -12,9 +12,14 @@ The optional NDM netfilter hook is specific to compatible Keenetic/Netcraze firm
 
 ### Native OpenWrt installation
 
-Keep SSH/LAN recovery access, back up the configuration, and stop competing DNS/traffic interceptors. As soon as a network or device policy includes devices, the service intercepts their DNS. Ensure enough persistent overlay storage for the binary, a staged replacement, and a rollback copy; `/tmp` free space alone is not sufficient.
+Keep SSH/LAN recovery access, back up the configuration, and stop competing DNS/traffic interceptors. As soon as a network or device policy includes devices, the service intercepts their DNS. Ensure enough persistent overlay storage for the binary and one downloaded replacement; the rollback copy shares the installed file. A full build needs about 45 MiB and a lite build about 35 MiB, so a first install or a lite-to-full update on an overlay with less free space fails before anything changes. `/tmp` free space alone is not sufficient.
 
-Install `curl`, CA certificates, and compatible iptables tools using the package manager for your firmware (`opkg` or `apk`). Package names vary by release; common choices include `curl`, `ca-bundle`, and `iptables-nft`. REDIRECT needs NAT support; UDP TPROXY additionally needs matching TPROXY/mangle modules. Installing a package does not prove its compatibility with your firmware.
+Install CA certificates and compatible iptables tools using the package manager for your firmware (`opkg` or `apk`). Package names vary by release; common choices include `ca-bundle` and `iptables-nft`. The bootstrap downloads with `curl` when it is installed and otherwise with the stock `wget` (`uclient-fetch`). On OpenWrt 24.10 and 25.12, which enable IPv6 forwarding by default, these packages were sufficient in testing:
+
+```sh
+opkg update && opkg install iptables-nft ip6tables-nft iptables-mod-tproxy iptables-mod-nat-extra  # 24.10
+apk update && apk add iptables-nft ip6tables-nft iptables-mod-tproxy iptables-mod-nat-extra       # 25.12
+``` REDIRECT needs NAT support; UDP TPROXY additionally needs matching TPROXY/mangle modules. Installing a package does not prove its compatibility with your firmware.
 
 Check the native environment before installation:
 
@@ -30,8 +35,12 @@ test -x /usr/sbin/iptables-restore
 Then run as root:
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/LokiVPN/keen-proxy/master/tools/bootstrap.sh | KEENPROXY_PLATFORM=openwrt /bin/sh
+wget -qO- https://raw.githubusercontent.com/LokiVPN/keen-proxy/master/tools/bootstrap.sh | KEENPROXY_PLATFORM=openwrt /bin/sh
 ```
+
+With `curl` installed, `curl -fsSL URL | KEENPROXY_PLATFORM=openwrt /bin/sh` works the same way.
+
+The bootstrap warns when `podkop`, `passwall`, `passwall2`, `homeproxy`, `mwan3` or `pbr` is enabled: they can claim the same traffic or routing marks. It also warns when firewall4 flow offloading is active. The update guard still blocks new forwarded connections, but connections offloaded before the update keep their direct path until they close.
 
 The bootstrap installs `/usr/bin/keenproxy`, enables `/etc/init.d/keenproxy` for boot through procd, and starts the service. It verifies checksums and validates the configuration before replacing a running version. A failed startup triggers restoration of the previous files and service. Full and lite builds both embed TrustTunnel; no external helper is needed.
 
@@ -44,7 +53,7 @@ keenproxy --url -config /etc/keenproxy/config.yaml
 
 Use the same bootstrap command to update. Append `-s -- --version vX.Y.Z --lite` to `/bin/sh` to choose a release/variant; append `-s -- --uninstall` to stop and disable the native service and remove its binary/init script while retaining settings. Panel updates and scheduling work as described below.
 
-OpenWrt uses [SSH tunnel access](user-guide.md#ssh-tunnel) for the management pages. Once the tunnel is open, follow [First configuration](#first-configuration).
+OpenWrt uses [SSH tunnel access](user-guide.md#ssh-tunnel) for the management pages; the bootstrap prints the matching `ssh -L` command instead of a LAN address. Once the tunnel is open, follow [First configuration](#first-configuration).
 
 Native release transactions require the checksummed `keenproxy.openwrt` asset. Older releases without it are not valid native installation or rollback targets; rejection leaves the running version unchanged. Release records and update preferences live persistently under `/usr/share/keenproxy/`; rule sets, logs, and derived state under `/var/lib/keenproxy/` are normally volatile on OpenWrt.
 
