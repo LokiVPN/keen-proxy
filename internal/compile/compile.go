@@ -3,6 +3,7 @@
 package compile
 
 import (
+	"cmp"
 	"encoding/json"
 	"maps"
 	"net"
@@ -98,6 +99,24 @@ type policy struct {
 	// direct. It stays empty while no provider rules apply, so it separates
 	// policies only when provider rules use it.
 	proxy string
+	// vpn is the outbound of groups that target vpn: the policy's target
+	// while such groups exist, otherwise empty, so it separates policies
+	// only when a group uses it.
+	vpn string
+}
+
+// withVPN records the policy's target for vpn groups when the configuration
+// has any.
+func withVPN(p policy, vpnGroups bool) policy {
+	if vpnGroups && p.mode == model.ModeSplit {
+		p.vpn = p.target
+	}
+	return p
+}
+
+// usesVPNGroups reports whether an enabled group targets vpn.
+func usesVPNGroups(c *model.Config) bool {
+	return slices.ContainsFunc(c.Groups, func(g model.Group) bool { return !g.Disabled && g.Target == model.TargetVPN })
 }
 
 // splitRoute resolves where a split policy with target and network default
@@ -232,13 +251,14 @@ func policies(in Input, rules *ProviderRules) (clients, networks []policy, exclu
 		n      model.Network
 	}
 	var nets []netPol
-	providerEnabled := c.ActiveProviderRules() != nil
+	vpnGroups := usesVPNGroups(c)
+	needsTarget := c.ActiveProviderRules() != nil || vpnGroups
 	for _, n := range c.Networks {
 		p, _ := netip.ParsePrefix(n.CIDR)
 		nets = append(nets, netPol{p.Masked(), n})
 		pol := policy{source: p.Masked(), mode: n.Mode, target: n.Target}
 		pol.fallback, pol.proxy = splitRoute(n.Default, n.Target, rules)
-		networks = append(networks, pol)
+		networks = append(networks, withVPN(pol, vpnGroups))
 	}
 	for _, cl := range c.Clients {
 		ip, ok := clientIP(cl, in.Neighbors)
@@ -252,10 +272,11 @@ func policies(in Input, rules *ProviderRules) (clients, networks []policy, exclu
 				break
 			}
 		}
-		pol, ok := clientPolicy(cl, network, rules, providerEnabled)
+		pol, ok := clientPolicy(cl, network, rules, needsTarget)
 		if !ok {
 			continue
 		}
+		pol = withVPN(pol, vpnGroups)
 		pol.source = netip.PrefixFrom(ip, ip.BitLen())
 		if pol.mode == model.ModeOff {
 			if network != nil && network.Mode != model.ModeOff {
@@ -271,8 +292,9 @@ func policies(in Input, rules *ProviderRules) (clients, networks []policy, exclu
 
 // clientPolicy applies a client's own mode and target over the network that
 // contains its address (nil for none); ok is false when the client inherits
-// from no network. The result has no source.
-func clientPolicy(cl model.Client, network *model.Network, rules *ProviderRules, providerEnabled bool) (policy, bool) {
+// from no network. needsTarget tells that split routing needs a target, for
+// provider proxy rules or vpn groups. The result has no source.
+func clientPolicy(cl model.Client, network *model.Network, rules *ProviderRules, needsTarget bool) (policy, bool) {
 	p := policy{mode: cl.Mode, target: cl.Target}
 	var def string
 	if network != nil {
@@ -288,7 +310,7 @@ func clientPolicy(cl model.Client, network *model.Network, rules *ProviderRules,
 	}
 	// An explicit VPN policy can outlive the network that supplied its
 	// target. Reject traffic if that target is required and no longer exists.
-	if p.target == "" && (p.mode == model.ModeFull || p.mode == model.ModeSplit && providerEnabled) {
+	if p.target == "" && (p.mode == model.ModeFull || p.mode == model.ModeSplit && needsTarget) {
 		return policy{mode: model.ModeFull, target: model.TargetBlock}, true
 	}
 	p.fallback, p.proxy = splitRoute(def, p.target, rules)
@@ -469,6 +491,8 @@ type groupSet struct {
 	// proxy sends matching traffic to the policy's proxy outbound instead of
 	// target (provider proxy rules).
 	proxy bool
+	// vpn sends matches to the policy's vpn outbound (groups targeting vpn).
+	vpn bool
 	// invert matches addresses outside the union of country sets.
 	invert bool
 	dns    bool
@@ -495,6 +519,8 @@ func (g groupSet) send(rule obj, p policy, tags map[string]string) obj {
 		rule["action"] = "reject"
 	case g.proxy:
 		rule["outbound"] = outboundTag(p.proxy, tags)
+	case g.vpn:
+		rule["outbound"] = outboundTag(cmp.Or(p.vpn, p.target), tags)
 	default:
 		rule["outbound"] = outboundTag(g.target, tags)
 	}
@@ -524,7 +550,7 @@ func groupRuleSets(groups []model.Group, dir string, provider []groupSet) (sets 
 			continue
 		}
 		if g.IsGeo() {
-			gs := groupSet{target: g.Target, invert: g.Except}
+			gs := groupSet{target: g.Target, invert: g.Except, vpn: g.Target == model.TargetVPN}
 			add := func(prefix, code string, list *[]string) {
 				tag := prefix + strings.ToLower(code)
 				gs.tags = append(gs.tags, tag)
@@ -574,7 +600,7 @@ func groupRuleSets(groups []model.Group, dir string, provider []groupSet) (sets 
 		}
 		tag := "group-" + strconv.Itoa(i)
 		sets = append(sets, obj{"type": "inline", "tag": tag, "rules": []obj{rule}})
-		gs := groupSet{tags: []string{tag}, target: g.Target}
+		gs := groupSet{tags: []string{tag}, target: g.Target, vpn: g.Target == model.TargetVPN}
 		if g.Target == model.TargetBlock {
 			block = append(block, gs)
 		} else {
@@ -596,7 +622,7 @@ func groupRuleSets(groups []model.Group, dir string, provider []groupSet) (sets 
 			sets = append(sets, localRuleSet(tag, dir))
 			declaredDNS[tag] = true
 		}
-		gs := groupSet{tags: []string{tag}, target: g.Target, dns: true}
+		gs := groupSet{tags: []string{tag}, target: g.Target, dns: true, vpn: g.Target == model.TargetVPN}
 		if g.Target == model.TargetBlock {
 			dnsBlock = append(dnsBlock, gs)
 		} else {
@@ -616,7 +642,7 @@ func sourceRules(pols []policy, groups []groupSet, tags map[string]string) []obj
 	var rules []obj
 	for i := 0; i < len(pols); {
 		j := i + 1
-		for j < len(pols) && pols[j].mode == pols[i].mode && ((pols[i].mode == model.ModeSplit && pols[j].fallback == pols[i].fallback && pols[j].proxy == pols[i].proxy) || (pols[i].mode != model.ModeSplit && pols[j].target == pols[i].target)) {
+		for j < len(pols) && pols[j].mode == pols[i].mode && ((pols[i].mode == model.ModeSplit && pols[j].fallback == pols[i].fallback && pols[j].proxy == pols[i].proxy && pols[j].vpn == pols[i].vpn) || (pols[i].mode != model.ModeSplit && pols[j].target == pols[i].target)) {
 			j++
 		}
 		var src []string
@@ -661,6 +687,8 @@ type class struct {
 // could make different routes share a class.
 func clientClass(p policy) string {
 	switch {
+	case p.mode == model.ModeSplit && p.vpn != "":
+		return classSplit + "-" + shortHash([]byte(p.proxy+"\x00"+p.fallback+"\x00"+p.vpn))
 	case p.mode == model.ModeSplit && p.proxy != "":
 		return classSplit + "-" + shortHash([]byte(p.proxy+"\x00"+p.fallback))
 	case p.mode == model.ModeSplit && p.fallback != "":
@@ -696,13 +724,16 @@ func clientClasses(c *model.Config, rules *ProviderRules) []class {
 			split[name] = p
 		}
 	}
-	providerEnabled := c.ActiveProviderRules() != nil
+	vpnGroups := usesVPNGroups(c)
+	needsTarget := c.ActiveProviderRules() != nil || vpnGroups
 	for _, cl := range c.Clients {
-		outside, ok := clientPolicy(cl, nil, rules, providerEnabled)
+		outside, ok := clientPolicy(cl, nil, rules, needsTarget)
+		outside = withVPN(outside, vpnGroups)
 		needsBlock = needsBlock || outside.target == model.TargetBlock
 		add(outside, ok)
 		for i := range c.Networks {
-			add(clientPolicy(cl, &c.Networks[i], rules, providerEnabled))
+			p, ok := clientPolicy(cl, &c.Networks[i], rules, needsTarget)
+			add(withVPN(p, vpnGroups), ok)
 		}
 	}
 	if needsBlock {

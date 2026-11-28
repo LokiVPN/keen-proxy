@@ -147,7 +147,10 @@ func dnsSets(c *model.Config, providers map[string]ProviderRules) ([]dnsSet, []l
 	first := actionsBeforeBlock(profile)
 	var keywords []string
 	for _, r := range enabledProviderRules(c, profile) {
-		if r.Kind == providerSite && first[r.Action] {
+		// A rule the user chose comes before every default rule, as routing
+		// orders them, so it decides a name a default block rule lists too.
+		decides := first[r.Action] || r.Overridden && r.Action != providerBlock
+		if r.Kind == providerSite && decides {
 			kept, _ := usableEntries(r.Keyword, nonEmpty) // as routing keeps them
 			keywords = append(keywords, kept...)
 		}
@@ -158,7 +161,7 @@ func dnsSets(c *model.Config, providers map[string]ProviderRules) ([]dnsSet, []l
 		switch {
 		case r.Action == providerBlock:
 			kind = setProviderBlock
-		case first[r.Action]:
+		case decides:
 			kind = setProviderFirst
 		}
 		add(providerDNSTag(r.Key), kind, lists.DomainList{Suffix: r.Suffix, Exact: r.Full})
