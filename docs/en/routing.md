@@ -6,22 +6,34 @@ For diagrams of interception, DNS, and route selection, see [How traffic flows](
 
 Choose how the home split policy handles traffic and select **Save** to apply the changes.
 
-**Rules from subscription** selects one configured subscription as the source for provider rules. Use **Review source** to see the selected source's availability before saving. The source and main connection are separate settings. Saving a change to the source clears the previous source's rule switches.
+**Rules from subscription** selects one configured subscription as the source for provider rules. Use **Review source** to see the selected source's availability before saving. The source and main connection are separate settings. Saving a change to the source clears the previous source's rule switches and routes.
 
-- **By subscription rules** uses the provider's rules and your choice under **Remaining traffic**. The option is unavailable when the provider withholds its rules. The table groups rules by their action. Site and address lists each have one switch for their literal entries. Unavailable rules show a reason.
-- **All traffic through VPN** uses the main connection for unmatched traffic. Add exceptions under **Always direct**.
-- **Only my sites** sends unmatched traffic directly. Enter sites for the main connection under **Always through VPN**.
+- **By subscription rules** uses your groups, the provider's groups and your choice under **Remaining traffic**. The option is unavailable when the provider withholds its rules.
+- **All traffic through VPN** uses the main connection for traffic that no group decides.
+- **Only my sites** sends traffic that no group decides directly.
 
 Under **Remaining traffic**, **As the subscription says** (`default: profile`) is the starting choice for setup and for a reset that recreates the Home policy. **Directly** (`default: direct`) sends it past the VPN. **Through VPN** uses the main connection. **As the subscription says** shows the current provider default when the profile is available and follows it as the subscription refreshes. If no profile applies, this choice uses the main connection. Existing configurations keep their saved defaults until you change them.
 
-Both lists are visible in every mode. Enter one domain, IP address, or subnet per line. Domains include their subdomains. Your lists take priority over provider rules. A line error or the same entry in both editable lists stops the save. Groups with advanced settings are read-only on this tab and their entries don't count toward that check. Rules you switched off stay off when you return to the subscription mode with the same source. If that subscription withholds rules, you can keep the saved mode while editing your lists. A direct or blocking main connection makes the VPN option unavailable. If a subscription has no nodes for the selected target, the option follows the [reserve](#subscription-reserve) used for that target. Additional configured groups keep their existing routes and ordering, and device policies continue to determine which devices use these settings.
+### Your groups { #groups }
+
+**Your groups** lists every configured group with a switch, its route, its origin (**own** list, catalog **preset**, or **IP database** for country and category groups) and its size. Choose **Through VPN** to follow the main connection, **Direct**, **Block**, or keep the specific connection a group already uses. When several groups use specific connections, **Through the main VPN** moves them all to the main connection. A note under a group names another group or a subscription group that shares its sites and which one decides them. Open a group to edit it; country and category groups are changed in YAML.
+
+**Add group** adds groups from the bundled catalog, filtered by category or by a name or site, with one route for the selection. The catalog marks presets you already added and presets the subscription routes too. **Own list** creates a group from a name, a route and one domain, IP address or subnet per line; domains include their subdomains. A preset group follows catalog updates that arrive with KeenProxy releases: its card lists the catalog entries, where you clear an entry to exclude it, and your own additions. **Make an own copy** turns it into a list of its current entries that no longer follows the catalog.
+
+### Subscription groups { #subscription-groups }
+
+The provider's rules appear as groups under their default action. Each has a switch and a route: **As in the subscription** keeps the provider's action; **Through VPN**, **Direct** and **Block** replace it, and the choice stays across subscription refreshes and when the provider moves the group to another list. A group without data shows the reason.
+
+### Check an address { #check-address }
+
+**Check an address** shows, for a site or IP address and a device or the home network, where the current settings send it and every step that matches: the deciding group, switched-off groups, later matches and the remaining route. It sends no traffic and reports subscription groups without data, which it cannot evaluate. Connections without a readable name use recent DNS answers, which the check does not show.
 
 ## Policy building blocks
 
 | Item | Purpose |
 | --- | --- |
 | Connection | A named tunnel/proxy profile that can be selected as a target |
-| Group | A domain/address list or country selector with a target |
+| Group | A domain/address list, catalog preset, or country selector with a target |
 | Direct | Connect without a configured tunnel |
 | Block | Reject matching traffic |
 | Network | Default policy for a subnet |
@@ -30,6 +42,14 @@ Both lists are visible in every mode. Enter one domain, IP address, or subnet pe
 Country selectors with `except: true` match addresses outside the listed countries. Check the routing journal to confirm which rule handled a request.
 
 A disabled group, domain/IP entry, country, or category selector is skipped while its saved value is retained. Later matching rules and the source policy still apply. If every geo selector is off, the group is inactive even with `except: true`.
+
+Each group has a stable `id` (derived from its name when absent). `preset` references a catalog preset whose entries the group includes; `entries` then holds your additions, and `disabled_entries` may exclude catalog entries. `target: vpn` follows the target of the policy that routes the traffic, so the group moves with the main connection; a split network or device then needs a `target`. The ID `new` is reserved.
+
+```yaml
+groups:
+  - {id: youtube, name: YouTube, preset: youtube, target: vpn}
+  - {id: work, name: Work, target: direct, entries: [work.example]}
+```
 
 ## Country rules
 
@@ -110,12 +130,13 @@ networks:
 
 ## Provider rules { #provider-rules }
 
-`provider_rules` applies the routing rules that a subscription's provider sends in its Happ routing profile. `source` names the subscription. `disabled` lists the keys of rules to switch off: `<action>:<entry>`, for example `block:geosite:category-ads`, or `<action>:literals:site` and `<action>:literals:ip` for the domains and addresses the provider lists itself.
+`provider_rules` applies the routing rules that a subscription's provider sends in its Happ routing profile. `source` names the subscription. `disabled` lists the keys of rules to switch off: `<action>:<entry>`, for example `block:geosite:category-ads`, or `<action>:literals:site` and `<action>:literals:ip` for the domains and addresses the provider lists itself. `overrides` replaces the provider's action of a group with `vpn`, `direct` or `block`, keyed by the group without its action: the category entry such as `geosite:steam`, or the literal list key such as `proxy:literals:site`.
 
 ```yaml
 provider_rules:
   source: provider
   disabled: ["block:geosite:category-ads"]
+  overrides: {"geosite:steam": vpn}
 ```
 
 Set `off: true` inside `provider_rules` to turn all provider rules off while keeping `source` and `disabled`. Remove the flag or set `off: false` to use the saved switches again. A `profile` default uses the policy's target while the rules are off. Removing the source subscription from **Connections** also clears its inactive `provider_rules` block, including `disabled`.
@@ -126,7 +147,7 @@ A category that contains private subscription data has an opaque switch key. Pre
 
 The provider sends the profile with each subscription fetch: in the `routing` response header, or, when the header is empty, as a body line `happ://routing/add/<base64 JSON>` or `happ://routing/onadd/<base64 JSON>`. A `routing-enable` header (or body comment) other than `true` or `1` withholds the rules, and `happ://routing/off` means the provider sends none. If KeenProxy cannot read a refreshed profile, it keeps any complete rules already in use. KeenProxy applies only the profile's own lists; it does not follow provider updates between subscription refreshes.
 
-Every split policy, for a network or a device, applies the rules after its own groups: first the provider's domain rules in the profile's `RouteOrder` (block, direct, proxy by default), then the DNS-observation fallback for provider domains (see below), then its address rules in the same order, then country groups and the default route. Proxy rules use the policy's own target (a split policy needs one, see [the default route](#default-route)), direct rules go direct, and block rules reject the connection. A domain in two lists follows the list that comes first in `RouteOrder`. Rules without provider data and entries that sing-box cannot use are skipped. Devices that are off and a paused router are not affected.
+Every split policy, for a network or a device, applies the rules after its own groups: first the provider's domain rules whose action you overrode, then its other domain rules, each in the profile's `RouteOrder` (block, direct, proxy by default), then the DNS-observation fallback for provider domains (see below), then its address rules in the same order, then country groups and the default route. Proxy rules use the policy's own target (a split policy needs one, see [the default route](#default-route)), direct rules go direct, and block rules reject the connection. A domain in two lists follows the list that comes first in `RouteOrder`. Rules without provider data and entries that sing-box cannot use are skipped. Devices that are off and a paused router are not affected.
 
 Entries use Xray syntax. Domain lists accept `domain:` (suffix), `full:`, `keyword:`, `regexp:`, `geosite:<category>` (with an `@attribute` suffix, only the category's domains that carry that attribute) and plain text, which is a keyword. Address lists accept IP or CIDR literals and `geoip:<tag>`. `geoip:private` and `geosite:private` are skipped because private addresses always go direct. Unsupported entries are skipped, including `ext:`, `ext-domain:`, `dotless:`, negated `!` categories, invalid regular expressions, unreadable addresses, and `geosite:` or `geoip:` entries longer than 249 bytes including the prefix. The Routing page shows available rule groups and a reason beside unavailable categories. Connections shows the subscription's overall rules status. The `GlobalProxy` field of the profile decides only the `profile` default route, not these rules.
 
