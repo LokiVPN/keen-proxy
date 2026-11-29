@@ -3,6 +3,7 @@
 ## Unreleased
 
 - Show KeenProxy inside LuCI on OpenWrt (`luci-app-keenproxy`): **Services → KeenProxy** opens every page, including routing groups, the preset catalog, **Check an address** and **Configuration**, in the LuCI menu, language and theme, with light and dark modes and phone widths. LuCI sign-in and its `luci-app-keenproxy` read/write access decide who views and who manages; the SSH tunnel keeps working.
+- Check for provider opt-in to Probe-Report shortly after startup and send availability reports for active subscriptions about every three hours on Keenetic and OpenWrt. Each cycle uses a fresh grant and node checks from that delivery.
 
 ## 0.13.1
 

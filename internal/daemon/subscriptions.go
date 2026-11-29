@@ -83,6 +83,7 @@ type SubscriptionPreviewDetails struct {
 type subscriptionRuntime struct {
 	directory          string
 	fetcher            *subscription.Fetcher
+	now                func() time.Time
 	slot               chan struct{}
 	wake               chan struct{}
 	probeWake          chan struct{}
@@ -123,14 +124,12 @@ type appliedSubscription struct {
 	// provider rules lack; rulesFailures counts the retries for backoff.
 	rulesRetry    time.Time
 	rulesFailures int
-	// probeReport waits for fresh probes of a delivery that asked for a
-	// report; probeReported rate-limits reports for this source.
-	probeReport   *pendingProbeReport
-	probeReported time.Time
+	reporting     subscriptionReporting
 }
 
 type subscriptionAttempt struct {
 	result    subscription.Result
+	started   time.Time // before the GET that may issue a short-lived grant
 	at        time.Time
 	previewID uint64 // zero for an attempt that cannot be confirmed by setup
 	// rules is the provider-rules state built from result for the configured
@@ -144,6 +143,9 @@ type subscriptionAttempt struct {
 // removes and re-adds the same source settings before the request returns.
 type subscriptionRefresh struct {
 	source subscription.Source
+	// reportOnly is cleared under d.mu when a manual refresh joins this GET.
+	reportOnly bool
+	cancel     context.CancelFunc
 	// rules asks the download to evaluate provider rules from previous;
 	// rulesOnly downloads only the geo files that previous lacks.
 	rules, rulesOnly bool
@@ -155,6 +157,7 @@ func newSubscriptionRuntime(ruleSetDir string) subscriptionRuntime {
 	return subscriptionRuntime{
 		directory: dir,
 		fetcher:   subscription.NewFetcher(filepath.Join(dir, "identity"), nil),
+		now:       time.Now,
 		slot:      make(chan struct{}, 1),
 		wake:      make(chan struct{}, 1),
 		probeWake: make(chan struct{}, 1),
@@ -215,6 +218,7 @@ func (d *Daemon) cacheSubscriptionPreview(source subscription.Source, attempt su
 	attempt.previewID = d.subscriptions.previewSeq
 	cached := attempt
 	cached.result.RoutingSummary = nil
+	cached.result.ProbeReportURL = ""
 	d.subscriptions.previews[identity] = cached
 	return attempt
 }
@@ -367,6 +371,8 @@ func (d *Daemon) refreshSubscriptionLocked(id string) bool {
 		state.next = time.Time{}
 		d.subscriptions.states[id] = state
 		wakeSubscriptionWorker(d.subscriptions.wake)
+	} else {
+		state.request.reportOnly = false
 	}
 	return true
 }
@@ -526,6 +532,7 @@ func (d *Daemon) subscriptionDraftLocked(cfg *model.Config, candidates map[subsc
 	if len(cfg.Subscriptions) == 0 {
 		return nil
 	}
+	reportSources := activeProbeReportSources(cfg)
 	states := make(map[string]appliedSubscription, len(cfg.Subscriptions))
 	for _, source := range cfg.Subscriptions {
 		state := d.subscriptions.states[source.ID]
@@ -535,6 +542,8 @@ func (d *Daemon) subscriptionDraftLocked(cfg *model.Config, candidates map[subsc
 			state = appliedSubscription{snapshot: subscriptionSnapshot{Selection: state.snapshot.Selection}}
 		}
 		state.source = source
+		rearmReporting := !state.reporting.active
+		state.reporting.active = reportSources[source.ID]
 		if candidate, ok := candidates[identity]; ok && (replaced || identity == checked) {
 			// A retry can complete the rules while confirmation evaluates
 			// an older snapshot. Keep that success if the lookup failed.
@@ -551,11 +560,22 @@ func (d *Daemon) subscriptionDraftLocked(cfg *model.Config, candidates map[subsc
 			state.request = nil
 			state.recordAttempt(candidate)
 			state.accept(candidate)
+			state.reporting.noteFetch(candidate)
+			// Once accepted, acquire a new grant from the saved source.
+			rearmReporting = true
 			if state.probeEpoch != previousEpoch {
 				// Keep the running queue available to a rollback.
 				state.checks.pending = maps.Clone(state.checks.pending)
 				state.checks.retain(state.snapshot.Nodes)
 			}
+		}
+		if !state.reporting.active {
+			state.reporting.pending = nil
+			if state.request != nil && state.request.reportOnly {
+				state.request = nil
+			}
+		} else if rearmReporting && !state.reporting.next.IsZero() {
+			state.reporting.next = staggerProbeReport(d.subscriptions.now())
 		}
 		syncProviderRules(cfg, &state)
 		if replaced || identity == checked {
@@ -566,14 +586,29 @@ func (d *Daemon) subscriptionDraftLocked(cfg *model.Config, candidates map[subsc
 	return states
 }
 
+// cancelSupersededSubscriptionWorkLocked runs after configuration activation.
+// A failed draft leaves the old refresh and delivery available for rollback.
+func (d *Daemon) cancelSupersededSubscriptionWorkLocked(previous map[string]appliedSubscription) {
+	for id, old := range previous {
+		state := d.subscriptions.states[id]
+		if req := old.request; req != nil && req != state.request && req.cancel != nil {
+			req.cancel()
+		}
+		if p := old.reporting.pending; p != nil && p != state.reporting.pending && p.cancel != nil {
+			p.cancel()
+		}
+	}
+}
+
 // fetchSubscription serializes direct downloads and bounds concurrent validation.
 func (d *Daemon) fetchSubscription(ctx context.Context, source subscription.Source, preview bool) subscriptionAttempt {
 	select {
 	case d.subscriptions.slot <- struct{}{}:
 	case <-ctx.Done():
-		return subscriptionAttempt{result: subscription.Result{State: subscription.StateNetworkError, Error: "subscription fetch cancelled", Transient: true}, at: time.Now()}
+		return subscriptionAttempt{result: subscription.Result{State: subscription.StateNetworkError, Error: "subscription fetch cancelled", Transient: true}, at: d.subscriptions.now()}
 	}
 	defer func() { <-d.subscriptions.slot }()
+	started := d.subscriptions.now()
 	result := d.subscriptions.fetcher.Fetch(ctx, source)
 	if result.State == subscription.StateReady {
 		var skipped int
@@ -583,7 +618,7 @@ func (d *Daemon) fetchSubscription(ctx context.Context, source subscription.Sour
 			result.State, result.Error = subscription.StateUnsupported, "no subscription nodes are supported by this build"
 		}
 	}
-	attempt := subscriptionAttempt{result: result, at: time.Now()}
+	attempt := subscriptionAttempt{result: result, started: started, at: d.subscriptions.now()}
 	if preview {
 		return d.cacheSubscriptionPreview(source, attempt)
 	}
@@ -621,28 +656,33 @@ func validSubscriptionNodes(ctx context.Context, nodes []subscription.Node) bool
 // runSubscriptions owns scheduled downloads. Only activation and status updates
 // take d.mu, so a slow provider cannot hold up configuration or interception.
 func (d *Daemon) runSubscriptions(ctx context.Context) {
-	tick := time.NewTicker(time.Minute)
-	defer tick.Stop()
 	for ctx.Err() == nil {
 		d.mu.Lock()
-		now := time.Now()
-		d.expireSubscriptionPreviewsLocked(now)
-		request := d.nextSubscriptionRefreshLocked(now)
-		reportID, report := d.dueProbeReportLocked(now)
-		d.mu.Unlock()
-		if reportID != "" {
-			d.sendProbeReport(ctx, reportID, report)
+		if d.closed {
+			d.mu.Unlock()
+			return
 		}
-		if request != nil {
+		now := d.subscriptions.now()
+		d.expireSubscriptionPreviewsLocked(now)
+		if id, report, sendCtx := d.dueProbeReportLocked(ctx, now); report != nil {
+			d.mu.Unlock()
+			d.sendProbeReport(sendCtx, id, report)
+			continue
+		}
+		if request := d.nextSubscriptionRefreshLocked(now); request != nil {
+			d.mu.Unlock()
 			d.runSubscriptionRequest(ctx, request)
 			continue
 		}
+		wait := d.probeReportWakeInLocked(now)
+		d.mu.Unlock()
+		tick := time.NewTimer(wait)
 		select {
 		case <-ctx.Done():
-			return
 		case <-d.subscriptions.wake:
 		case <-tick.C:
 		}
+		tick.Stop()
 	}
 }
 
@@ -660,6 +700,15 @@ func (d *Daemon) runSubscriptionRequest(ctx context.Context, request *subscripti
 		}
 		return
 	}
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	d.mu.Lock()
+	if state := d.subscriptions.states[request.source.ID]; state.request != request || d.applyAdmissionLocked(ctx) != nil {
+		d.mu.Unlock()
+		return
+	}
+	request.cancel = cancel
+	d.mu.Unlock()
 	attempt := d.fetchSubscription(ctx, request.source, false)
 	if request.rules && attempt.result.State == subscription.StateReady {
 		attempt.rules = d.evaluateProviderRules(ctx, request.source.ID, attempt.result, request.previous)
@@ -671,22 +720,24 @@ func (d *Daemon) runSubscriptionRequest(ctx context.Context, request *subscripti
 	}
 }
 
-// nextSubscriptionRefreshLocked claims the first due request: a scheduled
-// refresh, or a geo file retry for partial provider rules.
+// nextSubscriptionRefreshLocked shares one worker between manual, scheduled,
+// and report-driven GETs. Existing refreshes and rule retries go first.
 func (d *Daemon) nextSubscriptionRefreshLocked(now time.Time) *subscriptionRefresh {
 	if d.cfg == nil || d.closed || d.startupBlocked != nil {
 		return nil
 	}
+	var request *subscriptionRefresh
 	for _, source := range d.cfg.Subscriptions {
 		state := d.subscriptions.states[source.ID]
 		if state.request != nil {
 			continue
 		}
 		rulesSource := source.ID == providerRulesSource(d.cfg)
-		var request *subscriptionRefresh
+		regular := !now.Before(state.next)
 		switch {
-		case !now.Before(state.next):
+		case regular || request == nil && state.reporting.due(now):
 			request = &subscriptionRefresh{source: source}
+			request.reportOnly = !regular
 			if rulesSource {
 				request.rules, request.previous = true, state.snapshot.Rules
 			}
@@ -695,11 +746,16 @@ func (d *Daemon) nextSubscriptionRefreshLocked(now time.Time) *subscriptionRefre
 		default:
 			continue
 		}
-		state.request = request
-		d.subscriptions.states[source.ID] = state
-		return request
+		if !request.reportOnly {
+			break
+		}
 	}
-	return nil
+	if request != nil {
+		state := d.subscriptions.states[request.source.ID]
+		state.request = request
+		d.subscriptions.states[request.source.ID] = state
+	}
+	return request
 }
 
 func (d *Daemon) finishSubscriptionRefreshLocked(request *subscriptionRefresh, attempt subscriptionAttempt) {
@@ -710,16 +766,17 @@ func (d *Daemon) finishSubscriptionRefreshLocked(request *subscriptionRefresh, a
 	}
 	state := previous
 	state.request = nil
-	state.recordAttempt(attempt)
+	state.reporting.noteFetch(attempt)
 	if attempt.result.State != subscription.StateReady {
-		d.subscriptions.states[id] = state
-		if state.failures <= 1 {
-			d.audit("system", "Subscription refresh failed", id, "warn", state.attempt.result.State)
-		}
+		d.rejectSubscriptionRefreshLocked(state, request, attempt)
 		return
 	}
 
+	state.recordAttempt(attempt)
 	state.accept(attempt)
+	if request.reportOnly {
+		state.next = previous.next
+	}
 	// Apply may have turned provider rules off or on during the download.
 	syncProviderRules(d.cfg, &state)
 	if attempt.rules != nil {
@@ -730,13 +787,11 @@ func (d *Daemon) finishSubscriptionRefreshLocked(request *subscriptionRefresh, a
 	coreChanged := !sameNodes || !sameProviderRules(previous.snapshot.Rules, state.snapshot.Rules)
 	before, err := d.activateSubscriptionStateLocked(id, state, coreChanged)
 	if err != nil {
-		state = d.subscriptions.states[id]
-		state.request = nil
-		state.recordAttempt(subscriptionAttempt{at: attempt.at, result: subscription.Result{
+		restored := d.subscriptions.states[id]
+		restored.request, restored.reporting = nil, state.reporting
+		d.rejectSubscriptionRefreshLocked(restored, request, subscriptionAttempt{at: attempt.at, result: subscription.Result{
 			State: subscriptionActivationError, Error: "subscription update could not be activated or saved",
 		}})
-		d.subscriptions.states[id] = state
-		d.audit("system", "Subscription refresh failed", id, "warn", subscriptionActivationError)
 		return
 	}
 	if sameNodes {
@@ -749,8 +804,22 @@ func (d *Daemon) finishSubscriptionRefreshLocked(request *subscriptionRefresh, a
 		wakeSubscriptionWorker(d.subscriptions.probeWake)
 	}
 	d.auditSubscriptionSelectionsLocked(before)
-	d.queueProbeReportLocked(id, attempt.result, attempt.at)
+	d.queueProbeReportLocked(id, attempt)
 	d.audit("system", "Subscription refreshed", id, "ok", fmt.Sprintf("%d usable nodes", len(state.snapshot.Nodes)))
+}
+
+// A report-only failure leaves ordinary refresh timing and status intact.
+func (d *Daemon) rejectSubscriptionRefreshLocked(state appliedSubscription, request *subscriptionRefresh, attempt subscriptionAttempt) {
+	id := request.source.ID
+	if request.reportOnly {
+		d.audit("system", "Subscription probe report refresh failed", id, "warn", attempt.result.State)
+	} else {
+		state.recordAttempt(attempt)
+		if state.failures <= 1 || attempt.result.State == subscriptionActivationError {
+			d.audit("system", "Subscription refresh failed", id, "warn", attempt.result.State)
+		}
+	}
+	d.subscriptions.states[id] = state
 }
 
 // activateSubscriptionStateLocked publishes state for id, reconciles the core
@@ -817,6 +886,7 @@ func equalSubscriptionNodes(a, b []subscription.Node) bool {
 
 func (s *appliedSubscription) recordAttempt(attempt subscriptionAttempt) {
 	attempt.result.Nodes, attempt.rules, attempt.rulesBase = nil, nil, nil
+	attempt.result.ProbeReportURL = ""
 	s.attempt = attempt
 	interval := subscriptionRefreshInterval(attempt.result.Metadata)
 	if attempt.result.Metadata.UpdateIntervalHours == 0 {

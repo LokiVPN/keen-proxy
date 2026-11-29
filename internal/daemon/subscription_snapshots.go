@@ -84,9 +84,11 @@ func (d *Daemon) loadSubscriptionSnapshotsLocked(ctx context.Context, cfg *model
 		d.audit("system", "Subscription snapshots unavailable", "subscriptions", "warn", "saved snapshots could not be opened privately")
 	}
 
+	reportSources := activeProbeReportSources(cfg)
 	states := make(map[string]appliedSubscription, len(cfg.Subscriptions))
 	for _, source := range cfg.Subscriptions {
 		state := appliedSubscription{source: source, probeEpoch: new(byte)}
+		state.reporting.active = reportSources[source.ID]
 		snapshot := snapshots[subscriptionFingerprint(source)]
 		switch {
 		case len(snapshot.Nodes) == 0 || snapshot.LastSuccess.IsZero():
@@ -101,6 +103,8 @@ func (d *Daemon) loadSubscriptionSnapshotsLocked(ctx context.Context, cfg *model
 				state.recordAttempt(subscriptionAttempt{at: snapshot.LastSuccess, result: subscription.Result{
 					State: subscription.StateReady,
 				}})
+				// The snapshot has no verified opt-in for this daemon run.
+				state.reporting.next = staggerProbeReport(d.subscriptions.now())
 			}
 		}
 		syncProviderRules(cfg, &state)

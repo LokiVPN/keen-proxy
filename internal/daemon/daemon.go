@@ -492,6 +492,7 @@ func (d *Daemon) applyConfigLocked(ctx context.Context, cfg *model.Config, save 
 		d.startupBlocked = nil
 		close(activation)
 	}
+	d.cancelSupersededSubscriptionWorkLocked(previousSubscriptions)
 	d.commitDomainCacheLocked()
 	d.stats.ForgetConnections(removedConnections)
 	d.stats.RetainSubscriptionNodes(d.subscriptions.members)
