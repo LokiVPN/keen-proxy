@@ -5,9 +5,13 @@ import (
 	"slices"
 )
 
-// conflictingServices are OpenWrt services that intercept traffic or change
-// policy routing themselves and can claim the traffic KeenProxy routes.
-var conflictingServices = []string{"homeproxy", "mwan3", "passwall", "passwall2", "pbr", "podkop"}
+// conflictingServices are OpenWrt services that intercept traffic, change
+// policy routing or take over LAN DNS, and so can claim what KeenProxy routes.
+// The bootstrap warns about the same list.
+var conflictingServices = []string{
+	"adguardhome", "homeproxy", "https-dns-proxy", "mihomo", "mwan3", "nikki", "openclash",
+	"passwall", "passwall2", "pbr", "podkop", "sing-box", "v2raya", "xray",
+}
 
 // enabledConflicts lists the conflicting services that start at boot, found
 // by their procd start links under rcDir (/etc/rc.d). Keenetic has none.
