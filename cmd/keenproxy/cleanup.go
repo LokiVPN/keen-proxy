@@ -24,11 +24,13 @@ func cleanupInterception(configPath string, fw *netfilter.Firewall, w io.Writer)
 	cfg.Defaults()
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
-	// The TPROXY plan's jumps include every jump REDIRECT uses.
-	if err := fw.Remove(ctx, netfilter.Plan{Mode: model.InterceptTProxy}); err != nil {
+	// The TPROXY plan's jumps include every jump REDIRECT uses. IPv6 is
+	// cleaned whenever ip6tables and kernel IPv6 exist, whatever the setting:
+	// the dead daemon may have run with another one.
+	if err := fw.Remove(ctx, netfilter.Plan{Mode: model.InterceptTProxy, IPv6: true}); err != nil {
 		fmt.Fprintln(w, "cleanup: firewall:", err)
 	}
-	route := netfilter.TProxyRoute{Mark: cfg.Intercept.FWMark, Table: cfg.Intercept.RouteTable}
+	route := netfilter.TProxyRoute{Mark: cfg.Intercept.FWMark, Table: cfg.Intercept.RouteTable, IPv6: true}
 	if err := route.Remove(); err != nil {
 		fmt.Fprintln(w, "cleanup: policy route:", err)
 	}

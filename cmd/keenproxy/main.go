@@ -68,6 +68,7 @@ func main() {
 	if *cleanup {
 		fw := netfilter.NewFirewall()
 		fw.IPTables, fw.Restore = *iptables, *restore
+		fw.IP6Tables, fw.Restore6 = siblingTool(*ip6tables, *iptables, "ip6tables"), siblingTool(*restore6, *restore, "ip6tables-restore")
 		cleanupInterception(*configPath, fw, os.Stderr)
 		return
 	}
