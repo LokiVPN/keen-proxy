@@ -21,7 +21,11 @@ import tarfile
 import tempfile
 from pathlib import Path
 
-DEPENDS = ['ca-bundle', 'iptables-nft', 'ip6tables-nft', 'iptables-mod-tproxy', 'iptables-mod-nat-extra']
+# iptables-mod-extra supplies addrtype (IPv6 router-address bypass) and
+# kmod-ipt-conntrack the conntrack match of the guards; stock OpenWrt has
+# neither.
+DEPENDS = ['ca-bundle', 'iptables-nft', 'ip6tables-nft', 'iptables-mod-tproxy', 'iptables-mod-nat-extra',
+           'iptables-mod-extra', 'kmod-ipt-conntrack']
 LUCI_DEPENDS = ['luci-base', 'ucode-mod-socket', 'keenproxy-daemon']
 LICENSE = 'GPL-3.0-only'
 
@@ -36,6 +40,8 @@ TARGETS = {
 
 PREINST = '''#!/bin/sh
 # KeenProxy package for release {arch}: refuse another CPU before files land.
+# An image build (IPKG_INSTROOT) runs on the build host's CPU; skip the check.
+[ -z "${{IPKG_INSTROOT:-}}" ] || exit 0
 case "$(uname -m)" in
     {machines}) ;;
     *) echo "KeenProxy: this package is for {arch}, not $(uname -m)" >&2; exit 1 ;;
@@ -182,7 +188,9 @@ def luci_package(version, source):
     files = {}
     for path in sorted((source / 'root').rglob('*')):
         if path.is_file():
-            files[str(path.relative_to(source / 'root'))] = (path.read_bytes(), 0o644)
+            # Keep the source's executable bit for rpcd scripts or uci-defaults.
+            mode = 0o755 if path.stat().st_mode & 0o111 else 0o644
+            files[str(path.relative_to(source / 'root'))] = (path.read_bytes(), mode)
     for kind, name in (('controller', 'keenproxy.uc'), ('template', 'keenproxy.ut')):
         files[f'usr/share/ucode/luci/{kind}/{name}'] = ((source / 'ucode' / kind / name).read_bytes(), 0o644)
     return Package('luci-app-keenproxy', version, 'LuCI pages for KeenProxy', LUCI_DEPENDS, files,
