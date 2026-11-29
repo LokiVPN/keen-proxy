@@ -109,10 +109,11 @@ ip netns exec wan /work/provider 198.51.100.2:8444 /tmp/provider-ca.pem /tmp/pro
 	/sub-reserve /tmp/provider-reserve-nodes.txt /tmp/provider-profile.json >/tmp/provider.log 2>&1 &
 for i in $(seq 1 50); do [ -s /tmp/provider-ca.pem ] && break; sleep 0.1; done
 [ -s /tmp/provider-ca.pem ] || { cat /tmp/provider.log; fail "subscription provider did not start"; }
+# This Debian router is not OpenWrt, so IPv6 interception needs ipv6: on.
 cat >/tmp/config.yaml <<YAML
 lan: {interface: br0}
 dns: {listen: "0.0.0.0:5354", upstreams: ["udp://198.51.100.2:53"], fallback: "127.0.0.1:53", bypass_sources: ["192.168.77.11"]}
-intercept: {mode: redirect}
+intercept: {mode: redirect, ipv6: "on"}
 geoip: {file: /tmp/geo.mmdb}
 connections:
   - {id: ss, type: link, link: "$SS"}
