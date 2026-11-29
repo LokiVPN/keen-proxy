@@ -886,7 +886,9 @@ func Parse(raw []byte) (*Config, error) {
 	if err := dec.Decode(&extra); err != io.EOF {
 		return nil, fmt.Errorf("expected exactly one YAML document")
 	}
-	if c.SchemaVersion < SchemaVersion {
+	// Schema 3 introduced preset references; later files already hold them,
+	// and folding again would turn a user's own copy back into a preset.
+	if c.SchemaVersion < 3 {
 		c.migrateGroups()
 	}
 	c.Defaults()

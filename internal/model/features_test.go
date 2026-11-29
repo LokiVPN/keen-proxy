@@ -1,8 +1,11 @@
 package model
 
 import (
+	"fmt"
 	"strings"
 	"testing"
+
+	"github.com/ordo-systems/keen-proxy/internal/catalog"
 )
 
 func TestSchemaAndDNSPolicy(t *testing.T) {
@@ -38,14 +41,14 @@ func TestSchemaAndDNSPolicy(t *testing.T) {
 
 // Files written by older releases keep loading as versions 1 and 2; this
 // release writes version 3 and rejects versions it does not know.
-func TestSchemaVersionsOneToThreeLoad(t *testing.T) {
-	for raw, want := range map[string]int{"schema_version: 1": 1, "schema_version: 2": 2, "schema_version: 3": 3} {
+func TestSchemaVersionsOneToFourLoad(t *testing.T) {
+	for raw, want := range map[string]int{"schema_version: 1": 1, "schema_version: 2": 2, "schema_version: 3": 3, "schema_version: 4": 4} {
 		c, err := Parse([]byte(raw))
 		if err != nil || c.SchemaVersion != want {
 			t.Fatalf("Parse(%q) = %v, %v; want version %d", raw, c, err, want)
 		}
 	}
-	for _, raw := range []string{"schema_version: 4", "schema_version: -1"} {
+	for _, raw := range []string{"schema_version: 5", "schema_version: -1"} {
 		if _, err := Parse([]byte(raw)); err == nil || !strings.Contains(err.Error(), "schema_version") {
 			t.Fatalf("Parse(%q) error = %v", raw, err)
 		}
@@ -118,5 +121,23 @@ func TestDNSBypassSourcesValidation(t *testing.T) {
 				t.Fatalf("Validate() = %v", err)
 			}
 		})
+	}
+}
+
+// Schema 3 files already hold preset references. Loading one must not fold a
+// user's own copy of a preset back into the preset; older files still fold.
+func TestSchema3OwnPresetCopyStaysOwn(t *testing.T) {
+	p := catalog.All()[0]
+	entries := append(append([]string{}, p.Domains...), p.Prefixes...)
+	for version, wantPreset := range map[int]string{2: p.ID, 3: ""} {
+		raw := fmt.Sprintf("schema_version: %d\ngroups:\n  - {name: %q, target: direct, entries: [%s]}\n",
+			version, p.Name, `"`+strings.Join(entries, `", "`)+`"`)
+		c, err := Parse([]byte(raw))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if c.Groups[0].Preset != wantPreset {
+			t.Errorf("schema %d: preset %q, want %q", version, c.Groups[0].Preset, wantPreset)
+		}
 	}
 }
