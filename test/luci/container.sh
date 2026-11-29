@@ -148,12 +148,22 @@ code=$(curl -s -b "$jar" -o /dev/null -w '%{http_code}' -F "rev=$rev" -F "checke
 echo "limits and large configuration: ok"
 
 # A killed daemon leaves its socket; LuCI reports it and recovers on restart.
-kill -9 "$daemon"
-sleep 1
+# Reap the old process first: the stale socket still exists, so only a page
+# that needs the relay proves the new daemon is serving.
+old=$daemon
+kill -9 "$old"
+wait "$old" 2>/dev/null || :
+i=0
+while kill -0 "$old" 2>/dev/null; do
+    i=$((i + 1)); [ "$i" -lt 30 ] || fail "killed daemon $old did not exit"
+    sleep 1
+done
 code=$(curl -s -b "$jar" -o /dev/null -w '%{http_code}' "$base/routing")
 [ "$code" = 502 ] || fail "LuCI with a dead daemon returned HTTP $code, want 502"
 start_daemon
-wait_relay || fail "relay socket not back after restart"
-code=$(curl -s -b "$jar" -o /dev/null -w '%{http_code}' "$base/routing")
-[ "$code" = 200 ] || fail "LuCI after restart returned HTTP $code"
+i=0
+until [ "$(curl -s -b "$jar" -o /dev/null -w '%{http_code}' "$base/routing")" = 200 ]; do
+    i=$((i + 1)); [ "$i" -lt 30 ] || fail "LuCI did not serve KeenProxy within 30 s of the restart"
+    sleep 1
+done
 echo "restart: ok"

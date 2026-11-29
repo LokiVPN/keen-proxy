@@ -9,6 +9,8 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -143,5 +145,64 @@ func TestConfigPageKeepsALargeCheckedFileForApply(t *testing.T) {
 	}
 	if w := post("a", url.Values{"rev": {Revision(f.Config())}, "action": {"apply"}, "checked": {checked}}); w.Code != http.StatusUnprocessableEntity || f.applies != 1 {
 		t.Fatalf("a kept file applied twice: HTTP %d, %d applies", w.Code, f.applies)
+	}
+}
+
+// Only one of several concurrent Applies may take a kept file, and a
+// successful one must not drop a newer check.
+func TestConfigDraftsReserveOneApplyPerGeneration(t *testing.T) {
+	var d configDrafts
+	key := sha256.Sum256([]byte("session"))
+	id := d.keep(key, []byte("first"))
+	var wg sync.WaitGroup
+	var taken atomic.Int32
+	for range 8 {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			if _, ok := d.take(key, id); ok {
+				taken.Add(1)
+			}
+		}()
+	}
+	wg.Wait()
+	if taken.Load() != 1 {
+		t.Fatalf("%d concurrent Applies took the kept file, want 1", taken.Load())
+	}
+	d.release(id)
+	if _, ok := d.take(key, id); !ok {
+		t.Fatal("a failed Apply did not hand the file back")
+	}
+	newer := d.keep(key, []byte("second"))
+	d.drop(id)
+	if raw, ok := d.take(key, newer); !ok || string(raw) != "second" {
+		t.Fatal("finishing an older Apply dropped a newer check")
+	}
+}
+
+// The kept file, which may hold credentials, is freed when it expires even
+// if nobody comes back for it.
+func TestConfigDraftsExpire(t *testing.T) {
+	saved := configDraftTTL
+	configDraftTTL = 20 * time.Millisecond
+	t.Cleanup(func() { configDraftTTL = saved })
+	var d configDrafts
+	key := sha256.Sum256([]byte("session"))
+	id := d.keep(key, []byte("secret"))
+	deadline := time.Now().Add(2 * time.Second)
+	for {
+		d.mu.Lock()
+		freed := d.raw == nil
+		d.mu.Unlock()
+		if freed {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("expired configuration still held")
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	if _, ok := d.take(key, id); ok {
+		t.Fatal("an expired configuration was applied")
 	}
 }

@@ -11,11 +11,13 @@
 'use strict';
 
 import * as socket from 'socket';
-import { lstat, fdopen, mkstemp } from 'fs';
+import { lstat, fdopen, mkstemp, open } from 'fs';
 
 const RUN_DIR = '/var/run/keenproxy';
 const RELAY_DIR = RUN_DIR + '/luci';
 const RELAY_SOCKET = RELAY_DIR + '/relay.sock';
+// Held while an archive sits in /tmp: one at a time, whatever the browsers do.
+const SPOOL_LOCK = RELAY_DIR + '/spool.lock';
 
 // uhttpd stops a LuCI request 60 s after it starts, whatever it has sent;
 // the whole exchange with the daemon must end before that.
@@ -37,11 +39,18 @@ const PASS_HEADERS = [
 	'etag', 'last-modified', 'location', 'set-cookie', 'vary'
 ];
 
+const NO_STORAGE = 'KeenProxy could not prepare the download in /tmp. Free some space and try again.';
+const BUSY = 'Another KeenProxy download is being prepared. Try again in a moment.';
 const TOO_LARGE = 'This KeenProxy page is too large to show inside LuCI.';
 const NOT_RUNNING = 'KeenProxy is not running or does not accept LuCI requests. Start the service and reload the page.';
 
-// Set when the request starts; every wait on the daemon ends by then.
+// Monotonic second when the request's budget ends; every blocking step
+// (connect, send, receive, request body, output) checks what is left.
 let deadline = 0;
+
+function left() {
+	return deadline - clock(true)[0];
+}
 
 // Header values and request targets travel into a raw HTTP request. Accept
 // printable ASCII only: a control byte such as a bare LF, which some uhttpd
@@ -105,22 +114,29 @@ function daemon_path(base) {
 	return path + query;
 }
 
-// Read the request body, or return 413 when it is too large. An oversized
-// body is still read and dropped, up to MAX_DRAIN: answering before the
+// Read the request body. Returns the body, 413 when it is too large, or 408
+// when it does not arrive within the budget. An oversized body is still read
+// and dropped, up to MAX_DRAIN and within the budget: answering before the
 // client finished sending makes uhttpd reset the connection, and the browser
-// would show a network error instead of the 413 page.
+// would show a network error instead of the 413 page. A body larger than
+// MAX_DRAIN, or one still arriving when the budget ends, gets its 413 early
+// and the browser may see the reset instead. A stalled client is cut off by
+// uhttpd's own network timeout.
 function read_body() {
 	let declared = +(http.getenv('CONTENT_LENGTH') ?? 0);
 	let chunks = [], size = 0, chunk;
 
-	while (size <= MAX_DRAIN && (chunk = http.input()) != null && chunk != '') {
+	while (size <= MAX_DRAIN && left() > 0 && (chunk = http.input()) != null && chunk != '') {
 		size += length(chunk);
 
 		if (size <= MAX_BODY && declared <= MAX_BODY)
 			push(chunks, chunk);
 	}
 
-	return (size > MAX_BODY || declared > MAX_BODY) ? 413 : join('', chunks);
+	if (size > MAX_BODY || declared > MAX_BODY)
+		return 413;
+
+	return (size < declared) ? 408 : join('', chunks);
 }
 
 // Upstream is one HTTP/1.1 exchange on a fresh socket. The reader buffers
@@ -131,12 +147,12 @@ function upstream(sock) {
 		sock, buf: '', failed: false,
 
 		fill: function() {
-			let left = deadline - time();
+			let wait = left();
 
-			if (left <= 0)
+			if (wait <= 0)
 				return false;
 
-			this.sock.setopt(socket.SOL_SOCKET, socket.SO_RCVTIMEO, { tv_sec: left, tv_usec: 0 });
+			this.sock.setopt(socket.SOL_SOCKET, socket.SO_RCVTIMEO, { tv_sec: wait, tv_usec: 0 });
 
 			let chunk = this.sock.recv(65536);
 
@@ -213,7 +229,7 @@ function upstream(sock) {
 }
 
 function exchange(method, path, headers, body) {
-	let sock = socket.connect({ family: socket.AF_UNIX, path: RELAY_SOCKET }, null, null, 5000);
+	let sock = socket.connect({ family: socket.AF_UNIX, path: RELAY_SOCKET }, null, null, min(5, left()) * 1000);
 
 	if (!sock)
 		return null;
@@ -225,7 +241,6 @@ function exchange(method, path, headers, body) {
 		return null;
 	}
 
-	sock.setopt(socket.SOL_SOCKET, socket.SO_SNDTIMEO, { tv_sec: max(1, deadline - time()), tv_usec: 0 });
 
 	let req = `${method} ${path} HTTP/1.1\r\nHost: keenproxy\r\nConnection: close\r\n`;
 
@@ -236,6 +251,15 @@ function exchange(method, path, headers, body) {
 	req += `Content-Length: ${length(body)}\r\n\r\n${body}`;
 
 	for (let sent = 0; sent < length(req);) {
+		let wait = left();
+
+		if (wait <= 0) {
+			sock.close();
+			return null;
+		}
+
+		sock.setopt(socket.SOL_SOCKET, socket.SO_SNDTIMEO, { tv_sec: wait, tv_usec: 0 });
+
 		let n = sock.send(substr(req, sent));
 
 		if (n == null || n <= 0) {
@@ -308,7 +332,8 @@ function header_value(res, name) {
 
 // Show a LuCI-styled page when the relay or the daemon cannot answer.
 function render_error(status, text) {
-	const reasons = { '400': 'Bad Request', '403': 'Forbidden', '413': 'Payload Too Large', '502': 'Bad Gateway' };
+	const reasons = { '400': 'Bad Request', '403': 'Forbidden', '408': 'Request Timeout', '413': 'Payload Too Large',
+		'502': 'Bad Gateway', '503': 'Service Unavailable', '507': 'Insufficient Storage' };
 
 	http.status(status, reasons[`${status}`]);
 	http.header('Cache-Control', 'no-store');
@@ -349,12 +374,20 @@ function stream_out(res, length, write_body) {
 
 	out.write(head + '\r\n');
 	out.flush();
-	write_body((piece) => { out.write(piece); out.flush(); });
+	// Past the budget the body stops short of its length: the browser
+	// reports an incomplete download rather than a damaged file.
+	write_body((piece) => {
+		if (left() <= 0)
+			return false;
+
+		out.write(piece);
+		out.flush();
+	});
 	http.eoh = true;
 }
 
 function action_proxy() {
-	deadline = time() + DEADLINE_S;
+	deadline = clock(true)[0] + DEADLINE_S;
 
 	const base = dispatcher.build_url('admin', 'services', 'keenproxy');
 	const method = http.getenv('REQUEST_METHOD');
@@ -403,6 +436,9 @@ function action_proxy() {
 	if (body == 413)
 		return render_error(413, _('The upload is too large for KeenProxy.'));
 
+	if (body == 408)
+		return render_error(408, _('The upload did not arrive in time.'));
+
 	let res = exchange(method, path, headers, body);
 
 	if (!res)
@@ -426,9 +462,10 @@ function action_proxy() {
 		return;
 	}
 
+	// HEAD carries no body to measure; omit the length rather than send 0.
 	if (method == 'HEAD') {
 		res.up.sock.close();
-		return stream_out(res, res.length, () => {});
+		return stream_out(res, null, () => {});
 	}
 
 	// A declared length streams through: if the daemon stops early, the
@@ -440,33 +477,64 @@ function action_proxy() {
 	}
 
 	// Without a declared length the browser could not tell a cut download
-	// from a whole one: spool it to /tmp up to a limit, check the final chunk,
-	// then send it with its length.
-	let spool = mkstemp(), size = 0;
+	// from a whole one: spool it to /tmp up to a limit, check the final chunk
+	// and the stored size, then send it with its length. One archive at a
+	// time may sit in /tmp.
+	let lock = open(SPOOL_LOCK, 'w');
+
+	if (!lock || !lock.lock('xn')) {
+		lock?.close();
+		res.up.sock.close();
+		return render_error(503, _(BUSY));
+	}
+
+	let spool = mkstemp();
+
+	if (!spool) {
+		lock.close();
+		res.up.sock.close();
+		return render_error(507, _(NO_STORAGE));
+	}
+
+	let size = 0, stored = true;
 	let complete = res.up.body(res, (piece) => {
 		size += length(piece);
 
 		if (size > MAX_DOWNLOAD)
 			return false;
 
-		spool.write(piece);
+		if (spool.write(piece) != length(piece)) {
+			stored = false;
+			return false;
+		}
 	});
 
 	res.up.sock.close();
 
-	if (!complete) {
+	// Seeking flushes the buffer and fails if that fails; the end offset
+	// proves every byte reached the file.
+	if (complete && stored)
+		stored = spool.seek(0, 2) && spool.tell() == size && spool.seek(0);
+
+	if (!complete || !stored) {
 		spool.close();
+		lock.close();
+
+		if (!stored)
+			return render_error(507, _(NO_STORAGE));
+
 		return render_error(502, _(size > MAX_DOWNLOAD ? TOO_LARGE : NOT_RUNNING));
 	}
 
-	spool.seek(0);
 	stream_out(res, size, (emit) => {
 		let piece;
 
 		while ((piece = spool.read(65536)) != null && piece != '')
-			emit(piece);
+			if (emit(piece) === false)
+				break;
 	});
 	spool.close();
+	lock.close();
 }
 
 // LuCI loads controllers with require(), which takes a returned object.

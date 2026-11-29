@@ -22,40 +22,68 @@ const (
 	// file makes the page several times its size, too much for LuCI and slow
 	// routers; a larger checked file stays on the router for Apply instead.
 	configShownSize = 256 << 10
-	configDraftTTL  = 15 * time.Minute
 )
 
+// configDraftTTL is how long a kept configuration stays; tests shorten it.
+var configDraftTTL = 15 * time.Minute
+
 // configDrafts keeps the last checked file that was too large to show, for
-// the Apply that follows. It holds one file for one session; a newer check
-// replaces it and a successful Apply clears it.
+// the Apply that follows. It holds one file for one session under a fresh
+// token per check. Apply reserves the token, so two concurrent Applies cannot
+// both use it, and drops only that generation when it succeeds; a timer
+// frees the file, which may hold credentials, when it expires.
 type configDrafts struct {
-	mu  sync.Mutex
-	id  string
-	key [sha256.Size]byte
-	raw []byte
-	at  time.Time
+	mu       sync.Mutex
+	id       string
+	key      [sha256.Size]byte
+	raw      []byte
+	reserved bool
+	timer    *time.Timer
 }
 
 func (d *configDrafts) keep(key [sha256.Size]byte, raw []byte) string {
 	d.mu.Lock()
 	defer d.mu.Unlock()
-	d.id, d.key, d.raw, d.at = rand.Text(), key, raw, time.Now()
-	return d.id
+	if d.timer != nil {
+		d.timer.Stop()
+	}
+	id := rand.Text()
+	d.id, d.key, d.raw, d.reserved = id, key, raw, false
+	d.timer = time.AfterFunc(configDraftTTL, func() { d.drop(id) })
+	return id
 }
 
+// take reserves the kept file for one Apply.
 func (d *configDrafts) take(key [sha256.Size]byte, id string) ([]byte, bool) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
-	if id == "" || id != d.id || key != d.key || time.Since(d.at) > configDraftTTL {
+	if id == "" || id != d.id || key != d.key || d.reserved || d.raw == nil {
 		return nil, false
 	}
+	d.reserved = true
 	return d.raw, true
 }
 
-func (d *configDrafts) clear() {
+// release returns a reservation after an Apply that did not succeed.
+func (d *configDrafts) release(id string) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
-	d.id, d.raw = "", nil
+	if id == d.id {
+		d.reserved = false
+	}
+}
+
+// drop forgets generation id; a newer check is left alone.
+func (d *configDrafts) drop(id string) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if id != d.id {
+		return
+	}
+	if d.timer != nil {
+		d.timer.Stop()
+	}
+	d.id, d.raw, d.reserved, d.timer = "", nil, false, nil
 }
 
 type configPage struct {
@@ -131,12 +159,16 @@ func (p pages) configPagePost(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	owner := p.diagnosticsOwner(r)
+	var draft string
 	if len(raw) == 0 && r.PostFormValue("checked") != "" {
-		kept, ok := p.configDrafts.take(owner, r.PostFormValue("checked"))
+		draft = r.PostFormValue("checked")
+		kept, ok := p.configDrafts.take(owner, draft)
 		if !ok {
 			p.renderConfig(w, r, http.StatusUnprocessableEntity, &configPage{}, "config_draft_expired")
 			return
 		}
+		// A failed Apply hands the file back for another try.
+		defer p.configDrafts.release(draft)
 		raw = kept
 	}
 	page := &configPage{}
@@ -181,7 +213,9 @@ func (p pages) configPagePost(w http.ResponseWriter, r *http.Request) {
 	var unsaved *model.AppliedUnsavedError
 	switch {
 	case err == nil:
-		p.configDrafts.clear()
+		if draft != "" {
+			p.configDrafts.drop(draft)
+		}
 		redirectWithFlash(w, r, configPagePath, "flash_saved")
 	case errors.As(err, &unsaved):
 		p.renderConfig(w, r, http.StatusInternalServerError, page, "apply_not_saved")

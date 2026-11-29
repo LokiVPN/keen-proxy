@@ -310,9 +310,15 @@ controller. The controller then:
   up to 64 MiB so the browser gets the answer), response headers to 64 KiB,
   wrapped pages to 4 MiB (a larger page gets its own error message) and
   downloads without a declared length to 32 MiB. uhttpd stops a LuCI request
-  60 s after it starts, whatever it has sent, so the whole exchange with the
-  daemon must end within 50 s, and a support archive requested through LuCI
-  must be ready within 40 s.
+  60 s after it starts, whatever it has sent, so the controller keeps one
+  monotonic 50 s budget and gives every blocking step only what is left:
+  connecting, sending, receiving, reading the request body and writing to
+  the browser. A support archive requested through LuCI must be ready within
+  40 s. The browser gets `413` cleanly when the whole oversized body (up to
+  64 MiB) arrives within the budget; a larger or slower body gets the `413`
+  early and the browser may see a reset connection instead. A body that
+  stops arriving gets `408` at the end of the budget, or uhttpd's network
+  timeout cuts it off first.
 
 | Header | Value |
 | --- | --- |
@@ -335,13 +341,19 @@ until it returns, so other responses bypass it and go straight to uhttpd's
 CGI output. A response with a declared length streams through with that
 length, so a cut download stays incomplete in the browser. A chunked
 response, such as the support archive, is spooled to an unlinked file in
-`/tmp` and sent with its length only when its final chunk arrived.
-Otherwise the controller shows a LuCI error page with `502`.
+`/tmp` and sent with its length only when its final chunk arrived and the
+stored size matches every byte written. One spooled archive at a time may
+exist (`503` while another is being prepared), so `/tmp` holds at most
+32 MiB for it; a failed `/tmp` write gets `507` and nothing is sent.
+Otherwise the controller shows a LuCI error page with `502`. A `HEAD`
+response carries no `Content-Length`.
 
 **Diagnostics → Configuration** puts a checked file back into the form only
 up to 256 KiB, since escaped text makes the page several times larger. A
-larger valid file stays in daemon memory for 15 minutes, bound to the
-session, and **Apply** uses it.
+larger valid file stays in daemon memory, bound to the session, until a
+timer frees it after 15 minutes. **Apply** reserves it, so only one of
+several concurrent Applies uses it; a successful Apply forgets that file and
+leaves any newer check alone.
 
 Pages relayed from LuCI omit the document wrapper, header, tabs and sign-out,
 load `static/luci.css` instead of `static/style.css`, and prefix page URLs in
