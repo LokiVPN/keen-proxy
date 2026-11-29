@@ -309,9 +309,12 @@ func (s *Server) isLocal(name string) bool {
 	return false
 }
 
-// resolveLocal asks only the system resolver; a failure never reaches upstreams.
+// resolveLocal asks only the system resolver, directly even when DNS uses a
+// connection: through a tunnel the address would be the VPN server's own
+// loopback. A failure never reaches upstreams.
 func (s *Server) resolveLocal(ctx context.Context, req *dns.Msg) *dns.Msg {
-	resp, err := s.exchange(ctx, model.Upstream{Kind: model.UpstreamUDP, Host: hostOf(s.cfg.Local), Port: portOf(s.cfg.Local)}, req)
+	local := model.Upstream{Kind: model.UpstreamUDP, Host: hostOf(s.cfg.Local), Port: portOf(s.cfg.Local)}
+	resp, err := s.exchangeTransport(ctx, local, req, true)
 	if err != nil {
 		s.cfg.Log.Warn("system resolver did not answer a local name", "addr", s.cfg.Local, "err", err)
 		return reply(req, dns.RcodeServerFailure)

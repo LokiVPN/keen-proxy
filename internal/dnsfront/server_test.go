@@ -3,6 +3,7 @@ package dnsfront
 import (
 	"context"
 	"crypto/x509"
+	"errors"
 	"io"
 	"net"
 	"net/http"
@@ -235,5 +236,26 @@ func TestLocalNamesNeverLeakToUpstreams(t *testing.T) {
 	s := startServer(t, Config{Upstreams: []model.Upstream{fakeUpstream(t, "1.2.3.4")}, Local: deadUpstream(t).Addr()})
 	if rc := query(t, s.Addr(), "udp", "nas.lan", dns.TypeA).Rcode; rc != dns.RcodeServerFailure {
 		t.Errorf("rcode = %s, want SERVFAIL while the system resolver is down", dns.RcodeToString[rc])
+	}
+}
+
+// A DNS route through a connection must not carry LAN names into the tunnel:
+// the VPN server would ask its own loopback resolver.
+func TestLocalNamesBypassTheDNSTunnel(t *testing.T) {
+	local := fakeUpstream(t, "192.168.1.77")
+	var tunneled []string
+	tunnel := func(_ context.Context, network, address string) (net.Conn, error) {
+		tunneled = append(tunneled, network+" "+address)
+		return nil, errors.New("tunnel down")
+	}
+	s := startServer(t, Config{Upstreams: []model.Upstream{fakeUpstream(t, "1.2.3.4")}, DialContext: tunnel, Local: local.Addr()})
+	if got := firstA(query(t, s.Addr(), "udp", "nas.lan", dns.TypeA)); got != "192.168.1.77" {
+		t.Errorf("nas.lan: answer %q, want the system resolver's 192.168.1.77", got)
+	}
+	if len(tunneled) != 0 {
+		t.Errorf("local name went through the tunnel: %v", tunneled)
+	}
+	if rc := query(t, s.Addr(), "udp", "example.com", dns.TypeA).Rcode; rc != dns.RcodeServerFailure || len(tunneled) == 0 {
+		t.Errorf("public names must still use the tunnel: rcode %s, dials %v", dns.RcodeToString[rc], tunneled)
 	}
 }
