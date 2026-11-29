@@ -132,8 +132,30 @@ architecture() {
 }
 
 fetch() {
-    curl --proto '=https' --proto-redir '=https' -fsSL --connect-timeout 20 \
-        --max-time 240 --retry 2 "$1" -o "$2" || fail "download failed: $1"
+    if command -v curl >/dev/null 2>&1; then
+        curl --proto '=https' --proto-redir '=https' -fsSL --connect-timeout 20 \
+            --max-time 240 --retry 2 "$1" -o "$2" && return 0
+    # Stock OpenWrt has no curl. uclient-fetch verifies the server certificate
+    # against the system CA bundle; SHA256SUMS travels over the same channel,
+    # so TLS verification is what authenticates the release. Other wget
+    # implementations (BusyBox) do not verify certificates and are never used.
+    elif [ "$platform" = openwrt ] && uclient-fetch -q -T 240 -O "$2" "$1"; then
+        return 0
+    fi
+    free_kib=$(df -k "${2%/*}" 2>/dev/null | awk 'NR == 2 {print $4}')
+    case "$free_kib" in
+        ''|*[!0-9]*) ;;
+        *) hint='free space or use --lite'
+           if [ "$variant" = lite ]; then hint='free space'; fi
+           [ "$free_kib" -ge 1024 ] ||
+            fail "download failed: only $((free_kib / 1024)) MiB free on the installation filesystem; $hint" ;;
+    esac
+    fail "download failed: $1"
+}
+
+# Prefixed paths start with // when the prefix is the root directory.
+display_path() {
+    case "$1" in //*) printf '%s\n' "${1#/}" ;; *) printf '%s\n' "$1" ;; esac
 }
 
 verify() {
@@ -199,15 +221,10 @@ hold_forwarding() {
     if [ "$ipv6_forwarding" = 1 ] && [ ! -x "$guard6" ]; then
         fail 'IPv6 forwarding is enabled; install ip6tables before updating'
     fi
-    if [ "$platform" = openwrt ]; then
-        for option in flow_offloading flow_offloading_hw; do
-            case "$(uci -q get "firewall.@defaults[0].$option" 2>/dev/null || :)" in
-                1|on|true|yes) fail 'disable OpenWrt flow offloading and reload the firewall before updating' ;;
-            esac
-        done
-        if nft list flowtable inet fw4 ft >/dev/null 2>&1; then
-            fail 'reload the OpenWrt firewall with flow offloading disabled before updating'
-        fi
+    if [ "$platform" = openwrt ] && nft list flowtable inet fw4 ft >/dev/null 2>&1; then
+        # The guard drops new forwarded flows before fw4 can offload them.
+        # Established direct flows stay offloaded and keep their old path.
+        echo 'KeenProxy: warning: OpenWrt flow offloading is active; established direct connections bypass the update guard' >&2
     fi
     if [ "$ipv6_forwarding" = 1 ] && [ "$held6" = 0 ]; then
         guard_rule "$guard6" -I || fail 'could not block IPv6 forwarding; service left unchanged'
@@ -287,7 +304,9 @@ backup_file() {
     if [ -e "$prefix/$1" ] || [ -L "$prefix/$1" ]; then
         [ -f "$prefix/$1" ] && [ ! -L "$prefix/$1" ] || fail "unsupported destination: $1"
         mkdir -p "$work/previous/${1%/*}"
-        cp -p "$prefix/$1" "$work/previous/$1"
+        # Payload installation replaces files with mv, never in place, so a
+        # hard link keeps the previous release without a second copy on flash.
+        ln "$prefix/$1" "$work/previous/$1" 2>/dev/null || cp -p "$prefix/$1" "$work/previous/$1"
     fi
 }
 
@@ -300,7 +319,11 @@ install_payload() {
 
 restore_payload() {
     for path in $payload; do
-        if [ -f "$work/previous/$path" ]; then
+        if [ "$work/previous/$path" -ef "$prefix/$path" ]; then
+            # The hard-linked backup is still the installed file; GNU mv
+            # refuses to move a file onto itself.
+            rm -f "$work/previous/$path" || return 1
+        elif [ -f "$work/previous/$path" ]; then
             mv -f "$work/previous/$path" "$prefix/$path" || return 1
         else
             rm -f "$prefix/$path" || return 1
@@ -375,6 +398,9 @@ restore_config() {
 print_panel_access() {
     url_status=0
     url=$("$prefix/$binary_path" --url -config "$config" 2>/dev/null) || url_status=$?
+    if [ "$platform" = openwrt ] && [ "$url_status" -eq 0 ]; then
+        print_native_access "$url" && return 0
+    fi
     if [ "$url_status" -eq 0 ]; then
         case "$url" in
             http://?*) ;;
@@ -393,6 +419,31 @@ print_panel_access() {
         url=
     fi
     return 0
+}
+
+# OpenWrt pages admit only loopback clients or LuCI sessions, so the LAN URL
+# printed for Entware would answer 403.
+print_native_access() {
+    case "$1" in http://*:*) ;; *) return 1 ;; esac
+    host=${1#http://}
+    port=${host##*:}
+    host=${host%:*}
+    case "$port" in ''|*[!0-9]*) return 1 ;; esac
+    if [ -f "$prefix/usr/share/luci/menu.d/luci-app-keenproxy.json" ]; then
+        printf 'Panel: LuCI, Services > KeenProxy (http://%s/cgi-bin/luci/admin/services/keenproxy)\n' "$host"
+    else
+        printf 'Panel: ssh -L %s:127.0.0.1:%s root@%s, then open http://127.0.0.1:%s\n' "$port" "$port" "$host" "$port"
+    fi
+}
+
+# Other interception and policy-routing services can claim the same traffic.
+warn_conflicts() {
+    [ "$platform" = openwrt ] || return 0
+    for conflict in podkop passwall passwall2 homeproxy mwan3 pbr; do
+        if [ -x "$prefix/etc/init.d/$conflict" ] && "$prefix/etc/init.d/$conflict" enabled >/dev/null 2>&1; then
+            printf 'KeenProxy: warning: %s is enabled and can conflict with KeenProxy interception or routing\n' "$conflict" >&2
+        fi
+    done
 }
 
 restore_autostart() {
@@ -546,9 +597,14 @@ if [ -n "$expected_current" ]; then
     [ "$(release_field current)" = "$expected_current" ] || fail 'installed release changed or is not recorded'
 fi
 
-for tool in curl sha256sum; do
-    command -v "$tool" >/dev/null 2>&1 || fail "missing dependency: $tool"
-done
+command -v sha256sum >/dev/null 2>&1 || fail 'missing dependency: sha256sum'
+if [ "$platform" = openwrt ]; then
+    command -v curl >/dev/null 2>&1 || command -v uclient-fetch >/dev/null 2>&1 ||
+        fail 'missing dependency: curl or uclient-fetch'
+else
+    command -v curl >/dev/null 2>&1 || fail 'missing dependency: curl'
+fi
+warn_conflicts
 arch=$(architecture)
 asset="keenproxy-linux-$arch"
 if [ "$variant" = lite ]; then asset="keenproxy-lite-linux-$arch"; fi
@@ -608,7 +664,7 @@ if [ "$platform" = entware ]; then
     sh "$work/install.sh" "$@" || fail 'could not stage release files'
 else
     mkdir -p "$work/payload/${binary_path%/*}"
-    cp "$work/$asset" "$work/payload/$binary_path"
+    mv "$work/$asset" "$work/payload/$binary_path"
     chmod 755 "$work/payload/$binary_path"
 fi
 mkdir -p "$work/payload/etc/init.d"
@@ -667,6 +723,6 @@ release_forwarding || fail 'could not release forwarding guard'
 if [ "$config_switched" = 1 ]; then
     printf 'KeenProxy: restored %s for this release; newer configuration kept in %s\n' "$config_kept" "$config_newer"
 fi
-printf 'KeenProxy %s (%s) installed. Configuration: %s\n' "$tag" "$asset" "$config"
+printf 'KeenProxy %s (%s) installed. Configuration: %s\n' "$tag" "$asset" "$(display_path "$config")"
 print_panel_access
 )

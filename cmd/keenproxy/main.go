@@ -44,6 +44,7 @@ func main() {
 	showURL := flag.Bool("url", false, "print the configured panel URL and exit")
 	keeneticAuth := flag.String("keenetic-auth-origin", os.Getenv("KEENPROXY_KEENETIC_AUTH_ORIGIN"), "local KeeneticOS HTTP origin for browser sign-in; empty derives it on Keenetic, off disables")
 	startupProtocol := flag.Bool("startup-state-protocol", false, "print the service readiness protocol version and exit")
+	cleanup := flag.Bool("cleanup", false, "remove interception rules left by a stopped daemon and exit")
 	flag.Parse()
 	if *startupProtocol {
 		fmt.Println("1")
@@ -59,6 +60,13 @@ func main() {
 			fmt.Fprintln(os.Stderr, err)
 			os.Exit(1)
 		}
+		return
+	}
+
+	if *cleanup {
+		fw := netfilter.NewFirewall()
+		fw.IPTables, fw.Restore = *iptables, *restore
+		cleanupInterception(*configPath, fw, os.Stderr)
 		return
 	}
 

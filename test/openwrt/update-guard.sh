@@ -119,18 +119,6 @@ fi
 install v1.2.3
 touch /tmp/check-forwarding
 
-cat >/etc/config/firewall <<'UCI'
-config defaults
-    option flow_offloading '1'
-UCI
-before=$(cat /var/run/keenproxy/startup-state)
-if install v1.2.5; then
-    echo 'FAIL: upgrade accepted while OpenWrt flow offloading was enabled' >&2
-    exit 1
-fi
-test "$(cat /var/run/keenproxy/startup-state)" = "$before"
-uci set 'firewall.@defaults[0].flow_offloading=0'
-uci commit firewall
 probe-forwarding open
 
 if install v1.2.4; then
