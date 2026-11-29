@@ -135,8 +135,11 @@ fetch() {
     if command -v curl >/dev/null 2>&1; then
         curl --proto '=https' --proto-redir '=https' -fsSL --connect-timeout 20 \
             --max-time 240 --retry 2 "$1" -o "$2" && return 0
-    # OpenWrt ships uclient-fetch as wget; checksums still authenticate the files.
-    elif wget -q -T 240 -O "$2" "$1"; then
+    # Stock OpenWrt has no curl. uclient-fetch verifies the server certificate
+    # against the system CA bundle; SHA256SUMS travels over the same channel,
+    # so TLS verification is what authenticates the release. Other wget
+    # implementations (BusyBox) do not verify certificates and are never used.
+    elif [ "$platform" = openwrt ] && uclient-fetch -q -T 240 -O "$2" "$1"; then
         return 0
     fi
     free_kib=$(df -k "${2%/*}" 2>/dev/null | awk 'NR == 2 {print $4}')
@@ -595,7 +598,12 @@ if [ -n "$expected_current" ]; then
 fi
 
 command -v sha256sum >/dev/null 2>&1 || fail 'missing dependency: sha256sum'
-command -v curl >/dev/null 2>&1 || command -v wget >/dev/null 2>&1 || fail 'missing dependency: curl or wget'
+if [ "$platform" = openwrt ]; then
+    command -v curl >/dev/null 2>&1 || command -v uclient-fetch >/dev/null 2>&1 ||
+        fail 'missing dependency: curl or uclient-fetch'
+else
+    command -v curl >/dev/null 2>&1 || fail 'missing dependency: curl'
+fi
 warn_conflicts
 arch=$(architecture)
 asset="keenproxy-linux-$arch"

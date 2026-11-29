@@ -14,7 +14,7 @@ The optional NDM netfilter hook is specific to compatible Keenetic/Netcraze firm
 
 Keep SSH/LAN recovery access, back up the configuration, and stop competing DNS/traffic interceptors. As soon as a network or device policy includes devices, the service intercepts their DNS. Ensure enough persistent overlay storage for the binary and one downloaded replacement; the rollback copy shares the installed file. A full build needs about 45 MiB and a lite build about 35 MiB, so a first install or a lite-to-full update on an overlay with less free space fails before anything changes. `/tmp` free space alone is not sufficient.
 
-Install CA certificates and compatible iptables tools using the package manager for your firmware (`opkg` or `apk`). Package names vary by release; common choices include `ca-bundle` and `iptables-nft`. The bootstrap downloads with `curl` when it is installed and otherwise with the stock `wget` (`uclient-fetch`). On OpenWrt 24.10 and 25.12, which enable IPv6 forwarding by default, these packages were sufficient in testing:
+Install CA certificates and compatible iptables tools using the package manager for your firmware (`opkg` or `apk`). Package names vary by release; common choices include `ca-bundle` and `iptables-nft`. The bootstrap downloads with `curl` when it is installed and otherwise with the stock `uclient-fetch`, which verifies the server certificate. It never falls back to other `wget` implementations, which may skip certificate checks; Entware still requires `curl`. On OpenWrt 24.10 and 25.12, which enable IPv6 forwarding by default, these packages were sufficient in testing:
 
 ```sh
 opkg update && opkg install iptables-nft ip6tables-nft iptables-mod-tproxy iptables-mod-nat-extra  # 24.10
@@ -42,7 +42,7 @@ With `curl` installed, `curl -fsSL URL | KEENPROXY_PLATFORM=openwrt /bin/sh` wor
 
 The bootstrap warns when `podkop`, `passwall`, `passwall2`, `homeproxy`, `mwan3` or `pbr` is enabled: they can claim the same traffic or routing marks. It also warns when firewall4 flow offloading is active. The update guard still blocks new forwarded connections, but connections offloaded before the update keep their direct path until they close.
 
-The bootstrap installs `/usr/bin/keenproxy`, enables `/etc/init.d/keenproxy` for boot through procd, and starts the service. It verifies checksums and validates the configuration before replacing a running version. A failed startup triggers restoration of the previous files and service. Full and lite builds both embed TrustTunnel; no external helper is needed.
+The bootstrap installs `/usr/bin/keenproxy`, enables `/etc/init.d/keenproxy` for boot through procd, and starts the service. procd restarts the daemon if it crashes, up to five times an hour, because its interception rules would otherwise block LAN traffic. After a crash, `/etc/init.d/keenproxy stop` removes the rules the daemon left behind. It verifies checksums and validates the configuration before replacing a running version. A failed startup triggers restoration of the previous files and service. Full and lite builds both embed TrustTunnel; no external helper is needed.
 
 The clean configuration is `/etc/keenproxy/config.yaml`, with `lan.interface: br-lan`. Change the bridge name if your firmware differs. Existing configurations are preserved. The CLI retains Entware defaults, so pass the native configuration explicitly:
 

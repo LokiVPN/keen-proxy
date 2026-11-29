@@ -483,7 +483,7 @@ start_service
         return result.stdout.splitlines()
 
     def test_go_memory_limit_follows_physical_memory(self):
-        for total_kib, limit in ((239616, '117MiB'), (497664, '243MiB'), (8 << 20, '768MiB')):
+        for total_kib, limit in ((131072, '128MiB'), (239616, '128MiB'), (497664, '243MiB'), (8 << 20, '768MiB')):
             with self.subTest(total_kib=total_kib):
                 env = self.service_env(f'MemTotal:       {total_kib} kB\nMemFree: 1 kB\n')
                 self.assertIn(f'GOMEMLIMIT={limit}', env)
@@ -494,33 +494,23 @@ start_service
 
 
 class NativeInstallerTest(NativeFixture):
-    def without_curl(self):
-        """Hide curl, as on a stock OpenWrt image that has only uclient-fetch."""
-        tools = self.root / 'tools'
-        tools.mkdir()
-        for directory in self.env['PATH'].split(':')[1:]:
-            path = Path(directory)
-            for entry in path.glob('*') if path.is_dir() else ():
-                link = tools / entry.name
-                if entry.name not in ('curl', 'wget') and not link.exists():
-                    link.symlink_to(entry)
-        (self.commands / 'curl').rename(self.commands / 'fixture-curl')
-        self.env['PATH'] = f'{self.commands}:{tools}'
-
-    def test_wget_downloads_releases_without_curl(self):
+    def test_uclient_fetch_downloads_releases_without_curl(self):
         self.without_curl()
-        self.command('wget', '[ "$1 $2 $3 $4" = "-q -T 240 -O" ] || exit 9\n'
-                             'exec fixture-curl -o "$5" "$6"')
+        # A BusyBox wget that skips certificate checks must never be used.
+        self.command('wget', 'touch "$KEENPROXY_PREFIX/insecure-wget"; exit 1')
+        self.command('uclient-fetch', '[ "$1 $2 $3 $4" = "-q -T 240 -O" ] || exit 9\n'
+                                      'exec fixture-curl -o "$5" "$6"')
         first = self.release('v1.2.3')
         self.assert_native_access(self.install())
         self.assert_installed(first)
+        self.assertFalse((self.prefix / 'insecure-wget').exists())
 
     def test_missing_download_tools_fail_before_changes(self):
         self.without_curl()
         self.release('v1.2.3')
         result = self.install()
         self.assertNotEqual(result.returncode, 0)
-        self.assertIn('missing dependency: curl or wget', result.stderr)
+        self.assertIn('missing dependency: curl or uclient-fetch', result.stderr)
         self.assertFalse(self.binary.exists())
 
     def test_failed_download_reports_exhausted_flash(self):
@@ -573,3 +563,47 @@ class NativeInstallerTest(NativeFixture):
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn('warning: podkop is enabled', result.stderr)
         self.assertNotIn('mwan3', result.stderr)
+
+
+class ControllerCleanupTest(NativeFixture):
+    def stop(self, alive):
+        """Run the controller's stop callbacks with the daemon alive or already gone."""
+        self.executable(self.binary, 'printf "%s\\n" "$*" >> "$KEENPROXY_PREFIX/cleanup-calls"')
+        result = subprocess.run(
+            ['sh', '-c', '''
+action=stop
+. "$1"
+state=$2
+keenproxy_running() { [ "$state" = alive ]; }
+stop_service
+state=gone
+service_stopped
+''', 'fixture', str(ROOT / 'tools/keenproxy.openwrt'), 'alive' if alive else 'gone'],
+            env=self.env, text=True, capture_output=True, timeout=5)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        calls = self.prefix / 'cleanup-calls'
+        return calls.read_text().splitlines() if calls.exists() else []
+
+    def test_stop_after_a_crash_removes_stale_rules(self):
+        calls = self.stop(alive=False)
+        self.assertEqual(len(calls), 1, calls)
+        self.assertTrue(calls[0].startswith('-cleanup -config '), calls)
+
+    def test_stop_of_a_running_daemon_leaves_rules_to_the_daemon(self):
+        self.assertEqual(self.stop(alive=True), [])
+
+    def test_procd_respawns_a_crashed_daemon(self):
+        self.executable(self.binary, 'echo 1')
+        result = subprocess.run(
+            ['sh', '-c', '''
+action=start
+. "$1"
+procd_running() { return 1; }
+procd_open_instance() { :; }
+procd_close_instance() { :; }
+procd_set_param() { [ "$1" != respawn ] || { shift; echo "respawn $*"; }; }
+start_service
+''', 'fixture', str(ROOT / 'tools/keenproxy.openwrt')],
+            env=self.env, text=True, capture_output=True, timeout=5)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn('respawn 3600 5 5', result.stdout)

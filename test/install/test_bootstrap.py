@@ -73,6 +73,19 @@ cp "$FIXTURES/$path" "$out"
     def command(self, name, script):
         self.executable(self.commands / name, script)
 
+    def without_curl(self):
+        """Hide curl, as on a stock OpenWrt image that has only uclient-fetch."""
+        tools = self.root / 'tools'
+        tools.mkdir()
+        for directory in self.env['PATH'].split(':')[1:]:
+            path = Path(directory)
+            for entry in path.glob('*') if path.is_dir() else ():
+                link = tools / entry.name
+                if entry.name not in ('curl', 'wget', 'uclient-fetch') and not link.exists():
+                    link.symlink_to(entry)
+        (self.commands / 'curl').rename(self.commands / 'fixture-curl')
+        self.env['PATH'] = f'{self.commands}:{tools}'
+
     def url_boundary(self, trailer):
         return (
             'if [ "$#" -ne 3 ] || [ "$2" != -config ] || [ ! -f "$3" ]; then\n'
@@ -153,6 +166,16 @@ esac''')
 
 
 class BootstrapTest(BootstrapFixture):
+    def test_entware_requires_curl_even_with_wget(self):
+        self.without_curl()
+        self.command('wget', 'touch "$KEENPROXY_PREFIX/insecure-wget"; exit 1')
+        self.release('v1.2.3')
+        result = self.install()
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn('missing dependency: curl', result.stderr)
+        self.assertFalse((self.prefix / 'insecure-wget').exists())
+        self.assertFalse(self.binary.exists())
+
     @property
     def release_record(self):
         return self.prefix / 'share/keenproxy/release'

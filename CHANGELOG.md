@@ -2,9 +2,10 @@
 
 ## Unreleased
 
-- OpenWrt: the native service sets the Go memory limit to half of physical RAM, at most 768 MiB, instead of 768 MiB on every router. `system.memory_limit_mib` still overrides it.
-- OpenWrt: the bootstrap downloads with the stock `wget` when `curl` is missing, keeps the rollback copy as a hard link so an update needs space only for the new binary, and reports a full overlay instead of a bare download error.
+- OpenWrt: the native service sets the Go memory limit to half of physical RAM, between 128 and 768 MiB, instead of 768 MiB on every router. `system.memory_limit_mib` still overrides it.
+- OpenWrt: the bootstrap downloads with the stock `uclient-fetch`, which verifies certificates, when `curl` is missing, keeps the rollback copy as a hard link so an update needs space only for the new binary, and reports a full overlay instead of a bare download error.
 - OpenWrt: the bootstrap prints the SSH tunnel command (or the LuCI page once installed) instead of a LAN URL that answers 403, and no longer prints `//etc/...` paths.
+- OpenWrt: procd restarts a crashed daemon, and stopping the service after a crash removes the interception rules it left behind (`keenproxy -cleanup`).
 - OpenWrt: active flow offloading now produces a warning instead of refusing the update, and the bootstrap warns about enabled podkop, passwall, homeproxy, mwan3 or pbr services.
 - Show KeenProxy inside LuCI on OpenWrt (`luci-app-keenproxy`): **Services → KeenProxy** opens every page, including routing groups, the preset catalog, **Check an address** and **Configuration**, in the LuCI menu, language and theme, with light and dark modes and phone widths. LuCI sign-in and its `luci-app-keenproxy` read/write access decide who views and who manages; the SSH tunnel keeps working.
 - Check for provider opt-in to Probe-Report shortly after startup and send availability reports for active subscriptions about every three hours on Keenetic and OpenWrt. Each cycle uses a fresh grant and node checks from that delivery.
