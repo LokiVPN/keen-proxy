@@ -426,7 +426,7 @@ if [ "$MODE" = compare ]; then
         printf 'baseline=%s\ncandidate=%s\n' "$BASELINE" "$(git -C "$ROOT" rev-parse HEAD)"
         printf 'toolchain=%s\nGOOS=linux\nGOARCH=%s\n' "$TOOLCHAIN" "$GOARCH"
         printf 'baseline_tags=%s\ncandidate_tags=%s\n' "$BASE_TAGS" "$CANDIDATE_TAGS"
-        printf 'ui_assets=excluded\nrepetitions=3\n'
+        printf 'ui_assets=excluded\nrepetitions=7\n'
     } >"$OUT/manifest.txt"
     binary_names="baseline candidate sbserver"
 else
@@ -617,8 +617,9 @@ if [ "$MODE" != compare ]; then
 fi
 
 # Alternate pair order so warm caches cannot consistently favor the candidate.
-for run in 1 2 3; do
-    if [ "$run" = 2 ]; then
+# Seven pairs: one process's post-Apply RSS varies by about 6 MiB (GC timing).
+for run in 1 2 3 4 5 6 7; do
+    if [ $((run % 2)) = 0 ]; then
         scenario candidate wireguard "$run"
         scenario baseline wireguard "$run"
     else

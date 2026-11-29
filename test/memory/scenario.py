@@ -46,10 +46,16 @@ def parse_status(text):
 
 
 def phase_metrics(samples):
-    if not samples:
-        raise ScenarioError("phase has no memory samples")
-    return {"rss_bytes": int(statistics.median(s["rss_bytes"] for s in samples)),
-            "anon_bytes": int(statistics.median(s["anon_bytes"] for s in samples)),
+    """Median the settled samples; the peak also covers reconfiguration samples.
+
+    How many samples land inside Apply depends on host speed, so mixing them
+    into the median would make the settled level depend on runner load.
+    """
+    settled = [s for s in samples if s.get("stage") != "reconfiguration"]
+    if not settled:
+        raise ScenarioError("phase has no settled memory samples")
+    return {"rss_bytes": int(statistics.median(s["rss_bytes"] for s in settled)),
+            "anon_bytes": int(statistics.median(s["anon_bytes"] for s in settled)),
             "peak_rss_bytes": max(s["rss_bytes"] for s in samples)}
 
 
@@ -704,7 +710,7 @@ def main():
     parser.add_argument("--output", required=True)
     parser.add_argument("--scenario", choices=("wireguard", "amneziawg"), required=True)
     parser.add_argument("--variant", choices=("baseline", "candidate"), required=True)
-    parser.add_argument("--run", type=int, choices=(1, 2, 3), required=True)
+    parser.add_argument("--run", type=int, choices=(1, 2, 3, 4, 5, 6, 7), required=True)
     args = parser.parse_args()
     if args.scenario == "amneziawg" and args.variant != "candidate":
         parser.error("AmneziaWG evidence is current-only")
