@@ -253,8 +253,45 @@ def run(vm, args):
     check(' -j TPROXY ' in vm.out('ip6tables -t mangle -S KEENPROXY_UDP') and
           vm.out('ip -6 rule').find('lookup 120') >= 0, 'IPv6 TPROXY rule and policy route are installed')
 
-    vm.ssh('fw4 reload >/dev/null 2>&1')
     jumps = 'iptables -t nat -C PREROUTING -j KEENPROXY_TCP && ip6tables -t nat -C PREROUTING -j KEENPROXY_TCP'
+
+    # A device may ask the router's link-local address for DNS.
+    lla = vm.out("ip -6 addr show br-lan scope link | grep -o 'fe80::[0-9a-f:]*' | head -1")
+    check(vm.out(f'{dig} -6 @{lla}%vcli example.com A') == '0.0.0.0',
+          'IPv6 DNS to the router link-local address is intercepted and blocked')
+
+    # A delegated global prefix: the router's own address there stays local.
+    vm.ssh('ip -6 addr add 2001:db8:1::1/64 dev br-lan; ip -n cli -6 addr add 2001:db8:1::50/64 dev vcli nodad; '
+           '/etc/init.d/keenproxy restart; sleep 4')
+    redirected6 = "ip6tables -t nat -L KEENPROXY_TCP -v -n -x | awk '/redir ports/ {s += $1} END {print s + 0}'"
+    before = vm.out(redirected6)
+    fetched = vm.ssh('ip netns exec cli wget -q -T 15 -O /dev/null "http://[2001:db8:1::1]/"', check=False).returncode
+    check(fetched == 0 and vm.out(redirected6) == before,
+          'LuCI on the router global IPv6 address is reached directly, not through the engine')
+
+    # UDP data through TPROXY: an NTP exchange from the client.
+    vm.ssh("ip netns exec cli sh -c 'ntpd -n -q -d -p 162.159.200.1 > /tmp/ntp.log 2>&1 & echo $! > /tmp/ntp.pid'; "
+           "sleep 8; kill $(cat /tmp/ntp.pid) 2>/dev/null; true")
+    proxied = vm.out("iptables -t mangle -L KEENPROXY_UDP -v -n -x | awk '/TPROXY/ {print $1}'")
+    check('reply from' in vm.out('cat /tmp/ntp.log') and proxied.isdigit() and int(proxied) > 0,
+          'client NTP over UDP was answered through TPROXY')
+
+    # Crashes: procd restarts the daemon, and stopping after a crash cleans up.
+    pid = vm.out('pidof keenproxy')
+    vm.ssh(f'kill -9 {pid}')
+    restarted = ''
+    for _ in range(30):
+        time.sleep(1)
+        restarted = vm.out('pidof keenproxy', check=False)
+        if restarted and restarted != pid and vm.ssh(jumps, check=False).returncode == 0:
+            break
+    check(restarted not in ('', pid), 'procd restarts a killed daemon with its rules')
+    vm.ssh(f'kill -9 {restarted}; /etc/init.d/keenproxy stop')
+    check(vm.out('nft list ruleset').count('KEENPROXY') == 0 and 'lookup 120' not in vm.out('ip -6 rule; ip rule'),
+          'stopping the service after a crash removes the rules and routes it left')
+    vm.ssh('/etc/init.d/keenproxy start; sleep 3')
+
+    vm.ssh('fw4 reload >/dev/null 2>&1')
     check(vm.ssh(jumps, check=False).returncode == 0, 'IPv4 and IPv6 jumps survive fw4 reload')
     try:
         vm.ssh('reboot', check=False, timeout=30)
