@@ -6,6 +6,7 @@ User-facing changes, compatibility notes, and upgrade guidance by version. This 
 
 | Version | Status | Notes |
 | --- | --- | --- |
+| [0.14.0](0.14.0.md) | LokiVPN release | OpenWrt 24.10/25.12 support: LuCI pages, ipk/apk packages and IPv6 interception; IPv6 stays off by default on Keenetic. |
 | [0.9.2](0.9.2.md) | Planned | Firewall diagnostics, TPROXY readiness and recovery, and OpenWrt CI coverage. |
 | [0.9.1](0.9.1.md) | Released on 2026-11-18 | Lower WireGuard/AWG receive memory under load, DNS options, rule-list import/export, and legacy Entware compatibility. |
 | [0.9.0](0.9.0.md) | Released | AWG, embedded TrustTunnel, connection/rule activation, native OpenWrt updates, x86 builds, memory build gates, and secret scanning. |

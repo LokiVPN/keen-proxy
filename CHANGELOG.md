@@ -2,18 +2,22 @@
 
 ## Unreleased
 
-- OpenWrt: **Diagnostics** and the bootstrap name enabled proxy, routing and DNS services (podkop, passwall, homeproxy, openclash, nikki/mihomo, sing-box, xray, v2raya, mwan3, pbr, AdGuard Home, https-dns-proxy), which can claim the same traffic.
+## 0.14.0
+
+This release adds supported OpenWrt 24.10 and 25.12 installations: LuCI pages, ipk/apk packages and IPv6 interception. It writes configuration schema 4. The first save after the upgrade keeps the schema 3 file as `config.v3.yaml`; installing an older release with the bootstrap restores it. On Keenetic, IPv6 interception stays off by default; set `intercept.ipv6: on` to try it. [0.14.0 release notes](docs/en/releases/0.14.0.md)
+
+- Show KeenProxy inside LuCI on OpenWrt (`luci-app-keenproxy`): **Services → KeenProxy** opens every page, including routing groups, the preset catalog, **Check an address** and **Configuration**, in the LuCI menu, language and theme, with light and dark modes and phone widths. LuCI sign-in and its `luci-app-keenproxy` read/write access decide who views and who manages; the SSH tunnel keeps working.
 - OpenWrt: releases publish ipk (24.10, opkg) and apk v3 (25.12) packages for `amd64`, `arm64`, `armv5` and `mipsle`, full and lite, and `luci-app-keenproxy`. They pull the firewall dependencies, refuse another CPU and keep settings on removal; updates still use the bootstrap or the panel.
 - **Intercept IPv6 on OpenWrt.** DNS (including queries to the router's link-local address), TCP and, in `tproxy` mode, UDP from IPv6 devices now go through KeenProxy like IPv4: networks use the IPv6 prefixes of their router interface, devices use their IPv6 neighbor addresses, and traffic to the router and to LAN prefixes stays local. Before, IPv6 traffic and IPv6 DNS bypassed KeenProxy. On Keenetic, IPv6 interception stays off by default until it is tested on hardware; `intercept.ipv6: on` turns it on and `off` keeps IPv4 only. When `ip6tables` or an IPv6 match or target is missing, KeenProxy keeps IPv4 interception and shows the reason under **Diagnostics → IPv6**.
 - Write configuration schema 4 for `intercept.ipv6`. The first save keeps the schema 3 file as `config.v3.yaml`, and installing an older release with the bootstrap restores it.
 - Answer LAN names (`nas`, `nas.lan`, `home.arpa`, the OpenWrt dnsmasq domain) and reverse lookups of private addresses only through the router's system resolver, on every DNS route, directly rather than through a DNS connection. They used to go to public resolvers and fail with NXDOMAIN for intercepted devices.
+- OpenWrt: **Diagnostics** and the bootstrap name enabled proxy, routing and DNS services (podkop, passwall, homeproxy, openclash, nikki/mihomo, sing-box, xray, v2raya, mwan3, pbr, AdGuard Home, https-dns-proxy), which can claim the same traffic.
 - OpenWrt: name devices from dnsmasq leases and LuCI host hints.
 - OpenWrt: the native service sets the Go memory limit to half of physical RAM, between 128 and 768 MiB, instead of 768 MiB on every router. `system.memory_limit_mib` still overrides it.
 - OpenWrt: the bootstrap downloads with the stock `uclient-fetch`, which verifies certificates, when `curl` is missing, keeps the rollback copy as a hard link so an update needs space only for the new binary, and reports a full overlay instead of a bare download error.
 - OpenWrt: the bootstrap prints the SSH tunnel command (or the LuCI page once installed) instead of a LAN URL that answers 403, and no longer prints `//etc/...` paths.
 - OpenWrt: procd restarts a crashed daemon, and stopping the service after a crash removes the interception rules it left behind (`keenproxy -cleanup`).
-- OpenWrt: active flow offloading now produces a warning instead of refusing the update, and the bootstrap warns about enabled podkop, passwall, homeproxy, mwan3 or pbr services.
-- Show KeenProxy inside LuCI on OpenWrt (`luci-app-keenproxy`): **Services → KeenProxy** opens every page, including routing groups, the preset catalog, **Check an address** and **Configuration**, in the LuCI menu, language and theme, with light and dark modes and phone widths. LuCI sign-in and its `luci-app-keenproxy` read/write access decide who views and who manages; the SSH tunnel keeps working.
+- OpenWrt: active flow offloading now produces a warning instead of refusing the update.
 - Check for provider opt-in to Probe-Report shortly after startup and send availability reports for active subscriptions about every three hours on Keenetic and OpenWrt. Each cycle uses a fresh grant and node checks from that delivery.
 
 ## 0.13.1
