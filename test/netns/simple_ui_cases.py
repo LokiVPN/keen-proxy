@@ -186,7 +186,9 @@ def release_loss(state, hook):
         assert_drops(True)
         for protocol in ("notcp", "tcp"):
             dns_answer("192.168.77.1", protocol, "frontend", "0.0.0.0")
-            result = dns("192.168.77.254", protocol, "guard")
+            # The guard exempts already redirected flows. A source port below the
+            # ephemeral range cannot reuse the tuple of an earlier redirected probe.
+            result = dns("192.168.77.254", protocol, "guard", "192.168.77.10#10053")
             assert result.returncode != 0, result
             dns_answer("192.168.77.254", protocol, "exempt", "198.51.100.5", "192.168.77.11")
             assert f"guard-{protocol}.ads.test from 192.168.77.10" not in (state / "dns.log").read_text()
@@ -279,6 +281,10 @@ def firewall_recovery(state, hook):
     try:
         wait_for("router-local alternate resolver", lambda: dns("192.168.77.254", "notcp", "alias-ready",
                                                                 "192.168.77.11").stdout.strip() == "198.51.100.5")
+        # http.server resolves its own address through the router before listen().
+        # Let that lookup finish before the scenarios below interrupt client DNS.
+        wait_for("LAN HTTP fixture", lambda: curl("client", "http://192.168.77.10:18080/payload",
+                                                  check=False).stdout == FORWARD_BODY)
         # The return route makes a completely unhooked TCP flow succeed at this same destination.
         nat_jump("-D", "TCP")
         assert_lan_tcp_source("unhooked-lan", "192.168.77.10")
