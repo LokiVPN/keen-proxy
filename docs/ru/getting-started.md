@@ -17,8 +17,8 @@ KeenProxy требует **не менее 256 МиБ общей операти�
 Установите сертификаты CA и совместимые утилиты iptables через менеджер пакетов своей прошивки (`opkg` или `apk`). Названия пакетов зависят от выпуска; распространённые варианты — `ca-bundle` и `iptables-nft`. Установщик скачивает файлы через `curl`, если он установлен, а иначе — через штатный `uclient-fetch`, который проверяет сертификат сервера. Другие реализации `wget`, которые могут не проверять сертификаты, установщик не использует; для Entware `curl` по-прежнему обязателен. На OpenWrt 24.10 и 25.12, где пересылка IPv6 включена по умолчанию, при проверке хватило этих пакетов:
 
 ```sh
-opkg update && opkg install iptables-nft ip6tables-nft iptables-mod-tproxy iptables-mod-nat-extra  # 24.10
-apk update && apk add iptables-nft ip6tables-nft iptables-mod-tproxy iptables-mod-nat-extra       # 25.12
+opkg update && opkg install iptables-nft ip6tables-nft iptables-mod-tproxy iptables-mod-nat-extra iptables-mod-extra kmod-ipt-conntrack  # 24.10
+apk update && apk add iptables-nft ip6tables-nft iptables-mod-tproxy iptables-mod-nat-extra iptables-mod-extra kmod-ipt-conntrack       # 25.12
 ``` Для REDIRECT нужна поддержка NAT, а для UDP TPROXY — соответствующие модули TPROXY/mangle. Установка пакета сама по себе не доказывает совместимость с прошивкой.
 
 Перед установкой проверьте окружение:
@@ -53,6 +53,22 @@ keenproxy --url -config /etc/keenproxy/config.yaml
 
 Для обновления повторите ту же команду. Чтобы выбрать релиз и вариант, добавьте к `/bin/sh` аргументы `-s -- --version vX.Y.Z --lite`; для удаления — `-s -- --uninstall`. Удаление останавливает службу, отключает автозапуск и удаляет бинарник и init-скрипт, сохраняя настройки. Обновление и расписание из панели работают по инструкции ниже.
 
+
+### Установка из пакетов ipk или apk { #openwrt-packages }
+
+В релизах публикуются и пакеты OpenWrt; отдельного репозитория пакетов нет. Скачайте пакет для своего процессора и, для веб-страниц в LuCI, `luci-app-keenproxy`, затем сверьте их с `SHA256SUMS` того же релиза. Выберите `arm64` для `aarch64`, `amd64` для `x86_64`, `mipsle` для MIPS с прямым порядком байтов (пакеты `mipsel_*`) и `armv5` для любого 32-битного ARM. `keenproxy-lite` — облегчённая сборка lite.
+
+```sh
+# OpenWrt 24.10 (opkg)
+opkg update
+opkg install ./keenproxy_X.Y.Z_arm64.ipk ./luci-app-keenproxy_X.Y.Z_all.ipk
+# OpenWrt 25.12 (apk): пакеты проверяются по SHA256SUMS, подписи у них нет
+apk update
+apk add --allow-untrusted ./keenproxy_X.Y.Z_arm64.apk ./luci-app-keenproxy_X.Y.Z_all.apk
+```
+
+Менеджер пакетов устанавливает зависимости фаервола (`iptables-nft`, `ip6tables-nft`, `iptables-mod-tproxy`, `iptables-mod-nat-extra`, `iptables-mod-extra`, `kmod-ipt-conntrack`, `ca-bundle`). Пакет ставит тот же бинарник и службу procd, что и установщик: создаёт начальную конфигурацию, если её нет, записывает релиз для обновлений из панели, включает и запускает службу. Пакет для другого процессора не установится. Обновляйте как обычно — установщиком или из панели; менеджер пакетов после этого по-прежнему показывает версию установленного пакета, а не работающего релиза. Удаление пакета (`opkg remove` или `apk del`) останавливает и отключает службу, а `/etc/keenproxy/` сохраняет.
+
 На OpenWrt страницы управления доступны через [SSH-туннель](user-guide.md#ssh-tunnel); установщик выводит подходящую команду `ssh -L` вместо адреса в LAN. После подключения перейдите к [первой настройке](#first-configuration).
 
 Для нативных транзакций нужен файл релиза `keenproxy.openwrt` с контрольной суммой. Более старые релизы без него не подходят для нативной установки и отката; отказ оставляет работающую версию без изменений. Запись о релизе и настройки обновления хранятся постоянно в `/usr/share/keenproxy/`. Правила, журналы и производные данные в `/var/lib/keenproxy/` на OpenWrt обычно не переживают перезагрузку.
@@ -61,7 +77,7 @@ keenproxy --url -config /etc/keenproxy/config.yaml
 
 ### Установка файлов LuCI { #install-luci-files }
 
-Пока пакет `luci-app-keenproxy` не публикуется в ассетах релиза, установите его файлы из исходников тега той версии KeenProxy, которая у вас работает (`vX.Y.Z` ниже). Служба должна быть из релиза с поддержкой LuCI. Выполните на роутере:
+Пакет `luci-app-keenproxy` из раздела выше ставит эти файлы вместе с пакетом демона. После установки через bootstrap, которая пакеты не ставит, скопируйте их из исходников тега той версии KeenProxy, которая у вас работает (`vX.Y.Z` ниже). Служба должна быть из релиза с поддержкой LuCI. Выполните на роутере:
 
 ```sh
 # OpenWrt 24.10 (opkg)
@@ -81,7 +97,7 @@ uclient-fetch -qO /usr/share/ucode/luci/template/keenproxy.ut "$src/ucode/templa
 rm -f /tmp/luci-indexcache* && /etc/init.d/rpcd reload && /etc/init.d/keenproxy restart
 ```
 
-Чтобы удалить их, удалите те же четыре файла. Пакет позже заменит их.
+Чтобы удалить их, удалите те же четыре файла.
 ## Подготовка роутера
 
 ### Железо и прошивка
