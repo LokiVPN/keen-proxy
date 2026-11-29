@@ -3,7 +3,7 @@ set -eu
 
 mkdir -p /var/lock
 opkg update
-opkg install iptables-nft ip6tables-nft iptables-mod-tproxy curl
+opkg install iptables-nft ip6tables-nft iptables-mod-tproxy iptables-mod-extra kmod-ipt-conntrack curl
 iptables --version | grep -F '(nf_tables)'
 # eth0 holds the LAN network, so its IPv6 prefix becomes an IPv6 source too.
 echo 0 >/proc/sys/net/ipv6/conf/all/disable_ipv6
