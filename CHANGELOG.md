@@ -18,7 +18,7 @@ This release adds supported OpenWrt 24.10 and 25.12 installations: LuCI pages, i
 - OpenWrt: the bootstrap prints the SSH tunnel command (or the LuCI page once installed) instead of a LAN URL that answers 403, and no longer prints `//etc/...` paths.
 - OpenWrt: procd restarts a crashed daemon, and stopping the service after a crash removes the interception rules it left behind (`keenproxy -cleanup`).
 - OpenWrt: active flow offloading now produces a warning instead of refusing the update.
-- Check for provider opt-in to Probe-Report shortly after startup and send availability reports for active subscriptions about every three hours on Keenetic and OpenWrt. Each cycle uses a fresh grant and node checks from that delivery.
+- Check for provider opt-in to Probe-Report shortly after startup and, when the provider asks for reports, download each saved subscription and send an availability report about every hour on Keenetic and OpenWrt. Each cycle uses a fresh grant and starts a check of every node, including nodes no routing policy uses; a cycle without finished node checks is recorded as skipped in the audit journal.
 
 ## 0.13.1
 

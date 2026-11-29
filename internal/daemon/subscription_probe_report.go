@@ -11,7 +11,7 @@ import (
 )
 
 const (
-	probeReportCycle    = 3 * time.Hour
+	probeReportCycle    = time.Hour
 	probeReportInterval = 10 * time.Minute // minimum between attempts, including manual refreshes
 	probeReportWait     = 10 * time.Minute // maximum wait for fresh node checks
 	// PasarGuard grants last 15 minutes. Budget from before the subscription
@@ -33,52 +33,16 @@ func staggerProbeReport(now time.Time) time.Time {
 	return now.Add(time.Minute + rand.N(4*time.Minute))
 }
 
-// activeProbeReportSources collects managed references in enabled policies.
-// Keep ordinary subscription refreshes independent of reporting eligibility.
+// activeProbeReportSources lists every saved source while routing runs. The
+// health worker probes only nodes that policies use, so each report starts
+// its own check of all nodes and does not depend on how a source is used.
 func activeProbeReportSources(cfg *model.Config) map[string]bool {
-	if cfg.Paused || len(cfg.Subscriptions) == 0 {
+	if cfg.Paused {
 		return nil
 	}
-	sources := make(map[string]bool)
-	add := func(target string) {
-		if id, _, ok := model.ParseManagedTarget(target); ok {
-			sources[id] = true
-		}
-	}
-	splitUsesTarget := cfg.ActiveProviderRules() != nil
-	for _, group := range cfg.Groups {
-		splitUsesTarget = splitUsesTarget || !group.Disabled && group.Target == model.TargetVPN
-	}
-	var fullNetwork, splitNetwork, profileDefault, split bool
-	for _, network := range cfg.Networks {
-		switch network.Mode {
-		case model.ModeFull:
-			fullNetwork = true
-			add(network.Target)
-		case model.ModeSplit:
-			splitNetwork = true
-			profileDefault = profileDefault || network.Default == model.DefaultProfile
-			if splitUsesTarget || network.Default == model.DefaultProfile {
-				add(network.Target)
-			}
-			add(network.Default)
-		}
-	}
-	split = splitNetwork
-	for _, client := range cfg.Clients {
-		full := client.Mode == model.ModeFull || client.Mode == model.ModeInherit && fullNetwork
-		clientSplit := client.Mode == model.ModeSplit || client.Mode == model.ModeInherit && splitNetwork
-		if full || clientSplit && (splitUsesTarget || profileDefault) {
-			add(client.Target)
-		}
-		split = split || clientSplit
-	}
-	if split {
-		for _, group := range cfg.Groups {
-			if !group.Disabled {
-				add(group.Target)
-			}
-		}
+	sources := make(map[string]bool, len(cfg.Subscriptions))
+	for _, source := range cfg.Subscriptions {
+		sources[source.ID] = true
 	}
 	return sources
 }
@@ -134,7 +98,8 @@ func (d *Daemon) queueProbeReportLocked(id string, attempt subscriptionAttempt) 
 	}
 	state.reporting.pending = pending
 	d.subscriptions.states[id] = state
-	wakeSubscriptionWorker(d.subscriptions.probeWake)
+	// Measure every node of this delivery, including nodes no policy uses.
+	d.checkSubscriptionLocked(id, "")
 }
 
 // dueProbeReportLocked claims a full report, or a partial report once its wait
