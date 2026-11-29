@@ -273,14 +273,14 @@ func TestPeriodicProbeReportFromSavedSubscription(t *testing.T) {
 	f.requireCounts(t, 1, 0)
 	f.advance(d, start.Add(5*time.Minute))
 	first := f.awaitPost(t, 2, "network_error")
-	f.advance(d, first.delivery.issued.Add(3*time.Hour-time.Second))
+	f.advance(d, first.delivery.issued.Add(probeReportCycle-time.Second))
 	// Wake the scheduler just before the second cycle. Its requests also
 	// carry the fake time, so an early GET cannot satisfy the next assertion.
 	f.requireCounts(t, 2, 1)
-	f.advance(d, first.delivery.issued.Add(3*time.Hour))
+	f.advance(d, first.delivery.issued.Add(probeReportCycle))
 	second := f.awaitPost(t, 3, "network_error")
-	if got := second.delivery.issued.Sub(first.delivery.issued); got != 3*time.Hour {
-		t.Fatalf("second automatic cycle started after %v, want three hours", got)
+	if got := second.delivery.issued.Sub(first.delivery.issued); got != probeReportCycle {
+		t.Fatalf("second automatic cycle started after %v, want %v", got, probeReportCycle)
 	}
 	if requireSubscriptionSelection(t, d, active) != engineCtx {
 		t.Fatal("reporting restarted an engine with the same profile")
@@ -345,7 +345,7 @@ func awaitProbeAudit(t *testing.T, d *Daemon, detail string) {
 	t.Fatalf("audit missing %q", detail)
 }
 
-func TestPeriodicProbeReportHonorsOptInAndActiveRouting(t *testing.T) {
+func TestPeriodicProbeReportHonorsOptIn(t *testing.T) {
 	f := newPeriodicProbeFixture(t)
 	d := New(f.seed(t))
 	f.connect(d)
@@ -356,23 +356,44 @@ func TestPeriodicProbeReportHonorsOptInAndActiveRouting(t *testing.T) {
 	awaitSubscriptionStatus(t, d, func(got SubscriptionStatus) bool {
 		return got.LastSuccess != nil && got.LastSuccess.Equal(f.now())
 	})
-	f.advance(d, f.now().Add(3*time.Hour))
+	f.advance(d, f.now().Add(probeReportCycle))
 	f.requireCounts(t, 2, 0)
+}
 
-	// Normal refresh still runs, but an opt-in on a disabled routing group
-	// cannot arm periodic downloads or reach the receiver.
+// The health worker probes only nodes that policies use. A saved source that
+// no policy references still reports every cycle from its own node checks,
+// and a pause stops both the extra downloads and the reports.
+func TestPeriodicProbeReportChecksUnusedSubscriptionNodes(t *testing.T) {
+	f := newPeriodicProbeFixture(t)
+	d := New(f.seed(t))
+	f.connect(d)
+	runDaemon(t, d, d.memoryDefault)
 	cfg := d.Config()
-	cfg.Groups[0].Disabled = true
+	cfg.Groups = nil
+	cfg.Networks[0].Target = ""
 	if err := d.Apply(t.Context(), cfg); err != nil {
 		t.Fatal(err)
 	}
+	d.mu.Lock()
+	members := len(d.subscriptions.members)
+	d.mu.Unlock()
+	if members != 0 {
+		t.Fatalf("an unused subscription has %d nodes in the engine", members)
+	}
 	f.offer.Store(&probeFixtureOffer{})
-	f.advance(d, start.Add(12*time.Hour))
-	awaitSubscriptionStatus(t, d, func(got SubscriptionStatus) bool {
-		return got.LastSuccess != nil && got.LastSuccess.Equal(f.now())
-	})
-	f.advance(d, f.now().Add(3*time.Hour))
-	f.requireCounts(t, 3, 0)
+	first := f.now().Add(5 * time.Minute)
+	f.advance(d, first)
+	f.awaitPost(t, 2, "network_error")
+	f.advance(d, first.Add(probeReportCycle))
+	f.awaitPost(t, 3, "network_error")
+
+	cfg = d.Config()
+	cfg.Paused = true
+	if err := d.Apply(t.Context(), cfg); err != nil {
+		t.Fatal(err)
+	}
+	f.advance(d, first.Add(2*probeReportCycle))
+	f.requireCounts(t, 3, 2)
 }
 
 func TestPeriodicProbeReportFailuresWaitForTheNextCycle(t *testing.T) {
@@ -397,9 +418,9 @@ func TestPeriodicProbeReportFailuresWaitForTheNextCycle(t *testing.T) {
 			assertNoProbeFixtureGrant(t, d)
 
 			f.offer.Store(&probeFixtureOffer{})
-			f.advance(d, first.Add(3*time.Hour-time.Second))
+			f.advance(d, first.Add(probeReportCycle-time.Second))
 			f.requireCounts(t, 2, tc.manifest)
-			f.advance(d, first.Add(3*time.Hour))
+			f.advance(d, first.Add(probeReportCycle))
 			f.awaitPost(t, 3, "network_error")
 		})
 	}
@@ -446,7 +467,7 @@ func TestPeriodicProbeReportCancelsSupersededWork(t *testing.T) {
 			t.Fatal(err)
 		}
 		awaitProbeFixtureEvent(t, gate.canceled, "canceled subscription GET")
-		f.advance(d, f.now().Add(3*time.Hour))
+		f.advance(d, f.now().Add(probeReportCycle))
 		f.requireCounts(t, 2, 0)
 		f.offer.Store(&probeFixtureOffer{})
 		cfg = d.Config()
@@ -510,7 +531,7 @@ func TestPeriodicProbeReportOmitsUnmeasuredRoutesAndUsesNewOrder(t *testing.T) {
 	staleSecond := d.subscriptionProbeTargetsLocked([]string{second})[0]
 	d.mu.Unlock()
 	f.offer.Store(&probeFixtureOffer{twoNodes: true, reversed: true})
-	cycle = cycle.Add(3 * time.Hour)
+	cycle = cycle.Add(probeReportCycle)
 	f.advance(d, cycle)
 	status := awaitSubscriptionStatus(t, d, func(got SubscriptionStatus) bool { return got.LastSuccess != nil && got.LastSuccess.Equal(cycle) })
 	if len(status.Nodes) != 2 {
