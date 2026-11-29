@@ -124,6 +124,7 @@ func main() {
 		OnStartupActive:  onStartupActive,
 		OnStartupBlocked: onStartupBlocked,
 		BrokenConfig:     broken,
+		OpenWrt:          isOpenWrt(),
 	})
 	hook, err := ndmhook.Start(*configPath, d.NotifyFirewallChange, log)
 	if err != nil {

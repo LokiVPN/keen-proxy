@@ -21,15 +21,17 @@ func TestLANPrefixes6FollowTheInterfaceOfEachNetwork(t *testing.T) {
 	}
 }
 
-func TestGroupNeighbors6KeepsRoutableAddresses(t *testing.T) {
+func TestGroupNeighbors6KeepsRoutableAndLinkLocalAddresses(t *testing.T) {
 	got := GroupNeighbors6([]Neighbor6{
 		{MAC: "02:00:00:00:00:10", Addr: netip.MustParseAddr("fd00:1::10")},
 		{MAC: "02:00:00:00:00:10", Addr: netip.MustParseAddr("2001:db8:1:10::a")},
 		{MAC: "02:00:00:00:00:10", Addr: netip.MustParseAddr("fe80::10")},
 		{MAC: "02:00:00:00:00:10", Addr: netip.MustParseAddr("fd00:1::10")},
+		{MAC: "02:00:00:00:00:10", Addr: netip.MustParseAddr("ff02::1")},
 		{MAC: "bad", Addr: netip.MustParseAddr("fd00:1::11")},
 	})
-	want := map[string][]netip.Addr{"02:00:00:00:00:10": {netip.MustParseAddr("2001:db8:1:10::a"), netip.MustParseAddr("fd00:1::10")}}
+	want := map[string][]netip.Addr{"02:00:00:00:00:10": {
+		netip.MustParseAddr("2001:db8:1:10::a"), netip.MustParseAddr("fd00:1::10"), netip.MustParseAddr("fe80::10")}}
 	if !reflect.DeepEqual(got, want) {
 		t.Errorf("neighbors %v, want %v", got, want)
 	}

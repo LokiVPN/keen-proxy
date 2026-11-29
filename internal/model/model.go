@@ -281,14 +281,16 @@ type Intercept struct {
 	UDPPort    uint16        `yaml:"udp_port" json:"udp_port"`
 	FWMark     uint32        `yaml:"fwmark" json:"fwmark"`
 	RouteTable int           `yaml:"route_table" json:"route_table"`
-	// IPv6 is "off" to intercept IPv4 only. Empty or "auto" also intercepts
-	// IPv6 where the router has IPv6 and working ip6tables.
+	// IPv6 selects IPv6 interception: "on" where the router has IPv6 and
+	// working ip6tables, "off" for IPv4 only, and empty or "auto" for on
+	// native OpenWrt and off elsewhere, where it is not hardware-tested yet.
 	IPv6 string `yaml:"ipv6,omitempty" json:"ipv6,omitempty"`
 }
 
 // IPv6 interception settings.
 const (
 	IPv6Auto = "auto"
+	IPv6On   = "on"
 	IPv6Off  = "off"
 )
 
@@ -583,8 +585,8 @@ func (c *Config) Validate() error {
 	default:
 		add("intercept.mode: unknown mode %q", c.Intercept.Mode)
 	}
-	if v := c.Intercept.IPv6; v != "" && v != IPv6Auto && v != IPv6Off {
-		add("intercept.ipv6: must be auto or off, not %q", v)
+	if v := c.Intercept.IPv6; v != "" && v != IPv6Auto && v != IPv6On && v != IPv6Off {
+		add("intercept.ipv6: must be auto, on or off, not %q", v)
 	}
 	if c.Intercept.RouteTable < 1 || c.Intercept.RouteTable > 252 {
 		// Keenetic BusyBox ip accepts table IDs up to 255; 253–255 are reserved.

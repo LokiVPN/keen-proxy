@@ -42,13 +42,14 @@ type Neighbor6 struct {
 	Addr netip.Addr
 }
 
-// GroupNeighbors6 maps canonical MAC addresses to their routable IPv6
-// addresses in ascending order. A client can use several at once.
+// GroupNeighbors6 maps canonical MAC addresses to their routable and
+// link-local IPv6 addresses in ascending order. A client can use several at once.
 func GroupNeighbors6(entries []Neighbor6) map[string][]netip.Addr {
 	out := map[string][]netip.Addr{}
 	for _, e := range entries {
 		mac, err := net.ParseMAC(e.MAC)
-		if err != nil || !routable6(e.Addr) {
+		// Link-local addresses stay: they identify an excluded device's DNS.
+		if err != nil || !(routable6(e.Addr) || e.Addr.Is6() && e.Addr.IsLinkLocalUnicast()) {
 			continue
 		}
 		key := mac.String()

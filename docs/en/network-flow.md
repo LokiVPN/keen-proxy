@@ -22,14 +22,14 @@ On startup, KeenProxy brings up the engine and DNS listeners before installing i
 
 ## IPv6 { #ipv6 }
 
-KeenProxy intercepts IPv6 the same way as IPv4 when the router supports it. It sends IPv6 DNS to its own resolver, redirects IPv6 TCP, and in `tproxy` mode also intercepts IPv6 UDP. These rules live in `ip6tables` next to the IPv4 rules. IPv6 addresses take the policy of the device or network they belong to:
+On native OpenWrt, KeenProxy intercepts IPv6 the same way as IPv4. It sends IPv6 DNS to its own resolver, including queries to the router's link-local address, redirects IPv6 TCP, and in `tproxy` mode also intercepts IPv6 UDP. These rules live in `ip6tables` next to the IPv4 rules. On Keenetic, IPv6 interception is off by default until it is tested on Keenetic hardware; `intercept.ipv6: on` turns it on, and `intercept.ipv6: off` keeps IPv4 only everywhere. IPv6 addresses take the policy of the device or network they belong to:
 
 - **A network** gets the IPv6 prefixes of the router interface that holds its IPv4 network, such as the unique-local and delegated prefixes of `br-lan`. A new delegated prefix after a provider reconnect is picked up by the watchdog without restarting the engine.
-- **A device** gets the IPv6 addresses that the router's neighbor table lists for its MAC address, including temporary privacy addresses. A new address can follow the network policy for up to one watchdog interval (30 seconds) before the device's own policy applies. A device policy needs a current IPv4 address too.
+- **A device** gets the IPv6 addresses that the router's neighbor table lists for its MAC address, including temporary privacy and link-local addresses. A new address can follow the network policy for up to one watchdog interval (30 seconds) before the device's own policy applies. A device policy needs a current IPv4 address too.
 
-Link-local, unique-local destinations, multicast and loopback addresses are not intercepted, just like private IPv4 ranges.
+Traffic to the router's own addresses, to the networks' IPv6 prefixes, and to link-local, unique-local, multicast and loopback addresses is not intercepted, just like private IPv4 ranges.
 
-When `ip6tables`, IPv6 in the kernel, or the IPv6 NAT/TPROXY targets are missing, KeenProxy keeps intercepting IPv4 and shows the reason under **Diagnostics → IPv6**. IPv6 devices then bypass KeenProxy unless IPv6 is turned off on the router. To keep IPv4-only behavior, set `intercept.ipv6: off`.
+When `ip6tables`, IPv6 in the kernel, or any IPv6 match or target the rules need is missing, KeenProxy keeps intercepting IPv4 and shows the reason under **Diagnostics → IPv6**. It checks the whole IPv6 rule set at startup, and if installing IPv6 rules still fails later, it removes them and continues with IPv4. IPv6 devices then bypass KeenProxy unless IPv6 is turned off on the router; Diagnostics does not warn when the LAN has no IPv6.
 
 ## How firewall rules recover after a firmware change
 

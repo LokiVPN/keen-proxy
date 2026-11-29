@@ -1,7 +1,7 @@
 # paused: true  # leave every device untouched (no routing, blocking or DNS interception)
 lan: {interface: br0, wan: eth3}
 dns: {upstreams: ["https://1.1.1.1/dns-query"]}
-intercept: {mode: tproxy}  # ipv6: off keeps interception IPv4-only
+intercept: {mode: tproxy}  # ipv6: auto (on for OpenWrt only), on or off
 # IP databases: country databases in priority order plus category databases;
 # omitted built-ins are added automatically (disabled).
 geoip:

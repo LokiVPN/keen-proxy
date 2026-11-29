@@ -2,9 +2,11 @@ package netfilter
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
+	"os"
 	"os/exec"
 	"strings"
 )
@@ -47,6 +49,10 @@ type Firewall struct {
 	// KernelIPv6 is a file present only with kernel IPv6; empty means
 	// /proc/net/if_inet6.
 	KernelIPv6 string
+	// ipv6Err records the first IPv6 rule installation failure. From then
+	// on every operation covers IPv4 only, so one missing IPv6 module never
+	// takes IPv4 interception down with it. Callers serialize operations.
+	ipv6Err error
 }
 
 // NewFirewall resolves iptables commands through PATH and executes them on the host.
@@ -64,7 +70,7 @@ type family struct {
 // commands exist. Every operation applies to the families in this order.
 func (f *Firewall) families(p Plan) []family {
 	out := []family{{f.IPTables, f.Restore, p.only(false)}}
-	if p.IPv6 && f.IPv6() {
+	if p.IPv6 && f.ipv6Ready() {
 		out = append(out, family{f.IP6Tables, f.Restore6, p.only(true)})
 	}
 	return out
@@ -75,18 +81,52 @@ func (f *Firewall) IPv6() bool {
 	return f != nil && f.IP6Tables != "" && f.Restore6 != ""
 }
 
+// IPv6Err returns the IPv6 installation failure that turned IPv6 off, or nil.
+func (f *Firewall) IPv6Err() error {
+	if f == nil {
+		return nil
+	}
+	return f.ipv6Err
+}
+
+// ipv6Ready requires the commands, kernel IPv6 (without it ip6tables only
+// fails, even when detaching) and no earlier installation failure.
+func (f *Firewall) ipv6Ready() bool {
+	return f.IPv6() && f.ipv6Err == nil && f.kernelIPv6()
+}
+
+func (f *Firewall) kernelIPv6() bool {
+	_, err := os.Stat(cmp.Or(f.KernelIPv6, "/proc/net/if_inet6"))
+	return err == nil
+}
+
+// each runs op for every family. An IPv4 error is returned; an IPv6 error
+// turns IPv6 off for good, removes what IPv6 had installed, and lets the
+// IPv4 result stand.
+func (f *Firewall) each(ctx context.Context, p Plan, op func(family) error) error {
+	for _, fam := range f.families(p) {
+		err := op(fam)
+		if err == nil {
+			continue
+		}
+		if !fam.plan.v6 {
+			return err
+		}
+		f.ipv6Err = err
+		_ = f.remove(ctx, fam, fam.plan.Jumps())
+	}
+	return nil
+}
+
 // Apply loads owned chains and installs jumps idempotently, restoring rules
 // after an NDM firewall rebuild when needed.
 func (f *Firewall) Apply(ctx context.Context, p Plan) error {
-	for _, fam := range f.families(p) {
+	return f.each(ctx, p, func(fam family) error {
 		if err := f.restore(ctx, fam, fam.plan.Render()); err != nil {
 			return err
 		}
-		if err := f.installJumps(ctx, fam, fam.plan.Jumps()); err != nil {
-			return err
-		}
-	}
-	return nil
+		return f.installJumps(ctx, fam, fam.plan.Jumps())
+	})
 }
 
 // ApplyProtected assumes Protect has installed the rollback guard. It loads
@@ -94,43 +134,40 @@ func (f *Firewall) Apply(ctx context.Context, p Plan) error {
 // would bypass the replacement plan. A failed jump check is a verification
 // result so the caller can retry after a firmware rebuild.
 func (f *Firewall) ApplyProtected(ctx context.Context, p Plan) (*CheckFailure, error) {
-	fams := f.families(p)
-	for _, fam := range fams {
+	err := f.each(ctx, p, func(fam family) error {
 		var rules strings.Builder
 		fam.plan.renderPrerouting(&rules)
 		if err := f.restore(ctx, fam, rules.String()); err != nil {
-			return nil, err
+			return err
 		}
-		if err := f.installJumps(ctx, fam, fam.plan.preroutingJumps()); err != nil {
-			return nil, err
-		}
+		return f.installJumps(ctx, fam, fam.plan.preroutingJumps())
+	})
+	if err != nil {
+		return nil, err
 	}
 	if failure := f.Check(ctx, p); failure != nil {
 		return failure, nil
 	}
-	for _, fam := range fams {
+	return nil, f.each(ctx, p, func(fam family) error {
 		var rules strings.Builder
 		fam.plan.renderFilter(&rules, true)
-		if err := f.restore(ctx, fam, rules.String()); err != nil {
-			return nil, err
-		}
-	}
-	return nil, nil
+		return f.restore(ctx, fam, rules.String())
+	})
 }
 
 // ReleaseProtection restores the ordinary filter and immediately verifies
 // the entry jumps. Probe DNS first because another local resolver can receive
 // queries as soon as the drops are removed if that jump has disappeared.
 func (f *Firewall) ReleaseProtection(ctx context.Context, p Plan) (*CheckFailure, error) {
-	fams := f.families(p)
-	for _, fam := range fams {
+	err := f.each(ctx, p, func(fam family) error {
 		var rules strings.Builder
 		fam.plan.renderFilter(&rules, false)
-		if err := f.restore(ctx, fam, rules.String()); err != nil {
-			return nil, err
-		}
+		return f.restore(ctx, fam, rules.String())
+	})
+	if err != nil {
+		return nil, err
 	}
-	for _, fam := range fams {
+	for _, fam := range f.families(p) {
 		jumps := fam.plan.Jumps()
 		for i, j := range jumps {
 			if j.To == ChainDNS {
@@ -148,15 +185,12 @@ func (f *Firewall) ReleaseProtection(ctx context.Context, p Plan) (*CheckFailure
 // Protect installs temporary drops in the normal filter chains. DNSListen
 // is unset when the frontend is unavailable and cannot accept local DNS.
 func (f *Firewall) Protect(ctx context.Context, p Plan) error {
-	for _, fam := range f.families(p) {
+	return f.each(ctx, p, func(fam family) error {
 		if err := f.restore(ctx, fam, fam.plan.renderProtection()); err != nil {
 			return err
 		}
-		if err := f.installJumps(ctx, fam, filterJumps()); err != nil {
-			return err
-		}
-	}
-	return nil
+		return f.installJumps(ctx, fam, filterJumps())
+	})
 }
 
 func (f *Firewall) restore(ctx context.Context, fam family, rules string) error {
@@ -233,7 +267,9 @@ func jumpAbsent(err error, j Jump) bool {
 		bytes.Contains(exit.Stderr, []byte("No chain/target/match by that name.")) ||
 		bytes.Contains(exit.Stderr, []byte("Couldn't load target `"+j.To+"':No such file or directory")) ||
 		// iptables and ip6tables name themselves before "table `nat'".
-		bytes.Contains(exit.Stderr, []byte("table `"+j.Table+"': Table does not exist"))
+		bytes.Contains(exit.Stderr, []byte("table `"+j.Table+"': Table does not exist")) ||
+		// ip6tables on a kernel without IPv6 has nothing to detach.
+		bytes.Contains(exit.Stderr, []byte("Address family not supported"))
 }
 
 // Remove detaches jumps before flushing and deleting owned chains so client

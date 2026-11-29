@@ -81,7 +81,15 @@ func diagnosticIPv6(status DiagnosticStatus, text map[string]string) diagnosticR
 		row.Chip, row.Value = overviewChip{Label: text["diag_ipv6_on"], Class: "ok"}, ""
 	case "off":
 		row.Value = text["diag_ipv6_off"]
+		if status.IPv6Reason == "default_off" {
+			row.Value = text["diag_ipv6_default_off"]
+		}
 	case "unavailable":
+		// Without routable IPv6 on the LAN nothing bypasses KeenProxy.
+		if !status.IPv6LAN {
+			row.Value = text["diag_ipv6_no_lan"]
+			break
+		}
 		row.Chip = overviewChip{Label: text["diag_ipv6_unavailable"], Class: "warn"}
 		row.Value = cmp.Or(text["diag_ipv6_"+status.IPv6Reason], text["diag_ipv6_no_targets"])
 	}

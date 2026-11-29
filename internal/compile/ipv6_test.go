@@ -58,6 +58,14 @@ func TestIPv6InterceptsClientsAndNetworks(t *testing.T) {
 	if !slices.Contains(p.Bypass, netip.MustParsePrefix("fe80::/10")) {
 		t.Errorf("bypass %v lacks IPv6 link-local", p.Bypass)
 	}
+	// DNS to the router's link-local address comes from link-local sources.
+	if !slices.Contains(p.Sources, netip.MustParsePrefix("fe80::/10")) {
+		t.Errorf("sources %v lack the link-local range for DNS", p.Sources)
+	}
+	// Traffic to the LAN's own global prefix stays local.
+	if !slices.Contains(p.Bypass, netip.MustParsePrefix("2001:db8:7::/64")) {
+		t.Errorf("bypass %v lacks the delegated LAN prefix", p.Bypass)
+	}
 	if set := string(out.RuleSets["network6-0.json"]); !strings.Contains(set, "2001:db8:7::/64") || !strings.Contains(set, "fd00:7::/64") {
 		t.Errorf("network set %s lacks the LAN prefixes", set)
 	}

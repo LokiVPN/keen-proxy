@@ -17,7 +17,7 @@ import (
 // IPv6 interception states reported by Status.
 const (
 	IPv6On          = "on"
-	IPv6Off         = "off"         // intercept.ipv6: off
+	IPv6Off         = "off"         // intercept.ipv6: off, or auto outside native OpenWrt
 	IPv6Unavailable = "unavailable" // the router cannot intercept IPv6; IPv4 continues
 )
 
@@ -31,11 +31,12 @@ func (a addresses6) equal(b addresses6) bool {
 	return reflect.DeepEqual(a.neighbors, b.neighbors) && reflect.DeepEqual(a.prefixes, b.prefixes)
 }
 
-// Reasons Status gives for IPv6Unavailable.
+// Reasons Status gives for IPv6Unavailable, and for IPv6Off by default.
 const (
-	IPv6NoTools   = "no_ip6tables"
-	IPv6NoKernel  = "no_kernel_ipv6"
-	IPv6NoTargets = "no_targets"
+	IPv6DefaultOff = "default_off" // auto outside native OpenWrt
+	IPv6NoTools    = "no_ip6tables"
+	IPv6NoKernel   = "no_kernel_ipv6"
+	IPv6NoTargets  = "no_targets"
 )
 
 // ipv6State reports whether cfg intercepts IPv6 and, when it cannot, why
@@ -43,8 +44,21 @@ const (
 // The probe result is cached per interception mode for the daemon's life:
 // kernel modules and ip6tables do not appear while the router runs.
 func (d *Daemon) ipv6State(cfg *model.Config) (state, reason string) {
-	if cfg.Intercept.IPv6 == model.IPv6Off {
+	switch cfg.Intercept.IPv6 {
+	case model.IPv6Off:
 		return IPv6Off, ""
+	case "", model.IPv6Auto:
+		// IPv6 interception is tested on OpenWrt only; Keenetic opts in with "on".
+		if !d.opt.OpenWrt {
+			return IPv6Off, IPv6DefaultOff
+		}
+	}
+	if err := d.opt.Firewall.IPv6Err(); err != nil {
+		if !d.ipv6Failed {
+			d.ipv6Failed = true
+			d.log.Warn("IPv6 rules could not be installed; IPv4 interception continues", "err", err)
+		}
+		return IPv6Unavailable, IPv6NoTargets
 	}
 	mode := cfg.Intercept.Mode
 	err, probed := d.ipv6Probe[mode]
@@ -83,13 +97,19 @@ func (d *Daemon) readAddresses6(cfg *model.Config) addresses6 {
 	if err != nil {
 		d.log.Warn("IPv6 neighbors unavailable, clients are matched by their networks", "err", err)
 	}
+	return addresses6{neighbors: neighbors, prefixes: d.lanPrefixes6(cfg)}
+}
+
+// lanPrefixes6 maps each configured network to the routable IPv6 prefixes of
+// its router interface; empty when the LAN has no IPv6.
+func (d *Daemon) lanPrefixes6(cfg *model.Config) map[netip.Prefix][]netip.Prefix {
 	var networks []netip.Prefix
 	for _, n := range cfg.Networks {
 		if p, err := netip.ParsePrefix(n.CIDR); err == nil {
 			networks = append(networks, p.Masked())
 		}
 	}
-	return addresses6{neighbors: neighbors, prefixes: devices.LANPrefixes6(networks, d.opt.Interfaces())}
+	return devices.LANPrefixes6(networks, d.opt.Interfaces())
 }
 
 // neighbors6Change summarizes clients whose IPv6 addresses appeared or left.

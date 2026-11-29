@@ -32,8 +32,9 @@ type Input struct {
 	// IPv6 also intercepts and routes IPv6. The daemon sets it when the
 	// configuration allows IPv6 and the router can intercept it.
 	IPv6 bool
-	// Neighbors6 maps MAC addresses to current global and unique-local IPv6
-	// neighbor addresses. A client may have several, such as privacy addresses.
+	// Neighbors6 maps MAC addresses to current global, unique-local and
+	// link-local IPv6 neighbor addresses. A client may have several, such as
+	// privacy addresses; the link-local one matters for its DNS.
 	Neighbors6 map[string][]netip.Addr
 	// Prefixes6 maps a masked network CIDR to the IPv6 prefixes of the router
 	// interface that holds that IPv4 network.
@@ -96,6 +97,9 @@ const (
 
 // noSource keeps empty classes from matching every source.
 const noSource = "255.255.255.255/32"
+
+// linkLocal6 is the IPv6 link-local range every LAN device also uses.
+var linkLocal6 = netip.MustParsePrefix("fe80::/10")
 
 // policy assigns routing behavior to one client or network prefix.
 type policy struct {
@@ -173,6 +177,11 @@ func Compile(in Input) (Output, error) {
 	bypass := netfilter.DefaultBypass()
 	if in.IPv6 {
 		bypass = append(bypass, netfilter.DefaultBypass6()...)
+		// Delegated LAN prefixes are global addresses: traffic between LAN
+		// devices or networks must not enter the tunnel.
+		for _, network := range slices.SortedFunc(maps.Keys(in.Prefixes6), func(a, b netip.Prefix) int { return a.Addr().Compare(b.Addr()) }) {
+			bypass = append(bypass, in.Prefixes6[network]...)
+		}
 	}
 	for _, a := range conns.servers {
 		bypass = append(bypass, netip.PrefixFrom(a, a.BitLen()))
@@ -276,7 +285,9 @@ func policies(in Input, rules *ProviderRules) (clients, networks []policy, exclu
 		nets = append(nets, netPol{p.Masked(), n})
 		pol := policy{source: p.Masked(), mode: n.Mode, target: n.Target}
 		if in.IPv6 {
-			pol.sources6 = in.Prefixes6[p.Masked()]
+			// A device may ask the router's link-local address for DNS;
+			// fe80::/10 only matters for DNS, which never leaves the link.
+			pol.sources6 = append([]netip.Prefix{linkLocal6}, in.Prefixes6[p.Masked()]...)
 		}
 		pol.fallback, pol.proxy = splitRoute(n.Default, n.Target, rules)
 		networks = append(networks, withVPN(pol, vpnGroups))

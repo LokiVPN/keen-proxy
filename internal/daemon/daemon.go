@@ -73,6 +73,9 @@ type Options struct {
 	// host interface addresses; nil uses the system tables.
 	Neighbors6 func(iface string) (map[string][]netip.Addr, error)
 	Interfaces func() []devices.InterfaceAddrs
+	// OpenWrt marks a native OpenWrt system, where intercept.ipv6: auto
+	// turns IPv6 interception on.
+	OpenWrt bool
 }
 
 // BrokenConfig describes a configuration file that did not load at startup.
@@ -114,6 +117,7 @@ type Daemon struct {
 	neighbors    map[string]netip.Addr
 	addrs6       addresses6 // IPv6 neighbors and LAN prefixes while IPv6 is intercepted
 	ipv6Probe    map[model.InterceptMode]error
+	ipv6Failed   bool // the IPv6 rule failure was logged
 	deviceNames  map[string]cachedDeviceName
 	started      time.Time
 	appliedAt    time.Time // latest successful application to the running core
@@ -1231,6 +1235,9 @@ type Status struct {
 	// IPv6 is on, off or unavailable; IPv6Reason explains unavailable.
 	IPv6       string `json:"ipv6"`
 	IPv6Reason string `json:"ipv6_reason,omitempty"`
+	// IPv6LAN tells that the LAN has routable IPv6 prefixes, so IPv6 that
+	// is not intercepted actually bypasses KeenProxy.
+	IPv6LAN bool `json:"ipv6_lan"`
 }
 
 // Status snapshots runtime health under d.mu and checks active firewall entry jumps.
@@ -1255,6 +1262,7 @@ func (d *Daemon) Status(ctx context.Context) Status {
 	}
 	st.Firewall = d.planOn && d.opt.Firewall.Healthy(ctx, d.plan)
 	st.IPv6, st.IPv6Reason = d.ipv6State(d.cfg)
+	st.IPv6LAN = len(d.lanPrefixes6(d.cfg)) > 0
 	st.GeoIP = d.geoInfoLocked()
 	st.ConnCountries = d.geo.conns
 	st.Failover, st.Health = d.failoverInfoLocked()

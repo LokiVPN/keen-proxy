@@ -177,6 +177,7 @@ func (p Plan) renderPrerouting(b *strings.Builder) {
 		for _, d := range p.Bypass {
 			w("-A %s -d %s -j RETURN", ChainTCP, d)
 		}
+		p.renderLocalBypass(w, ChainTCP)
 		for _, e := range p.Excluded {
 			w("-A %s -s %s -j RETURN", ChainTCP, host(e))
 		}
@@ -200,6 +201,7 @@ func (p Plan) renderPrerouting(b *strings.Builder) {
 			for _, d := range p.Bypass {
 				w("-A %s -d %s -j RETURN", ChainUDP, d)
 			}
+			p.renderLocalBypass(w, ChainUDP)
 			w("-A %s -p udp -m udp --dport 53 -j RETURN", ChainUDP)
 			w("-A %s -p udp -m udp --dport 443 -j RETURN", ChainUDP) // QUIC is rejected in the filter table
 			for _, e := range p.Excluded {
@@ -290,6 +292,15 @@ func (p Plan) renderProtection() string {
 	var b strings.Builder
 	p.renderFilter(&b, true)
 	return b.String()
+}
+
+// renderLocalBypass keeps traffic to the router's own IPv6 addresses, such
+// as LuCI or SSH on a global address, out of interception. Unlike IPv4, those
+// addresses are public and no fixed bypass range covers them.
+func (p Plan) renderLocalBypass(w func(string, ...any), chain string) {
+	if p.v6 {
+		w("-A %s -m addrtype --dst-type LOCAL -j RETURN", chain)
+	}
 }
 
 // loopback is the TPROXY socket address of the plan's family.

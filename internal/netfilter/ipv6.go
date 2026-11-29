@@ -1,18 +1,25 @@
 package netfilter
 
 import (
-	"cmp"
 	"context"
 	"errors"
 	"fmt"
-	"os"
+	"net/netip"
 	"strings"
 
 	"github.com/ordo-systems/keen-proxy/internal/model"
 )
 
-// chainProbe6 is a temporary chain without an entry jump; it never sees traffic.
-const chainProbe6 = "KEENPROXY_PROBE6"
+// probePrefix renames owned chains for the probe. The renamed chains have no
+// entry jumps, so they never see traffic.
+const probePrefix = "KPPROBE6_"
+
+// probeChains are the owned chains a plan can declare, in table order.
+var probeChains = map[string][]string{
+	"nat":    {ChainDNS, ChainTCP},
+	"mangle": {ChainUDP},
+	"filter": {ChainQUIC, ChainDNSGuard},
+}
 
 // Reasons ProbeIPv6 can fail; any other failure means ip6tables could not
 // load the interception targets.
@@ -22,28 +29,38 @@ var (
 	ErrIPv6Targets  = errors.New("ip6tables cannot load interception targets")
 )
 
-// ProbeIPv6 checks that the kernel has IPv6 and that ip6tables can load the
-// targets mode needs, by loading them into an unattached chain and deleting
-// it. A nil result means the IPv6 rules of a plan can be installed.
+// ProbeIPv6 checks that the kernel has IPv6 and that ip6tables can load every
+// rule an IPv6 plan in this mode can hold: interception, the encrypted-DNS
+// guard and the recovery drops, with all their matches and targets. It loads
+// such a plan into renamed, unattached chains and deletes them. A nil result
+// means the IPv6 part of any plan can be installed.
 func (f *Firewall) ProbeIPv6(ctx context.Context, mode model.InterceptMode) error {
 	if !f.IPv6() {
 		return ErrNoIP6Tables
 	}
-	if _, err := os.Stat(cmp.Or(f.KernelIPv6, "/proc/net/if_inet6")); err != nil {
+	if !f.kernelIPv6() {
 		return ErrNoKernelIPv6
 	}
-	tables := []string{"nat"}
-	var rules strings.Builder
-	fmt.Fprintf(&rules, "*nat\n:%s - [0:0]\n-A %s -p tcp -j REDIRECT --to-ports 9\nCOMMIT\n", chainProbe6, chainProbe6)
-	if mode == model.InterceptTProxy {
-		tables = append(tables, "mangle")
-		fmt.Fprintf(&rules, "*mangle\n:%s - [0:0]\n-A %s -p udp -j TPROXY --on-port 9 --on-ip ::1 --tproxy-mark 0x1/0x1\nCOMMIT\n", chainProbe6, chainProbe6)
+	sample := Plan{
+		BlockEncryptedDNS: true, Mode: mode, LAN: "lo", IPv6: true, v6: true,
+		DNSListen: netip.MustParseAddrPort("[::]:5354"), TCPPort: 7901, UDPPort: 7902, FWMark: 0x2000,
+		Sources:  []netip.Prefix{netip.MustParsePrefix("fd00::/64")},
+		Excluded: []netip.Addr{netip.MustParseAddr("fd00::1")},
+		Bypass:   DefaultBypass6(),
 	}
-	fam := family{f.IP6Tables, f.Restore6, Plan{v6: true}}
-	err := f.restore(ctx, fam, rules.String())
-	for _, table := range tables {
-		_ = f.Run.Run(ctx, "", f.IP6Tables, "-w", "-t", table, "-F", chainProbe6)
-		_ = f.Run.Run(ctx, "", f.IP6Tables, "-w", "-t", table, "-X", chainProbe6)
+	var rules strings.Builder
+	sample.renderPrerouting(&rules)
+	sample.renderFilter(&rules, true)
+	probe := strings.ReplaceAll(rules.String(), "KEENPROXY_", probePrefix)
+	fam := family{f.IP6Tables, f.Restore6, sample}
+	err := f.restore(ctx, fam, probe)
+	// Flush before deleting: the TCP chain jumps to the DNS chain.
+	for _, op := range []string{"-F", "-X"} {
+		for table, chains := range probeChains {
+			for _, chain := range chains {
+				_ = f.Run.Run(ctx, "", f.IP6Tables, "-w", "-t", table, op, probePrefix+strings.TrimPrefix(chain, "KEENPROXY_"))
+			}
+		}
 	}
 	if err != nil {
 		return fmt.Errorf("%w: %w", ErrIPv6Targets, err)

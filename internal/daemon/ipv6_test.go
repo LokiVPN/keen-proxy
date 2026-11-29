@@ -31,7 +31,7 @@ func (r *ip6Runner) Run(_ context.Context, _ string, name string, args ...string
 	return nil
 }
 
-func ipv6Daemon(t *testing.T, runner *ip6Runner, ip6tables string) *Daemon {
+func ipv6Daemon(t *testing.T, runner netfilter.Runner, ip6tables string) *Daemon {
 	t.Helper()
 	kernel := filepath.Join(t.TempDir(), "if_inet6")
 	if err := os.WriteFile(kernel, nil, 0o600); err != nil {
@@ -43,7 +43,7 @@ func ipv6Daemon(t *testing.T, runner *ip6Runner, ip6tables string) *Daemon {
 		t.Fatal(err)
 	}
 	d := New(Options{
-		ARPPath: arp,
+		ARPPath:  arp,
 		Firewall: &netfilter.Firewall{Run: runner, IPTables: "iptables", Restore: "iptables-restore", IP6Tables: ip6tables, Restore6: "ip6tables-restore", KernelIPv6: kernel},
 		Neighbors6: func(string) (map[string][]netip.Addr, error) {
 			return map[string][]netip.Addr{"02:00:00:00:00:10": {netip.MustParseAddr("2001:db8:1::10")}}, nil
@@ -51,6 +51,7 @@ func ipv6Daemon(t *testing.T, runner *ip6Runner, ip6tables string) *Daemon {
 		Interfaces: func() []devices.InterfaceAddrs {
 			return []devices.InterfaceAddrs{{netip.MustParsePrefix("192.168.1.1/24"), netip.MustParsePrefix("2001:db8:1::1/64")}}
 		},
+		OpenWrt: true,
 	})
 	d.cfg = &model.Config{Networks: []model.Network{{Name: "LAN", CIDR: "192.168.1.0/24", Mode: model.ModeSplit}},
 		Clients: []model.Client{{Name: "Phone", MAC: "02:00:00:00:00:10", Mode: model.ModeFull, Target: model.TargetDirect}}}
@@ -110,5 +111,65 @@ func TestIPv6InterceptionFollowsTheRouterAndSettings(t *testing.T) {
 				t.Errorf("IPv6 probed although turned off: %q", runner.calls)
 			}
 		})
+	}
+}
+
+func TestIPv6DefaultsToOnOnlyOnOpenWrt(t *testing.T) {
+	for _, tc := range []struct {
+		name          string
+		openWrt       bool
+		setting       string
+		state, reason string
+	}{
+		{"OpenWrt auto", true, "", IPv6On, ""},
+		{"OpenWrt explicit auto", true, model.IPv6Auto, IPv6On, ""},
+		{"Keenetic default", false, "", IPv6Off, IPv6DefaultOff},
+		{"Keenetic auto", false, model.IPv6Auto, IPv6Off, IPv6DefaultOff},
+		{"Keenetic opts in", false, model.IPv6On, IPv6On, ""},
+		{"OpenWrt off", true, model.IPv6Off, IPv6Off, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			d := ipv6Daemon(t, &ip6Runner{}, "ip6tables")
+			d.opt.OpenWrt = tc.openWrt
+			d.cfg.Intercept.IPv6 = tc.setting
+			out := compileForTest(t, d)
+			state, reason := d.ipv6State(d.cfg)
+			if state != tc.state || reason != tc.reason || out.Plan.IPv6 != (tc.state == IPv6On) {
+				t.Errorf("state %q (%s), plan IPv6 %v; want %q (%s)", state, reason, out.Plan.IPv6, tc.state, tc.reason)
+			}
+		})
+	}
+}
+
+// ip6PlanRunner accepts the IPv6 probe but rejects installing a real IPv6
+// plan, as a kernel missing a module only the real rules use would.
+type ip6PlanRunner struct{ ip6Runner }
+
+func (r *ip6PlanRunner) Run(ctx context.Context, input string, name string, args ...string) error {
+	r.calls = append(r.calls, name+" "+strings.Join(args, " "))
+	if name == "ip6tables-restore" && strings.Contains(input, "KEENPROXY_") {
+		return errors.New("ip6tables-restore: line 9 failed")
+	}
+	if slices.Contains(args, "-D") {
+		return errors.New("Bad rule (does a matching rule exist in that chain?)")
+	}
+	return nil
+}
+
+func TestIPv6RuleFailureKeepsIPv4AndTurnsIPv6Off(t *testing.T) {
+	runner := &ip6PlanRunner{}
+	d := ipv6Daemon(t, runner, "ip6tables")
+	out := compileForTest(t, d)
+	if !out.Plan.IPv6 {
+		t.Fatal("the probe passed, so IPv6 should be planned")
+	}
+	if err := d.opt.Firewall.Apply(t.Context(), out.Plan); err != nil {
+		t.Fatalf("IPv4 interception failed with IPv6: %v", err)
+	}
+	if state, reason := d.ipv6State(d.cfg); state != IPv6Unavailable || reason != IPv6NoTargets {
+		t.Errorf("state %q (%s), want unavailable (no_targets)", state, reason)
+	}
+	if out := compileForTest(t, d); out.Plan.IPv6 {
+		t.Error("the next compilation still plans IPv6")
 	}
 }
