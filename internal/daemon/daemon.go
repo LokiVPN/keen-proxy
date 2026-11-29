@@ -1238,6 +1238,8 @@ type Status struct {
 	// IPv6LAN tells that the LAN has routable IPv6 prefixes, so IPv6 that
 	// is not intercepted actually bypasses KeenProxy.
 	IPv6LAN bool `json:"ipv6_lan"`
+	// Conflicts lists enabled OpenWrt services that also intercept or route traffic.
+	Conflicts []string `json:"conflicts,omitempty"`
 }
 
 // Status snapshots runtime health under d.mu and checks active firewall entry jumps.
@@ -1263,6 +1265,7 @@ func (d *Daemon) Status(ctx context.Context) Status {
 	st.Firewall = d.planOn && d.opt.Firewall.Healthy(ctx, d.plan)
 	st.IPv6, st.IPv6Reason = d.ipv6State(d.cfg)
 	st.IPv6LAN = len(d.lanPrefixes6(d.cfg)) > 0
+	st.Conflicts = enabledConflicts("/etc/rc.d")
 	st.GeoIP = d.geoInfoLocked()
 	st.ConnCountries = d.geo.conns
 	st.Failover, st.Health = d.failoverInfoLocked()

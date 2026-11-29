@@ -439,7 +439,7 @@ print_native_access() {
 # Other interception and policy-routing services can claim the same traffic.
 warn_conflicts() {
     [ "$platform" = openwrt ] || return 0
-    for conflict in podkop passwall passwall2 homeproxy mwan3 pbr; do
+    for conflict in podkop passwall passwall2 homeproxy openclash nikki mihomo sing-box xray v2raya mwan3 pbr adguardhome https-dns-proxy; do
         if [ -x "$prefix/etc/init.d/$conflict" ] && "$prefix/etc/init.d/$conflict" enabled >/dev/null 2>&1; then
             printf 'KeenProxy: warning: %s is enabled and can conflict with KeenProxy interception or routing\n' "$conflict" >&2
         fi

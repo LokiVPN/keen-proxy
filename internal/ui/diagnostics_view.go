@@ -3,6 +3,7 @@ package ui
 import (
 	"cmp"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -62,7 +63,7 @@ func diagnosticStateRows(status DiagnosticStatus, lang string, text map[string]s
 		}
 		processRAM = fmt.Sprintf(text["diag_mib"], diagnosticNumber(float64(process.RSSBytes)/(1<<20), lang))
 	}
-	return []diagnosticRow{
+	rows := []diagnosticRow{
 		core, interception, diagnosticIPv6(status, text), diagnosticService("DNS", known, status.DNS, text),
 		{Label: text["diag_config"], Value: applied},
 		{Label: text["diag_geo"], Value: geo},
@@ -70,6 +71,13 @@ func diagnosticStateRows(status DiagnosticStatus, lang string, text map[string]s
 		{Label: text["diag_router"], Value: fmt.Sprintf(text["diag_resources"], routerCPU, routerRAM)},
 		{Label: "KeenProxy", Value: fmt.Sprintf(text["diag_resources"], processCPU, processRAM)},
 	}
+	if len(status.Conflicts) > 0 {
+		rows = slices.Insert(rows, 2, diagnosticRow{
+			Label: text["diag_conflicts"], Chip: overviewChip{Label: strings.Join(status.Conflicts, ", "), Class: "warn"},
+			Value: text["diag_conflicts_hint"],
+		})
+	}
+	return rows
 }
 
 // diagnosticIPv6 tells whether IPv6 devices are intercepted and, when the

@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- OpenWrt: **Diagnostics** and the bootstrap name enabled proxy, routing and DNS services (podkop, passwall, homeproxy, openclash, nikki/mihomo, sing-box, xray, v2raya, mwan3, pbr, AdGuard Home, https-dns-proxy), which can claim the same traffic.
 - OpenWrt: releases publish ipk (24.10, opkg) and apk v3 (25.12) packages for `amd64`, `arm64`, `armv5` and `mipsle`, full and lite, and `luci-app-keenproxy`. They pull the firewall dependencies, refuse another CPU and keep settings on removal; updates still use the bootstrap or the panel.
 - **Intercept IPv6 on OpenWrt.** DNS (including queries to the router's link-local address), TCP and, in `tproxy` mode, UDP from IPv6 devices now go through KeenProxy like IPv4: networks use the IPv6 prefixes of their router interface, devices use their IPv6 neighbor addresses, and traffic to the router and to LAN prefixes stays local. Before, IPv6 traffic and IPv6 DNS bypassed KeenProxy. On Keenetic, IPv6 interception stays off by default until it is tested on hardware; `intercept.ipv6: on` turns it on and `off` keeps IPv4 only. When `ip6tables` or an IPv6 match or target is missing, KeenProxy keeps IPv4 interception and shows the reason under **Diagnostics → IPv6**.
 - Write configuration schema 4 for `intercept.ipv6`. The first save keeps the schema 3 file as `config.v3.yaml`, and installing an older release with the bootstrap restores it.
