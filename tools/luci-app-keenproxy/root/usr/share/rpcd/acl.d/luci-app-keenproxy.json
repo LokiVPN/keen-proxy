@@ -1,0 +1,15 @@
+{
+	"luci-app-keenproxy": {
+		"description": "Grant access to KeenProxy",
+		"read": {
+			"uci": [
+				"keenproxy"
+			]
+		},
+		"write": {
+			"uci": [
+				"keenproxy"
+			]
+		}
+	}
+}

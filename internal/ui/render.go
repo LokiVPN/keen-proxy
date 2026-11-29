@@ -5,6 +5,9 @@ import (
 	"embed"
 	"html/template"
 	"net/http"
+	"regexp"
+	"strconv"
+	"strings"
 )
 
 //go:embed templates/*.html
@@ -26,6 +29,8 @@ var tabs = []pageTab{
 
 type pageData struct {
 	Lang, Title, Message    string
+	LuCI                    string // LuCI page prefix; empty for the standalone panel
+	AssetVersion            string
 	User, Origin, DirectURL string
 	ActiveTab, Flash        string
 	Text                    map[string]string
@@ -59,6 +64,11 @@ func (opts Options) pageData(r *http.Request) pageData {
 		Lang: lang, Text: translations[lang],
 		Origin: opts.KeeneticOrigin, DirectURL: opts.DirectURL,
 		User: opts.requestUser(r), Tabs: tabs, ActiveTab: r.URL.Path,
+		LuCI: opts.luciBase(r), AssetVersion: assetVersion,
+	}
+	if data.LuCI != "" {
+		// LuCI owns sign-in, sign-out and the account menu.
+		data.Origin, data.DirectURL, data.User = "", "", ""
 	}
 	return data
 }
@@ -103,9 +113,48 @@ func render(w http.ResponseWriter, r *http.Request, status int, name string, dat
 		http.Error(w, "could not render page", http.StatusInternalServerError)
 		return
 	}
+	page := buf.Bytes()
+	if data.LuCI != "" {
+		if bytes.HasPrefix(page, []byte(luciPageStart)) {
+			h.Set(luciFrameHeader, "page")
+		}
+		page = luciURLs.ReplaceAll(page, []byte("${1}"+data.LuCI+"/${2}"))
+	}
 	h.Set("Content-Type", "text/html; charset=utf-8")
+	h.Set("Content-Length", strconv.Itoa(len(page)))
 	w.WriteHeader(status)
 	if r.Method != http.MethodHead {
-		_, _ = buf.WriteTo(w)
+		_, _ = w.Write(page)
 	}
+}
+
+// luciFrameHeader tells the LuCI proxy to wrap a full page in the LuCI header
+// and footer. Fragments, assets, downloads and redirects pass through as is.
+const luciFrameHeader = "X-KeenProxy-Frame"
+
+// luciPageStart opens every full page in LuCI mode (see "page-start").
+const luciPageStart = `<div class="kp-luci"`
+
+// luciURLs matches the page-absolute URLs that templates write into link,
+// form, script and fragment attributes. html/template escapes quotes in
+// values, so only real attribute boundaries match.
+// ponytail: one rewrite of rendered pages instead of a URL helper in every
+// template; templates must keep writing page URLs as "/path".
+var luciURLs = regexp.MustCompile(`( (?:href|action|formaction|src|data-fragment)=")/([^/])`)
+
+// luciRedirects moves page-absolute redirects under the LuCI prefix.
+type luciRedirects struct {
+	http.ResponseWriter
+	base string
+}
+
+// Unwrap lets http.ResponseController reach the connection, for example
+// for the support archive's write deadline.
+func (w luciRedirects) Unwrap() http.ResponseWriter { return w.ResponseWriter }
+
+func (w luciRedirects) WriteHeader(status int) {
+	if loc := w.Header().Get("Location"); strings.HasPrefix(loc, "/") && !strings.HasPrefix(loc, "//") {
+		w.Header().Set("Location", w.base+loc)
+	}
+	w.ResponseWriter.WriteHeader(status)
 }

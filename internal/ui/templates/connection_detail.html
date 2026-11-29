@@ -12,16 +12,16 @@
           <span class="tg-label" aria-hidden="true"><span class="when-on">{{.Text.detail_enabled}}</span><span class="when-off">{{.Text.detail_disabled}}</span></span>
         </label>
       </div>
-      {{if .Flash}}<p class="note" role="status">{{.Flash}}</p>{{end}}
+      {{if .Flash}}<p class="note alert-message notice" role="status">{{.Flash}}</p>{{end}}
       {{if .Message}}
-      <div class="note detail-error" role="alert">
+      <div class="note detail-error alert-message warning" role="alert">
         <p>{{.Message}}</p>
         {{template "connection-references" $detail.References}}
       </div>
       {{end}}
       <div class="prov detail-status">
         <div class="prov" data-fragment="{{$detail.Fragment}}/health">{{template "connection-health" .}}</div>
-        <button class="btn soft detail-small-button" type="submit" formaction="{{$detail.Path}}/probe"{{if .ViewOnly}} disabled{{end}}>{{.Text.detail_probe}}</button>
+        <button class="btn soft detail-small-button cbi-button cbi-button-neutral" type="submit" formaction="{{$detail.Path}}/probe"{{if .ViewOnly}} disabled{{end}}>{{.Text.detail_probe}}</button>
       </div>
       <dl class="facts detail-facts">
         {{range $detail.Facts}}
@@ -91,8 +91,8 @@
           {{end}}
         </dl>
         <div class="row-btns">
-          {{if .ViewOnly}}<button type="button" class="btn soft detail-small-button" disabled>{{.Text.detail_replace}}</button>
-          {{else}}<a class="btn soft detail-small-button" href="{{$detail.Path}}/replace">{{.Text.detail_replace}}</a>{{end}}
+          {{if .ViewOnly}}<button type="button" class="btn soft detail-small-button cbi-button cbi-button-neutral" disabled>{{.Text.detail_replace}}</button>
+          {{else}}<a class="btn soft detail-small-button cbi-button cbi-button-neutral" href="{{$detail.Path}}/replace">{{.Text.detail_replace}}</a>{{end}}
         </div>
       </section>
 
@@ -100,9 +100,9 @@
         <input type="hidden" name="rev" value="{{$detail.Rev}}">
       </form>
       <div class="actions detail-actions">
-        <button class="btn" type="submit" form="connection-settings"{{if .ViewOnly}} disabled{{end}}>{{.Text.overview_save}}</button>
-        {{if not .ViewOnly}}<a class="btn soft" href="/connections">{{.Text.setup_cancel}}</a>{{end}}
-        <button class="btn detail-delete" type="submit" form="connection-delete"{{if .ViewOnly}} disabled{{end}}>{{.Text.detail_delete}}</button>
+        <button class="btn cbi-button cbi-button-apply" type="submit" form="connection-settings"{{if .ViewOnly}} disabled{{end}}>{{.Text.overview_save}}</button>
+        {{if not .ViewOnly}}<a class="btn soft cbi-button cbi-button-neutral" href="/connections">{{.Text.setup_cancel}}</a>{{end}}
+        <button class="btn detail-delete cbi-button cbi-button-negative" type="submit" form="connection-delete"{{if .ViewOnly}} disabled{{end}}>{{.Text.detail_delete}}</button>
       </div>
 {{template "page-end" .}}{{end}}
 

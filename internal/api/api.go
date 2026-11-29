@@ -91,6 +91,11 @@ func (s *Server) routes() []route {
 
 // Handler mounts the control API and pages behind the same access policy.
 func (s *Server) Handler() http.Handler {
+	return s.lanOnly(s.authorize(s.dispatch()))
+}
+
+// dispatch routes control API paths to the API mux and the rest to pages.
+func (s *Server) dispatch() http.Handler {
 	mux := http.NewServeMux()
 	for _, rt := range s.routes() {
 		mux.Handle(rt.pattern, rt.h)
@@ -102,13 +107,13 @@ func (s *Server) Handler() http.Handler {
 	if pages == nil {
 		pages = http.NotFoundHandler()
 	}
-	return s.lanOnly(s.authorize(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if isAPI(r.URL.Path) {
 			mux.ServeHTTP(w, r)
 			return
 		}
 		pages.ServeHTTP(w, r)
-	})))
+	})
 }
 
 // lanOnly accepts private, loopback, and link-local peers based on RemoteAddr.
@@ -209,12 +214,20 @@ func (s *Server) refuse(w http.ResponseWriter, r *http.Request, status int, reas
 	}
 }
 
-// decide applies the access policy: trusted loopback requests manage
-// everything. The control API under /api serves nobody else, so a KeeneticOS
-// session never reads configuration, keys or journals there (ruling R14).
+// decide applies the access policy: requests on the LuCI relay socket get
+// the role LuCI resolved, and trusted loopback requests manage everything.
+// LuCI relay headers anywhere else are refused. The control API under /api
+// serves nobody else, so a KeeneticOS or LuCI session never reads
+// configuration, keys or journals there (ruling R14).
 // Pages need a verified KeeneticOS session, and without that mode other peers
 // are refused. Writes (methods other than GET and HEAD) need RoleManage.
 func (s *Server) decide(r *http.Request) verdict {
+	if onRelay(r) {
+		return luciVerdict(r)
+	}
+	if carriesRelayHeaders(r) {
+		return verdict{status: http.StatusForbidden, reason: "LuCI relay headers outside the relay socket"}
+	}
 	if isLoopback(r) {
 		return verdict{account: account{role: RoleManage}, status: http.StatusOK}
 	}

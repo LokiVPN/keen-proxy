@@ -50,6 +50,29 @@ Native release transactions require the checksummed `keenproxy.openwrt` asset. O
 
 Automatic detection preserves an existing managed Entware installation rather than migrating it on an OpenWrt host. `KEENPROXY_PLATFORM=openwrt` explicitly selects native installation; do not run native and Entware instances simultaneously. The remaining router-preparation and Entware shell commands below describe the Entware path only.
 
+### Install the LuCI files { #install-luci-files }
+
+Until the `luci-app-keenproxy` package is published with the release assets, install its files from the source tag of the KeenProxy release you run (`vX.Y.Z` below). The service must come from a release that includes LuCI support. Run on the router:
+
+```sh
+# OpenWrt 24.10 (opkg)
+opkg update && opkg install ucode-mod-socket
+# OpenWrt 25.12 (apk)
+apk update && apk add ucode-mod-socket
+
+src=https://raw.githubusercontent.com/LokiVPN/keen-proxy/vX.Y.Z/tools/luci-app-keenproxy
+for f in root/usr/share/luci/menu.d/luci-app-keenproxy.json \
+         root/usr/share/rpcd/acl.d/luci-app-keenproxy.json; do
+    mkdir -p "$(dirname "/${f#root/}")"
+    uclient-fetch -qO "/${f#root/}" "$src/$f"
+done
+mkdir -p /usr/share/ucode/luci/controller /usr/share/ucode/luci/template
+uclient-fetch -qO /usr/share/ucode/luci/controller/keenproxy.uc "$src/ucode/controller/keenproxy.uc"
+uclient-fetch -qO /usr/share/ucode/luci/template/keenproxy.ut "$src/ucode/template/keenproxy.ut"
+rm -f /tmp/luci-indexcache* && /etc/init.d/rpcd reload && /etc/init.d/keenproxy restart
+```
+
+Remove the same four files to uninstall them. A later package replaces them.
 ## Prepare the router
 
 ### Hardware and firmware

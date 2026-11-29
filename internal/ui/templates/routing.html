@@ -1,13 +1,13 @@
 {{define "routing"}}{{template "page-start" .}}
       <div class="title-row"><h1>KeenProxy</h1>{{template "page-help" .}}</div>
       {{template "tabs" .}}
-      {{if .Flash}}<p class="note" role="status">{{.Flash}}</p>{{end}}
-      {{if .Message}}<p class="note" role="alert">{{.Message}}</p>{{end}}
+      {{if .Flash}}<p class="note alert-message notice" role="status">{{.Flash}}</p>{{end}}
+      {{if .Message}}<p class="note alert-message notice" role="alert">{{.Message}}</p>{{end}}
       {{if .Routing.Unavailable}}
-      <p class="note">{{.Routing.Unavailable}}</p>
+      <p class="note alert-message notice">{{.Routing.Unavailable}}</p>
       {{else}}
       <p class="lead routing-intro">{{.Text.routing_intro}}</p>
-      {{if .Routing.CustomMode}}<p class="note">{{.Routing.CustomMode}}</p>{{end}}
+      {{if .Routing.CustomMode}}<p class="note alert-message notice">{{.Routing.CustomMode}}</p>{{end}}
       {{with .Routing.RulesWarning}}{{template "rules-warning" .}}{{end}}
       <form class="routing-form" method="post" action="/routing" data-guard{{if .Routing.Draft}} data-dirty{{end}}>
         <input type="hidden" name="rev" value="{{.Routing.Revision}}">
@@ -20,7 +20,7 @@
                 {{range .Routing.Sources}}<option value="{{.Target}}"{{if eq $.Routing.Source .Target}} selected{{end}}>{{.Label}}</option>{{end}}
               </select>
             </div>
-            {{if gt (len .Routing.Sources) 1}}<button class="btn soft" type="submit" name="review_source" value="1" formnovalidate>{{.Text.routing_source_review}}</button>{{end}}
+            {{if gt (len .Routing.Sources) 1}}<button class="btn soft cbi-button cbi-button-neutral" type="submit" name="review_source" value="1" formnovalidate>{{.Text.routing_source_review}}</button>{{end}}
           </div>
           {{if gt (len .Routing.Sources) 1}}<p class="hint" id="routing-source-hint">{{.Text.routing_source_hint}}</p>{{end}}
           {{end}}
@@ -56,14 +56,14 @@
             </div>
             <p class="hint">{{.Text.groups_hint}}</p>
             <div class="grp-toolbar">
-              <a class="btn soft" href="/routing/groups/new">{{.Text.groups_add}}</a>
+              <a class="btn soft cbi-button cbi-button-neutral" href="/routing/groups/new">{{.Text.groups_add}}</a>
               <a class="grp-check" href="/routing/check"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="6"/><path d="m15.5 15.5 4 4"/></svg>{{.Text.groups_check}}</a>
             </div>
             {{if .Routing.CustomTargets}}
-            <div class="note grp-offer">
+            <div class="note grp-offer alert-message notice">
               <div>
                 <p>{{printf .Text.groups_vpn_offer .Routing.CustomTargets}}</p>
-                <div class="row-btns"><button class="btn soft" type="submit" name="groups_vpn" value="1">{{.Text.groups_vpn_apply}}</button></div>
+                <div class="row-btns"><button class="btn soft cbi-button cbi-button-neutral" type="submit" name="groups_vpn" value="1">{{.Text.groups_vpn_apply}}</button></div>
               </div>
             </div>
             {{end}}
@@ -93,7 +93,7 @@
               {{end}}
             </ul>
             {{else}}
-            <p class="note">{{.Text.groups_empty}}</p>
+            <p class="note alert-message notice">{{.Text.groups_empty}}</p>
             {{end}}
           </section>
 
@@ -102,7 +102,7 @@
               <h2 id="routing-rules-title" class="clip" title="{{.Routing.ProviderHeading}}">{{.Routing.ProviderHeading}}</h2>
               {{if .Routing.SubscriptionUpdated}}<span class="muted small">{{.Routing.SubscriptionUpdated}}</span>{{end}}
             </div>
-            {{if .Routing.RuleState}}<p class="note"{{if .Routing.RulesPending}} data-fragment="/fragments/routing/rules"{{end}}>{{.Routing.RuleState}}</p>{{end}}
+            {{if .Routing.RuleState}}<p class="note alert-message notice"{{if .Routing.RulesPending}} data-fragment="/fragments/routing/rules"{{end}}>{{.Routing.RuleState}}</p>{{end}}
             {{if .Routing.RuleGroups}}<p class="hint">{{.Text.groups_provider_hint}}</p>{{end}}
             <ul class="grp-list routing-rules" aria-labelledby="routing-rules-title">
               {{range .Routing.RuleGroups}}
@@ -143,8 +143,8 @@
           </section>
 
           <div class="actions">
-            <button class="btn" type="submit">{{.Text.overview_save}}</button>
-            {{if not .ViewOnly}}<a class="btn soft" href="/routing">{{.Text.setup_cancel}}</a>{{end}}
+            <button class="btn cbi-button cbi-button-apply" type="submit">{{.Text.overview_save}}</button>
+            {{if not .ViewOnly}}<a class="btn soft cbi-button cbi-button-neutral" href="/routing">{{.Text.setup_cancel}}</a>{{end}}
           </div>
         </fieldset>
       </form>

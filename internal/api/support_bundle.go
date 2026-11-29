@@ -76,7 +76,13 @@ func (s *Server) ServeSupportBundle(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer s.supportBusy.Store(false)
-	ctx, cancel := context.WithTimeout(r.Context(), 2*time.Minute)
+	limit := 2 * time.Minute
+	if LuCIBaseFrom(r.Context()) != "" {
+		// uhttpd stops a LuCI request 60 s after it starts and the relay
+		// gives up at 50 s; finish the archive before that.
+		limit = 40 * time.Second
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), limit)
 	defer cancel()
 	deadline, _ := ctx.Deadline()
 	_ = http.NewResponseController(w).SetWriteDeadline(deadline)

@@ -80,7 +80,10 @@ start_service() {
         -rule-sets "$keenproxy_root/var/lib/keenproxy/rule-sets" \
         -iptables "$keenproxy_root/usr/sbin/iptables" \
         -iptables-restore "$keenproxy_root/usr/sbin/iptables-restore"
-    set -- "KEENPROXY_STARTUP_STATE_FILE=$keenproxy_startup_state"
+    # luci-app-keenproxy relays LuCI pages through this socket; the daemon
+    # keeps its directory private to root.
+    set -- "KEENPROXY_STARTUP_STATE_FILE=$keenproxy_startup_state" \
+        "KEENPROXY_LUCI_SOCKET=$keenproxy_state/luci/relay.sock"
     if [ -r "$keenproxy_root/etc/ssl/certs/ca-certificates.crt" ]; then
         set -- "$@" "SSL_CERT_FILE=$keenproxy_root/etc/ssl/certs/ca-certificates.crt"
     fi
@@ -131,6 +134,11 @@ service_stopped() {
         return 1
     fi
     rm -f "$keenproxy_startup_state"
+    # Remove a socket left by a crashed daemon, but only while no daemon holds
+    # the relay lock: a live owner keeps its socket.
+    if [ -f "$keenproxy_state/luci/relay.lock" ]; then
+        flock -n "$keenproxy_state/luci/relay.lock" rm -f "$keenproxy_state/luci/relay.sock" 2>/dev/null || :
+    fi
 }
 
 # Lock before rc.common loads procd.sh and takes its flock. Taking this lock

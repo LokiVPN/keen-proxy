@@ -1,9 +1,9 @@
-{{define "tabs"}}
+{{define "tabs"}}{{if not .LuCI}}
 <nav class="tabs" aria-label="{{.Text.nav_label}}">
   {{range .Tabs}}<a class="tab" href="{{.Path}}"{{if eq .Path $.ActiveTab}} aria-current="page"{{end}}>{{index $.Text .Key}}</a>
   {{end}}
 </nav>
-{{end}}
+{{end}}{{end}}
 
 {{define "page-help"}}
 <a class="help" href="https://github.com/LokiVPN/keen-proxy/blob/master/docs/{{.Lang}}/user-guide.md#{{if .Setup}}first-run{{else if eq .ActiveTab "/"}}overview{{else if eq .ActiveTab "/routing"}}routing{{else if eq .ActiveTab "/devices"}}devices{{else if eq .ActiveTab "/connections"}}connections{{else}}diagnostics{{end}}" aria-label="{{.Text.setup_help}}">
@@ -22,7 +22,7 @@
 {{end}}
 
 {{define "view-note"}}
-<div class="note view-note">
+<div class="note view-note alert-message notice">
   <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><rect x="5.5" y="10.5" width="13" height="9.5" rx="1.5"/><path d="M8.5 10.5V8a3.5 3.5 0 0 1 7 0v2.5"/></svg>
   <div><strong>{{.Text.view_title}}</strong><p>{{.Text.view_hint}}</p></div>
 </div>
@@ -48,7 +48,7 @@
 {{end}}
 
 {{define "rules-warning"}}
-<div class="note rules-warning" role="alert">
+<div class="note rules-warning alert-message warning" role="alert">
   <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 4 3 19.5h18L12 4Z"/><path d="M12 10v4.5M12 17h.01"/></svg>
   <div>
     <strong>{{.Title}}</strong>
@@ -58,7 +58,7 @@
         <input type="hidden" name="rev" value="{{.Rev}}">
         <input type="hidden" name="source" value="{{.Source}}">
         {{if .Next}}<input type="hidden" name="next" value="{{.Next}}">{{end}}
-        <button class="btn soft" type="submit"{{if .ViewOnly}} disabled{{end}}>{{.Retry}}</button>
+        <button class="btn soft cbi-button cbi-button-neutral" type="submit"{{if .ViewOnly}} disabled{{end}}>{{.Retry}}</button>
       </form>
     </div>
   </div>

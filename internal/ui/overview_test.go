@@ -546,7 +546,7 @@ func TestOverviewRejectsViewWritesAndStaleForms(t *testing.T) {
 				page := setupRequest(h, "/", nil)
 				rev = formField(t, page.Body.String(), "rev")
 				assertContains(t, page.Body.String(), "View only", `data-autosubmit disabled`, `type="submit" disabled`,
-					`<button class="btn soft" aria-describedby="overview-subscription-label-sample" type="button" disabled>Replace link</button>`)
+					`<button class="btn soft cbi-button cbi-button-neutral" aria-describedby="overview-subscription-label-sample" type="button" disabled>Replace link</button>`)
 			}
 			post := setupRequest(h, path, url.Values{"rev": {rev}, "target": {"backup"}})
 			if post.Code != tc.code || f.applies != 0 || len(f.refreshes) != 0 {

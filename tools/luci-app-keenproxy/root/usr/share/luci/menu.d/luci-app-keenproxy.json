@@ -1,0 +1,151 @@
+{
+	"admin/services/keenproxy": {
+		"title": "KeenProxy",
+		"order": 60,
+		"action": {
+			"type": "alias",
+			"path": "admin/services/keenproxy/overview"
+		},
+		"depends": {
+			"acl": [
+				"luci-app-keenproxy"
+			]
+		}
+	},
+	"admin/services/keenproxy/overview": {
+		"title": "Overview",
+		"order": 10,
+		"action": {
+			"type": "function",
+			"module": "luci.controller.keenproxy",
+			"function": "action_proxy"
+		}
+	},
+	"admin/services/keenproxy/overview/*": {
+		"action": {
+			"type": "function",
+			"module": "luci.controller.keenproxy",
+			"function": "action_proxy"
+		}
+	},
+	"admin/services/keenproxy/routing": {
+		"title": "Routing",
+		"order": 20,
+		"action": {
+			"type": "function",
+			"module": "luci.controller.keenproxy",
+			"function": "action_proxy"
+		}
+	},
+	"admin/services/keenproxy/routing/*": {
+		"action": {
+			"type": "function",
+			"module": "luci.controller.keenproxy",
+			"function": "action_proxy"
+		}
+	},
+	"admin/services/keenproxy/devices": {
+		"title": "Devices",
+		"order": 30,
+		"action": {
+			"type": "function",
+			"module": "luci.controller.keenproxy",
+			"function": "action_proxy"
+		}
+	},
+	"admin/services/keenproxy/devices/*": {
+		"action": {
+			"type": "function",
+			"module": "luci.controller.keenproxy",
+			"function": "action_proxy"
+		}
+	},
+	"admin/services/keenproxy/connections": {
+		"title": "Connections",
+		"order": 40,
+		"action": {
+			"type": "function",
+			"module": "luci.controller.keenproxy",
+			"function": "action_proxy"
+		}
+	},
+	"admin/services/keenproxy/connections/*": {
+		"action": {
+			"type": "function",
+			"module": "luci.controller.keenproxy",
+			"function": "action_proxy"
+		}
+	},
+	"admin/services/keenproxy/diagnostics": {
+		"title": "Diagnostics",
+		"order": 50,
+		"action": {
+			"type": "function",
+			"module": "luci.controller.keenproxy",
+			"function": "action_proxy"
+		}
+	},
+	"admin/services/keenproxy/diagnostics/*": {
+		"action": {
+			"type": "function",
+			"module": "luci.controller.keenproxy",
+			"function": "action_proxy"
+		}
+	},
+	"admin/services/keenproxy/setup": {
+		"action": {
+			"type": "function",
+			"module": "luci.controller.keenproxy",
+			"function": "action_proxy"
+		}
+	},
+	"admin/services/keenproxy/setup/*": {
+		"action": {
+			"type": "function",
+			"module": "luci.controller.keenproxy",
+			"function": "action_proxy"
+		}
+	},
+	"admin/services/keenproxy/fragments": {
+		"action": {
+			"type": "function",
+			"module": "luci.controller.keenproxy",
+			"function": "action_proxy"
+		}
+	},
+	"admin/services/keenproxy/fragments/*": {
+		"action": {
+			"type": "function",
+			"module": "luci.controller.keenproxy",
+			"function": "action_proxy"
+		}
+	},
+	"admin/services/keenproxy/updates": {
+		"action": {
+			"type": "function",
+			"module": "luci.controller.keenproxy",
+			"function": "action_proxy"
+		}
+	},
+	"admin/services/keenproxy/updates/*": {
+		"action": {
+			"type": "function",
+			"module": "luci.controller.keenproxy",
+			"function": "action_proxy"
+		}
+	},
+	"admin/services/keenproxy/static": {
+		"action": {
+			"type": "function",
+			"module": "luci.controller.keenproxy",
+			"function": "action_proxy"
+		}
+	},
+	"admin/services/keenproxy/static/*": {
+		"action": {
+			"type": "function",
+			"module": "luci.controller.keenproxy",
+			"function": "action_proxy"
+		}
+	}
+}

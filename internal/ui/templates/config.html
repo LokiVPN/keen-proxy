@@ -5,10 +5,10 @@
       </a>
       <h1>{{.Title}}</h1>
       <p class="lead wizard-lead">{{.Text.config_lead}}</p>
-      {{if .Flash}}<p class="note" role="status">{{.Flash}}</p>{{end}}
-      {{if .Message}}<p class="note" role="alert">{{.Message}}</p>{{end}}
+      {{if .Flash}}<p class="note alert-message notice" role="status">{{.Flash}}</p>{{end}}
+      {{if .Message}}<p class="note alert-message notice" role="alert">{{.Message}}</p>{{end}}
       {{if $page.BrokenShown}}
-      <div class="note bad" role="alert">
+      <div class="note bad alert-message warning" role="alert">
         <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 4 3 19.5h18L12 4Z"/><path d="M12 10v4.5M12 17h.01"/></svg>
         <div>
           <strong>{{.Text.config_broken_title}}</strong>
@@ -25,9 +25,9 @@
           <dt>{{.Text.config_has}}</dt><dd>{{$page.Contents}}</dd>
         </dl>
         <div class="row-btns">
-          {{if $page.CanDownload}}<a class="btn soft" href="/diagnostics/config.yaml">{{.Text.config_download}}</a>
-          <a class="btn soft" href="/diagnostics/bundle.zip">{{.Text.config_download_support}}</a>
-          {{else}}<button class="btn soft" type="button" disabled>{{.Text.config_download}}</button>{{end}}
+          {{if $page.CanDownload}}<a class="btn soft cbi-button cbi-button-neutral" href="/diagnostics/config.yaml">{{.Text.config_download}}</a>
+          <a class="btn soft cbi-button cbi-button-neutral" href="/diagnostics/bundle.zip">{{.Text.config_download_support}}</a>
+          {{else}}<button class="btn soft cbi-button cbi-button-neutral" type="button" disabled>{{.Text.config_download}}</button>{{end}}
         </div>
         <p class="hint">{{.Text.config_download_hint}}</p>
       </section>
@@ -44,16 +44,18 @@
               </span>
               <input type="file" name="file" accept=".yaml,.yml">
             </label>
+            {{if $page.Checked}}<input type="hidden" name="checked" value="{{$page.Checked}}">{{end}}
+            {{if $page.Hidden}}<p class="hint" role="status">{{if $page.Checked}}{{printf .Text.config_kept $page.Hidden}}{{else}}{{printf .Text.config_not_shown $page.Hidden}}{{end}}</p>{{end}}
             <div class="fld"><label for="config-yaml">{{.Text.config_paste}}</label><textarea id="config-yaml" class="mono" name="yaml" rows="8" spellcheck="false">
 {{$page.YAML}}</textarea></div>
             <div class="row-btns">
-              <button class="btn" type="submit" name="action" value="check">{{.Text.config_check}}</button>
-              <button class="btn soft" type="submit" name="action" value="apply">{{.Text.config_apply}}</button>
+              <button class="btn cbi-button cbi-button-apply" type="submit" name="action" value="check">{{.Text.config_check}}</button>
+              <button class="btn soft cbi-button cbi-button-neutral" type="submit" name="action" value="apply">{{.Text.config_apply}}</button>
             </div>
           </fieldset>
         </form>
         {{if $page.Problems}}
-        <div class="note bad" role="alert">
+        <div class="note bad alert-message warning" role="alert">
           <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 4 3 19.5h18L12 4Z"/><path d="M12 10v4.5M12 17h.01"/></svg>
           <div>
             <strong>{{printf .Text.config_invalid (len $page.Problems)}}</strong>
@@ -62,7 +64,7 @@
           </div>
         </div>
         {{else if $page.Valid}}
-        <div class="note good" role="status">
+        <div class="note good alert-message success" role="status">
           <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="8.5"/><path d="m8.5 12 2.5 2.5 4.5-5"/></svg>
           <div><strong>{{$page.Valid}}</strong><p>{{.Text.config_apply_hint}}</p></div>
         </div>

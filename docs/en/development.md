@@ -259,9 +259,126 @@ ssh -p 222 -L 8086:127.0.0.1:8086 root@ROUTER
 # then open http://127.0.0.1:8086
 ```
 
-On OpenWrt and other non-Keenetic systems sign-in is off, so the panel is
-reachable only through such a tunnel. See
+On OpenWrt and other non-Keenetic systems KeeneticOS sign-in is off. Without
+LuCI the panel is reachable only through such a tunnel. See
 [recovering panel access](troubleshooting.md#recover-access).
+
+### LuCI relay { #luci-relay }
+
+`tools/luci-app-keenproxy/` holds the LuCI files. `root/` installs as is:
+the menu (`/usr/share/luci/menu.d/luci-app-keenproxy.json`, node
+`admin/services/keenproxy`) and the ACL group `luci-app-keenproxy`
+(`/usr/share/rpcd/acl.d/`). `ucode/controller/keenproxy.uc` installs as
+`/usr/share/ucode/luci/controller/keenproxy.uc` and
+`ucode/template/keenproxy.ut` as `/usr/share/ucode/luci/template/keenproxy.ut`.
+The package depends on `luci-base`, `ucode-mod-socket` and `keenproxy`.
+
+The OpenWrt service sets `KEENPROXY_LUCI_SOCKET=/var/run/keenproxy/luci/relay.sock`.
+The daemon serves LuCI pages only on that Unix socket. It creates the
+`luci` directory with mode `0700` and refuses to listen if the directory or
+its parent belongs to another user, is a symbolic link, or lets group or
+others in (the parent must not be group- or other-writable). For its whole
+life the listener holds an exclusive lock on `relay.lock` beside the socket:
+a second daemon is refused instead of taking the path over, a socket left by
+a crashed owner is replaced, and on exit the daemon removes the socket only
+while the path still names the one it created. After a stop or a failed
+start the service removes a leftover socket only while nobody holds the
+lock. The socket starts before, and does not depend on, the TCP listener
+from `api.listen`. Before connecting, the controller checks that the
+directory and socket belong to root and the directory is `0700`; after
+connecting, it requires the peer's credentials to be root's. Only root can
+reach the socket, so its listener is the daemon and its client is LuCI. No
+secret is needed.
+
+LuCI authenticates the browser and resolves the ACL before it calls the
+controller. The controller then:
+
+- accepts only `GET`, `HEAD` and `POST`, a request target of printable ASCII
+  under `admin/services/keenproxy` whose first segment is a daemon section
+  (`overview` maps to `/`), with no dot segments or empty segments. `/api`
+  is never forwarded;
+- refuses a `POST` from a read-only session before reading its body, and a
+  `POST` whose `Origin` is not exactly this LuCI origin (scheme, host and
+  port). LuCI's `SameSite=strict` session cookie applies as well. Behind a
+  reverse proxy that terminates TLS and forwards plain HTTP to uhttpd, the
+  browser's `https` origin does not match, so such a setup is not supported;
+- accepts header values of printable ASCII only. A control byte, such as a
+  bare LF that uhttpd 24.10 passes to CGI, gets `400`;
+- forwards `Accept`, `Content-Type`, the LuCI language as
+  `Accept-Language`, only `keenproxy_*` cookies, and the relay headers below;
+- limits request bodies to 8 MiB (`413` beyond, after reading and dropping
+  up to 64 MiB so the browser gets the answer), response headers to 64 KiB,
+  wrapped pages to 4 MiB (a larger page gets its own error message) and
+  downloads without a declared length to 32 MiB. uhttpd stops a LuCI request
+  60 s after it starts, whatever it has sent, so the controller keeps one
+  monotonic 50 s budget for the daemon: connecting, sending and receiving
+  get only what is left, and nothing starts once it is spent. A support
+  archive requested through LuCI must be ready within 40 s. The browser side
+  is checked between chunks only: LuCI reads the request body and writes to
+  uhttpd with blocking calls and offers no poll, so a client that sends or
+  reads slowly is bounded by uhttpd's network timeout and 60 s request
+  limit. The browser gets `413` cleanly when the whole oversized body (up to
+  64 MiB) arrives in time; a larger or slower body gets the `413` early, or
+  uhttpd ends the request, and the browser may see a reset connection.
+
+| Header | Value |
+| --- | --- |
+| `X-KeenProxy-LuCI-Role` | `write`, or `read` when LuCI marks the node read-only for the session. |
+| `X-KeenProxy-LuCI-User` | LuCI user name. |
+| `X-KeenProxy-LuCI-Session` | LuCI's per-session CSRF token, which LuCI already shows to the page and which cannot sign in. The daemon keeps a hash of it to bind drafts to the session. |
+| `X-KeenProxy-LuCI-Base` | Page prefix, for example `/cgi-bin/luci/admin/services/keenproxy`. |
+
+The daemon requires exactly one value of each relay header, a role of `read`
+or `write`, a user and token of plain characters and a plain absolute prefix;
+otherwise it answers `403`. `read` cannot write, and `/api` stays closed on
+the socket. On the TCP listener any relay header gets `403`, even from
+[trusted loopback](#control-api), so the relay never changes TCP access.
+
+The controller speaks HTTP/1.1 to the daemon and checks `Content-Length` or
+chunked framing. A full page sets `X-KeenProxy-Frame: page`; the controller
+reads it completely, wraps it in the LuCI header and footer, and sends it
+with `Cache-Control: no-store`. LuCI buffers whatever a controller prints
+until it returns, so other responses bypass it and go straight to uhttpd's
+CGI output. A response with a declared length streams through with that
+length, so a cut download stays incomplete in the browser. A chunked
+response, such as the support archive, is spooled to an unlinked file in
+`/tmp` and sent with its length only when its final chunk arrived and the
+stored size matches every byte written. One spooled archive at a time may
+exist (`503` while another is being prepared), so `/tmp` holds at most
+32 MiB for it; a `/tmp` failure, including a lock file that cannot be
+created, gets `507` and nothing is sent.
+Otherwise the controller shows a LuCI error page with `502`. A `HEAD`
+response carries no `Content-Length`.
+
+**Diagnostics → Configuration** puts a checked file back into the form only
+up to 256 KiB, since escaped text makes the page several times larger. A
+larger valid file stays in daemon memory, bound to the session, until a
+timer frees it after 15 minutes. **Apply** reserves it, so only one of
+several concurrent Applies uses it; a successful Apply forgets that file and
+leaves any newer check alone.
+
+Pages relayed from LuCI omit the document wrapper, header, tabs and sign-out,
+load `static/luci.css` instead of `static/style.css`, and prefix page URLs in
+`href`, `action`, `formaction`, `src` and `data-fragment` attributes and
+redirect `Location` headers with the LuCI base. Templates must keep writing
+page URLs as `/path`, and a new top-level section needs a node in the LuCI
+menu. Buttons and notes carry LuCI `cbi-button-*` and `alert-message`
+classes, which only the LuCI theme styles.
+
+`make integration-luci` (CI job **LuCI relay integration**) imports the
+pinned OpenWrt 24.10.5 and 25.12.6 arm64 userspaces into Docker, installs
+the LuCI files from the tree, starts ubusd, rpcd, uhttpd and the daemon with
+the relay socket, and runs
+`test/luci/smoke.sh URL ADMIN_PASSWORD VIEWER_USER VIEWER_PASSWORD`. The
+smoke test checks pages inside the frame with prefixed links, assets,
+fragments and downloads, refusal of `/api`, anonymous and cross-site
+requests, a same-site write, and a read-only account that can neither write
+nor download the configuration. The run also checks that relay headers on
+TCP and a bare LF in a header are refused, wrapped pages carry `no-store`,
+the support archive arrives whole with its length, a 9 MB upload gets `413`,
+a valid 1 MB configuration checks and applies from the kept copy, and LuCI
+reports a killed daemon with `502` and recovers after a restart. Run the
+smoke test by hand only against disposable test routers or VMs.
 
 ## Control API { #control-api }
 

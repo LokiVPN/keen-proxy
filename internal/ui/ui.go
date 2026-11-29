@@ -8,8 +8,10 @@ import (
 	"embed"
 	"fmt"
 	"io/fs"
+	"maps"
 	"net/http"
 	"path"
+	"slices"
 	"time"
 )
 
@@ -30,6 +32,16 @@ type Options struct {
 	SessionKey     func(*http.Request) [sha256.Size]byte
 	KeeneticOrigin string
 	DirectURL      string
+	// LuCIBase returns the LuCI page prefix when the LuCI proxy relayed the
+	// request; pages then render inside the LuCI chrome under that prefix.
+	LuCIBase func(*http.Request) string
+}
+
+func (opts Options) luciBase(r *http.Request) string {
+	if opts.LuCIBase == nil {
+		return ""
+	}
+	return opts.LuCIBase(r)
 }
 
 type pages struct {
@@ -38,6 +50,7 @@ type pages struct {
 	setupDrafts       *setupDrafts
 	connectionDrafts  *connectionDrafts
 	diagnosticTickets *diagnosticTickets
+	configDrafts      *configDrafts
 	deviceFormKey     string
 }
 
@@ -45,7 +58,8 @@ type pages struct {
 func New(deps Deps, opts Options) http.Handler {
 	p := pages{
 		deps: deps, opts: opts, setupDrafts: &setupDrafts{},
-		connectionDrafts: &connectionDrafts{}, diagnosticTickets: &diagnosticTickets{}, deviceFormKey: rand.Text(),
+		connectionDrafts: &connectionDrafts{}, diagnosticTickets: &diagnosticTickets{}, configDrafts: &configDrafts{},
+		deviceFormKey: rand.Text(),
 	}
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /{$}", p.home)
@@ -108,6 +122,9 @@ func New(deps Deps, opts Options) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		setSecurityHeaders(w.Header())
 		w.Header().Set("Cache-Control", "no-store")
+		if base := opts.luciBase(r); base != "" {
+			w = luciRedirects{w, base}
+		}
 		mux.ServeHTTP(w, r)
 	})
 }
@@ -144,7 +161,7 @@ func (p pages) role(r *http.Request) Role {
 	return p.opts.Role(r)
 }
 
-//go:embed static/style.css static/app.js static/fonts/*.woff2
+//go:embed static/style.css static/luci.css static/app.js static/fonts/*.woff2
 var staticFiles embed.FS
 
 type asset struct {
@@ -153,6 +170,17 @@ type asset struct {
 }
 
 var assets = loadAssets()
+
+// assetVersion changes with any embedded asset. Pages append it to asset
+// URLs so a browser holding the hour-long cached copy loads a new release's
+// files at once.
+var assetVersion = func() string {
+	sum := sha256.New()
+	for _, name := range slices.Sorted(maps.Keys(assets)) {
+		sum.Write([]byte(assets[name].etag))
+	}
+	return fmt.Sprintf("%x", sum.Sum(nil))[:12]
+}()
 
 // loadAssets computes validators once for the immutable embedded files.
 func loadAssets() map[string]asset {

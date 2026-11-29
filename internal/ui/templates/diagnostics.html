@@ -1,8 +1,8 @@
 {{define "diagnostics"}}{{template "page-start" .}}
       <div class="title-row"><h1>KeenProxy</h1>{{template "page-help" .}}</div>
       {{template "tabs" .}}
-      {{if .Flash}}<p class="note" role="status">{{.Flash}}</p>{{end}}
-      {{if .Message}}<p class="note" role="alert">{{.Message}}</p>{{end}}
+      {{if .Flash}}<p class="note alert-message notice" role="status">{{.Flash}}</p>{{end}}
+      {{if .Message}}<p class="note alert-message notice" role="alert">{{.Message}}</p>{{end}}
       <section class="overview-section" aria-labelledby="diagnostics-state">
         <div class="overview-section-head">
           <h2 id="diagnostics-state">{{.Text.diag_state}}</h2>
@@ -21,7 +21,7 @@
             <label for="diagnostics-main-target">{{.Text.diag_main_target}}</label>
             <input id="diagnostics-main-target" type="text" value="{{.Diagnostics.Target}}" readonly>
           </div>
-          <button class="btn" type="submit"{{if or .ViewOnly (not .Diagnostics.CanCheck)}} disabled{{end}}>{{.Text.diag_run_check}}</button>
+          <button class="btn cbi-button cbi-button-apply" type="submit"{{if or .ViewOnly (not .Diagnostics.CanCheck)}} disabled{{end}}>{{.Text.diag_run_check}}</button>
         </form>
         <p class="hint">{{.Text.diag_check_hint}}</p>
         <div{{if .Diagnostics.FragmentURL}} data-fragment="{{.Diagnostics.FragmentURL}}"{{end}}>
@@ -32,7 +32,7 @@
       <section class="overview-section" aria-labelledby="diagnostics-config">
         <div class="overview-section-head"><h2 id="diagnostics-config">{{.Text.diag_config}}</h2></div>
         <p class="lead">{{.Text.diag_config_hint}}</p>
-        <div class="row-btns"><a class="btn soft" href="/diagnostics/config">{{.Text.config_open}}</a></div>
+        <div class="row-btns"><a class="btn soft cbi-button cbi-button-neutral" href="/diagnostics/config">{{.Text.config_open}}</a></div>
       </section>
 
       <section class="overview-section" aria-labelledby="diagnostics-support">
@@ -40,9 +40,9 @@
         <p class="lead">{{.Text.diag_support_hint}}</p>
         <div class="row-btns">
           {{if or .ViewOnly (not .Diagnostics.CanDownload)}}
-          <button class="btn soft" type="button" disabled>{{.Text.diag_download}}</button>
+          <button class="btn soft cbi-button cbi-button-neutral" type="button" disabled>{{.Text.diag_download}}</button>
           {{else}}
-          <a class="btn soft" href="/diagnostics/bundle.zip">{{.Text.diag_download}}</a>
+          <a class="btn soft cbi-button cbi-button-neutral" href="/diagnostics/bundle.zip">{{.Text.diag_download}}</a>
           {{end}}
         </div>
         <p class="hint diagnostics-build">
@@ -65,7 +65,7 @@
           {{if .Install}}
           <form action="/updates/install" method="post">
             <input type="hidden" name="target" value="{{.Latest}}">
-            <button class="btn detail-small-button" type="submit"{{if or $.ViewOnly .Busy (not .Managed)}} disabled{{end}}>{{.Install}}</button>
+            <button class="btn detail-small-button cbi-button cbi-button-apply" type="submit"{{if or $.ViewOnly .Busy (not .Managed)}} disabled{{end}}>{{.Install}}</button>
           </form>
           {{end}}
           {{if .Rollback}}
@@ -90,7 +90,7 @@
             <label for="diagnostics-update-time">{{$.Text.diag_update_time}}</label>
             <input id="diagnostics-update-time" type="time" name="time" value="{{.Time}}" required{{if $disabled}} disabled{{end}}>
           </div>
-          <button class="btn soft" type="submit"{{if $disabled}} disabled{{end}}>{{$.Text.overview_save}}</button>
+          <button class="btn soft cbi-button cbi-button-neutral" type="submit"{{if $disabled}} disabled{{end}}>{{$.Text.overview_save}}</button>
         </form>
         <p class="hint">{{$.Text.diag_restart_hint}}</p>
       </section>
@@ -125,8 +125,8 @@
         <p class="lead">{{.UpdateConfirmation.Warning}}</p>
         <form action="{{.UpdateConfirmation.Path}}" method="post" class="row-btns">
           <input type="hidden" name="confirm" value="{{.UpdateConfirmation.Token}}">
-          <button class="btn" type="submit">{{.Text.diag_confirm}}</button>
-          <a class="btn soft" href="/diagnostics">{{.Text.setup_cancel}}</a>
+          <button class="btn cbi-button cbi-button-apply" type="submit">{{.Text.diag_confirm}}</button>
+          <a class="btn soft cbi-button cbi-button-neutral" href="/diagnostics">{{.Text.setup_cancel}}</a>
         </form>
       </section>
 {{template "page-end" .}}{{end}}

@@ -1,9 +1,9 @@
 {{define "connections"}}{{template "page-start" .}}
       <div class="title-row"><h1>KeenProxy</h1>{{template "page-help" .}}</div>
       {{template "tabs" .}}
-      {{if .Flash}}<p class="note" role="status">{{.Flash}}</p>{{end}}
+      {{if .Flash}}<p class="note alert-message notice" role="status">{{.Flash}}</p>{{end}}
       {{if .Message}}
-      <div class="note detail-error" role="alert">
+      <div class="note detail-error alert-message warning" role="alert">
         <p>{{.Message}}</p>
         {{with .Connections}}{{template "connection-references" .References}}{{end}}
       </div>
@@ -11,8 +11,8 @@
       {{if .Connections}}
         {{if .Connections.Subscriptions}}
         <div class="row-btns">
-          {{if .ViewOnly}}<button class="btn" type="button" disabled>{{.Text.setup_add}}</button>
-          {{else}}<a class="btn" href="{{.Connections.AddPath}}">{{.Text.setup_add}}</a>{{end}}
+          {{if .ViewOnly}}<button class="btn cbi-button cbi-button-apply" type="button" disabled>{{.Text.setup_add}}</button>
+          {{else}}<a class="btn cbi-button cbi-button-apply" href="{{.Connections.AddPath}}">{{.Text.setup_add}}</a>{{end}}
         </div>
         {{end}}
         {{range .Connections.Subscriptions}}
@@ -37,16 +37,16 @@
               </select>
             </div>
             <div class="row-btns">
-              {{if $.ViewOnly}}<button class="btn soft" aria-describedby="subscription-label-{{$id}}" type="button" disabled>{{$.Text.setup_replace}}</button>
-              {{else}}<a class="btn soft" href="{{.Path}}/replace" aria-describedby="subscription-label-{{$id}}">{{$.Text.setup_replace}}</a>{{end}}
-              <button class="btn detail-delete" aria-describedby="subscription-label-{{$id}}" type="submit" form="subscription-remove-{{$id}}"{{if $.ViewOnly}} disabled{{end}}>{{$.Text.connections_remove_subscription}}</button>
+              {{if $.ViewOnly}}<button class="btn soft cbi-button cbi-button-neutral" aria-describedby="subscription-label-{{$id}}" type="button" disabled>{{$.Text.setup_replace}}</button>
+              {{else}}<a class="btn soft cbi-button cbi-button-neutral" href="{{.Path}}/replace" aria-describedby="subscription-label-{{$id}}">{{$.Text.setup_replace}}</a>{{end}}
+              <button class="btn detail-delete cbi-button cbi-button-negative" aria-describedby="subscription-label-{{$id}}" type="submit" form="subscription-remove-{{$id}}"{{if $.ViewOnly}} disabled{{end}}>{{$.Text.connections_remove_subscription}}</button>
             </div>
           </section>
           {{else}}
           <section class="connections-section" aria-labelledby="subscription-empty">
             <div class="connections-head">
               <h2 id="subscription-empty">{{.Text.overview_subscription}}</h2>
-              {{if .ViewOnly}}<button class="btn soft" type="button" disabled>{{.Text.overview_add_subscription}}</button>
+              {{if .ViewOnly}}<button class="btn soft cbi-button cbi-button-neutral" type="button" disabled>{{.Text.overview_add_subscription}}</button>
               {{else}}<a href="/setup">{{.Text.overview_add_subscription}}</a>{{end}}
             </div>
             <p class="muted">{{.Text.overview_no_subscription}}</p>
@@ -57,9 +57,9 @@
             <div class="connections-head">
               <h2 id="manual-connections-heading">{{.Text.connections_manual}}</h2>
               {{if .ViewOnly}}
-              <button class="btn" type="button" disabled>{{.Text.connections_add}}</button>
+              <button class="btn cbi-button cbi-button-apply" type="button" disabled>{{.Text.connections_add}}</button>
               {{else}}
-              <a class="btn" href="/connections/new">{{.Text.connections_add}}</a>
+              <a class="btn cbi-button cbi-button-apply" href="/connections/new">{{.Text.connections_add}}</a>
               {{end}}
             </div>
             {{if .Connections.Rows}}
@@ -71,13 +71,13 @@
           </section>
           {{if or .Connections.Subscriptions .Connections.Rows}}
           <div class="actions">
-            <button class="btn" type="submit"{{if .ViewOnly}} disabled{{end}}>{{.Text.overview_save}}</button>
-            {{if not .ViewOnly}}<a class="btn soft" href="/connections">{{.Text.setup_cancel}}</a>{{end}}
+            <button class="btn cbi-button cbi-button-apply" type="submit"{{if .ViewOnly}} disabled{{end}}>{{.Text.overview_save}}</button>
+            {{if not .ViewOnly}}<a class="btn soft cbi-button cbi-button-neutral" href="/connections">{{.Text.setup_cancel}}</a>{{end}}
           </div>
           {{end}}
         </form>
       {{else}}
-      <p class="note">{{.Text.setup_unavailable}}</p>
+      <p class="note alert-message notice">{{.Text.setup_unavailable}}</p>
       {{end}}
 {{template "page-end" .}}{{end}}
 

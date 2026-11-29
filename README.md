@@ -26,7 +26,7 @@ KeenProxy requires **at least 256 MiB of total router RAM** on Keenetic/Netcraze
 - Connection failover with recovery hysteresis and explicit direct fallback where configured.
 - Xray subscriptions with optional provider routing rules, per-subscription refresh, HTTPS node checks, failover, and balancing by site, by session, or round robin.
 - A UDP/TCP DNS frontend, public resolver presets, DoH/DoT, and selectable DNS routing.
-- KeeneticOS session sign-in with management and view-only roles. An SSH tunnel provides local recovery access and opens the pages on OpenWrt. [Panel access](docs/en/user-guide.md#access-the-panel)
+- KeeneticOS session sign-in with management and view-only roles. On OpenWrt, `luci-app-keenproxy` shows the pages in LuCI under **Services → KeenProxy** with LuCI sign-in, read/write access and themes. An SSH tunnel provides local recovery access. [Panel access](docs/en/user-guide.md#access-the-panel)
 - Responsive server-rendered Overview, Routing, Devices, Connections, and Diagnostics pages in English and Russian, with light and dark themes.
 - First-run subscription setup, per-page Save, bulk device switches, connection import and replacement. Advanced settings and private backups use the YAML file.
 - Connection statistics and separate HTTP, verified HTTPS, and bounded transfer diagnostics. Download a [diagnostic ZIP](docs/en/troubleshooting.md#download-the-diagnostic-zip) from the panel. The loopback control API serves routing, audit, and system journals.

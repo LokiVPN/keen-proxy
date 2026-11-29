@@ -14,7 +14,23 @@
 
 If your session expires, follow **Sign in to KeeneticOS** and reopen KeenProxy. **Sign out** ends the router session. KeenProxy follows your browser's preferred language (Russian or English) and your system's light or dark preference. On phones, swipe the tab bar sideways to see all five tabs.
 
-If the sign-in check is unavailable or your installation runs on OpenWrt, use [SSH tunnel access](#ssh-tunnel).
+If the sign-in check is unavailable, use [SSH tunnel access](#ssh-tunnel).
+
+### OpenWrt: LuCI { #openwrt-luci }
+
+With the `luci-app-keenproxy` package installed, open the router's LuCI web interface and choose **Services → KeenProxy**. LuCI handles sign-in, sign-out, the menu and the theme. KeenProxy pages appear inside it in the LuCI language (Russian or English; other languages show English) and follow the selected theme, including dark mode and phone widths. The tabs use LuCI's own names, so **Connections** may read differently from the KeenProxy page headings.
+
+| LuCI access to `luci-app-keenproxy` | Access |
+| --- | --- |
+| `write` (root and full administrators) | Manage settings, run checks, download support reports and control updates. |
+| `read` only | View pages and status. Settings and management actions are disabled, and connection credentials stay hidden. |
+| None | The menu item is hidden and LuCI refuses the page. |
+
+To give another LuCI user read-only access, list `luci-app-keenproxy` under `read` (not `write`) in that user's `rpcd` login section, for example `uci add_list rpcd.USER.read='luci-app-keenproxy'`, then `uci commit rpcd` and `/etc/init.d/rpcd reload`.
+
+If the page reports that KeenProxy is not running, start the service with `/etc/init.d/keenproxy start` and reload the page. LuCI talks to the service through a private socket, `/var/run/keenproxy/luci/relay.sock`, so it does not depend on `api.listen` (default `0.0.0.0:8086`). Without LuCI, use [SSH tunnel access](#ssh-tunnel).
+
+The LuCI files come with the `luci-app-keenproxy` package; until it is published, [install the LuCI files by hand](getting-started.md#install-luci-files).
 
 <a name="first-run"></a>
 
@@ -132,7 +148,7 @@ On OpenWrt, omit `-p 222` if SSH uses its default port. Keep the tunnel open and
 
 The Entware configuration is `/opt/etc/keenproxy/config.yaml`. Native OpenWrt uses `/etc/keenproxy/config.yaml`. Back it up privately before editing DNS, interfaces, the listener, or advanced rules. It contains subscription links and connection credentials. KeenProxy reads it at service startup.
 
-**Diagnostics → Configuration** downloads the applied file, checks an edited one without applying it, and applies it after a successful check. If `config.yaml` does not load at startup, KeenProxy starts with the last working configuration (`config.last-good.yaml`, kept at every save) and warns on Overview; managers see the file's problems on the Configuration page. The broken file stays as it is until you save settings; it is then kept as `config.broken.<unix seconds>.yaml`. [Installation paths and service commands](getting-started.md) · [Loopback control API](development.md#control-api)
+**Diagnostics → Configuration** downloads the applied file, checks an edited one without applying it, and applies it after a successful check. A checked file larger than 256 KiB is not shown in the form; KeenProxy keeps it for 15 minutes in the same session, and **Apply** uses it. If `config.yaml` does not load at startup, KeenProxy starts with the last working configuration (`config.last-good.yaml`, kept at every save) and warns on Overview; managers see the file's problems on the Configuration page. The broken file stays as it is until you save settings; it is then kept as `config.broken.<unix seconds>.yaml`. [Installation paths and service commands](getting-started.md) · [Loopback control API](development.md#control-api)
 
 ### Edit and reload YAML { #edit-and-reload-yaml }
 

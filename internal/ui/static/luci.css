@@ -1,0 +1,289 @@
+/*
+ * KeenProxy pages inside LuCI. The LuCI theme styles text, links, headings,
+ * buttons (cbi-button), alerts (alert-message) and form controls; this file
+ * only lays out KeenProxy components. Colors come from theme variables
+ * (bootstrap names first, then openwrt-2020 names) with neutral fallbacks that
+ * read on light and dark themes alike.
+ */
+.kp-luci {
+  --kp-line: var(--border-color-medium, var(--bd-color, rgb(128 128 128 / 30%)));
+  --kp-muted: var(--text-color-medium, rgb(128 128 128));
+  --kp-subtle: var(--background-color-low, rgb(128 128 128 / 8%));
+  --kp-accent: var(--primary-color-high, var(--main-bright-color, #0069d6));
+  --kp-ok: var(--success-color-high, var(--success-color, #2e8540));
+  --kp-bad: var(--error-color-high, var(--danger-color, #c9302c));
+  --kp-warn: var(--warn-color-high, var(--warning-color, #c77c02));
+  --kp-rx: var(--kp-accent);
+  --kp-tx: var(--kp-ok);
+  --kp-mono: var(--font-mono, ui-monospace, SFMono-Regular, Menlo, Consolas, monospace);
+  overflow-wrap: anywhere;
+}
+.kp-luci [hidden] { display: none !important; }
+.kp-luci p { margin: 0; }
+.kp-luci h1 { margin: 0; font-size: 1.75em; line-height: 1.3; }
+.kp-luci h2 { margin: 0; font-size: 1.3em; line-height: 1.35; }
+.kp-luci h3 { margin: 0; font-size: 1.1em; }
+
+.kp-luci .icon {
+  width: 18px;
+  height: 18px;
+  flex: none;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.75;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  vertical-align: middle;
+}
+.kp-luci .sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+.kp-luci .muted, .kp-luci .hint, .kp-luci .grp-meta { color: var(--kp-muted); }
+.kp-luci .small, .kp-luci .hint, .kp-luci .grp-meta, .kp-luci .grp-flag { font-size: .9em; }
+.kp-luci .hint { max-width: 70ch; margin-top: 4px; }
+.kp-luci .lead { max-width: 70ch; margin-top: 8px; }
+.kp-luci .clip { display: block; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.kp-luci .mono { font-family: var(--kp-mono); font-size: .9em; }
+.kp-luci .ok-t { color: var(--kp-ok); }
+.kp-luci .caut-t, .kp-luci .grp-flag { color: var(--kp-warn); }
+.kp-luci .warn-t, .kp-luci .grp-flag.bad, .kp-luci .setup-error,
+.kp-luci .detail-field-error, .kp-luci .wizard-field-error, .kp-luci .routing-errors { color: var(--kp-bad); }
+/* Text-style actions: themes style every button, so undo that here. */
+.kp-luci .linkbtn {
+  min-height: 0;
+  padding: 0;
+  border: 0;
+  background: none;
+  box-shadow: none;
+  color: var(--kp-accent);
+  font: inherit;
+  line-height: inherit;
+  cursor: pointer;
+}
+.kp-luci .linkbtn:hover:not(:disabled) { text-decoration: underline; }
+.kp-luci .linkbtn:disabled { color: var(--kp-muted); cursor: not-allowed; }
+.kp-luci .center { max-width: 560px; margin: 32px auto 0; }
+
+.kp-luci :is(.setup-submit, .setup-check, .setup-result-message, .setup-hwid, .setup-error) { margin-top: 12px; }
+.kp-luci .setup-rules { display: grid; gap: 6px; margin: 8px 0 0; padding: 0; list-style: none; }
+
+/* Layout rows */
+.kp-luci :is(.title-row, .prov, .row-btns, .actions, .overview-switch, .overview-status,
+  .overview-main-connection, .routing-source, .setup-recheck, .grp-toolbar, .grp-rest, .cat-sum,
+  .chk-verdict, .connections-actions, .connections-node, .wizard-select .wizard-fields, .detail-chain) {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 12px;
+}
+.kp-luci .row-btns { margin-top: 12px; }
+.kp-luci .actions { margin-top: 24px; padding-top: 16px; border-top: 1px solid var(--kp-line); }
+.kp-luci .overview-switch { margin-left: auto; }
+.kp-luci .overview-status { margin-top: 8px; }
+.kp-luci :is(.overview-section-head, .connections-head, .routing-section-head) {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 4px 16px;
+  margin-bottom: 8px;
+}
+.kp-luci :is(.overview-section, .routing-section, .connections-section, .setup-result, .wizard-review) {
+  margin-top: 28px;
+  padding-top: 16px;
+  border-top: 1px solid var(--kp-line);
+}
+.kp-luci .overview-subscription + .overview-subscription { margin-top: 16px; padding-top: 16px; border-top: 1px dashed var(--kp-line); }
+.kp-luci .overview-provider { max-width: 100%; font-weight: bold; }
+.kp-luci .overview-usage { max-width: 420px; margin-top: 12px; }
+.kp-luci .overview-usage-label { display: flex; justify-content: space-between; gap: 12px; }
+.kp-luci .usage-bar { display: block; width: 100%; height: 8px; margin-top: 4px; accent-color: var(--kp-accent); }
+.kp-luci .overview-main-connection .fld { flex: 1 1 340px; margin: 0; }
+.kp-luci .js .autosubmit-fallback, .js .kp-luci .autosubmit-fallback,
+.js .kp-luci .wizard-select-submit { display: none; }
+
+/* Fields: label above the control, LuCI widgets inside. */
+.kp-luci .fld { max-width: 560px; margin-top: 16px; }
+.kp-luci .fld > label { display: block; margin-bottom: 4px; font-weight: bold; }
+.kp-luci .fld :is(input:not([type="checkbox"], [type="radio"]), select, textarea) { box-sizing: border-box; width: 100%; min-width: 0; max-width: 100%; }
+.kp-luci .fld textarea { min-height: 112px; resize: vertical; }
+/* Some themes style only text and password inputs. */
+.kp-luci input:is([type="url"], [type="time"], [type="search"]) {
+  box-sizing: border-box;
+  min-height: 2.2em;
+  padding: 4px 8px;
+  border: 1px solid var(--kp-line);
+  border-radius: 3px;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+}
+.kp-luci textarea.mono, .kp-luci .fld textarea.mono { font-family: var(--kp-mono); }
+.kp-luci [aria-invalid="true"] { border-color: var(--kp-bad) !important; }
+.kp-luci :is(.routing-fields, .routing-modes, .devices-fields, .wizard-fields) { min-width: 0; margin: 0; padding: 0; border: 0; }
+.kp-luci .routing-modes { display: grid; gap: 10px; margin-top: 16px; }
+.kp-luci .routing-radio { display: flex; align-items: flex-start; gap: 10px; cursor: pointer; }
+.kp-luci .routing-radio input { flex: none; margin-top: 3px; }
+.kp-luci .routing-radio-title { display: block; font-weight: bold; }
+.kp-luci .routing-lists, .kp-luci .grp-form-grid, .kp-luci .wizard-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 0 16px; }
+.kp-luci .grp-form-grid, .kp-luci .wizard-grid { max-width: 760px; }
+.kp-luci .wizard-grid .wizard-wide { grid-column: 1 / -1; }
+.routing-form:not(:has(#routing-mode-provider:checked)) .routing-provider,
+.routing-form:has(#routing-source):not(:has(#routing-source option[selected]:checked)) .routing-provider { display: none; }
+.wizard-input:has(#wizard-security option:not([value="reality"]):checked) :is([data-wizard-field="publicKey"], [data-wizard-field="shortId"]),
+.wizard-input:has(#wizard-security option[value="none"]:checked) [data-wizard-field="sni"] { display: none; }
+.kp-luci .facts { display: grid; grid-template-columns: 180px minmax(0, 1fr); gap: 8px 24px; margin: 16px 0 0; }
+.kp-luci .facts dt { color: var(--kp-muted); }
+.kp-luci .facts dd { min-width: 0; margin: 0; }
+
+/* Switches stay native checkboxes, as in LuCI forms. */
+.kp-luci .tg { display: inline-flex; align-items: center; gap: 8px; cursor: pointer; }
+.kp-luci .tg-track { display: none; }
+.kp-luci .tg-label { font-weight: bold; }
+.kp-luci .tg input:not(:checked) ~ .tg-label .when-on,
+.kp-luci .tg input:checked ~ .tg-label .when-off { display: none; }
+
+/* Status chips and origin badges. */
+.kp-luci .chip, .kp-luci .badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 8px;
+  border-radius: 3px;
+  background: var(--kp-muted);
+  color: #fff;
+  font-size: .8em;
+  font-weight: bold;
+  line-height: 1.6;
+  text-transform: uppercase;
+  white-space: nowrap;
+}
+.kp-luci .chip.ok { background: var(--kp-ok); }
+.kp-luci .chip.warn { background: var(--kp-bad); }
+.kp-luci .chip.caut { background: var(--kp-warn); }
+.kp-luci .badge { background: transparent; border: 1px solid var(--kp-line); color: inherit; font-weight: normal; text-transform: none; }
+.kp-luci .badge.preset { border-color: var(--kp-accent); color: var(--kp-accent); }
+.kp-luci .badge.ext { border-color: var(--kp-ok); color: var(--kp-ok); }
+
+/* Notes use alert-message; keep the icon beside the text. */
+.kp-luci .note { display: flex; align-items: flex-start; gap: 10px; margin: 12px 0 0; }
+.kp-luci .note strong { display: block; }
+.kp-luci .note p { margin-top: 2px; }
+.kp-luci .view-note { margin: 0 0 16px; }
+
+/* Tables */
+.kp-luci .tbl { width: 100%; margin-top: 12px; border-collapse: collapse; }
+.kp-luci .tbl :is(th, td) { padding: 8px 10px; text-align: left; vertical-align: middle; border-bottom: 1px solid var(--kp-line); }
+.kp-luci .tbl thead th { background: var(--kp-subtle); font-weight: bold; }
+.kp-luci .tbl .grp th { padding-top: 18px; color: var(--kp-muted); font-size: .85em; text-transform: uppercase; }
+.kp-luci .tbl tfoot td { border-bottom: 0; color: var(--kp-muted); }
+.kp-luci .tbl .c-tg { width: 56px; text-align: right; }
+.kp-luci .routing-rules, .kp-luci .devices-table, .kp-luci .diagnostics-table, .kp-luci .chk-steps,
+.kp-luci .connections-nodes, .kp-luci .connections-manual, .kp-luci .detail-hosts { table-layout: fixed; }
+.kp-luci .routing-rules .routing-rule-setting { text-align: right; }
+.kp-luci .diagnostics-table th { width: 40%; font-weight: normal; color: var(--kp-muted); background: none; }
+.kp-luci .diagnostics-table .chip + span { margin-inline-start: 8px; }
+.kp-luci .dev-ip, .kp-luci .res-inline { display: none; }
+.kp-luci .device-detail { display: block; }
+.kp-luci .devices-table tr:not(:has(input[name="full"]:checked)) .device-full-note { display: none; }
+.kp-luci .chk-steps :is(th, td):first-child { width: 36px; text-align: right; color: var(--kp-muted); }
+.kp-luci .chk-steps :is(th, td):nth-child(3) { width: 30%; }
+.kp-luci .chk-steps tr.hit td { background: var(--kp-subtle); font-weight: bold; }
+.kp-luci .chk-steps tr.skip td { color: var(--kp-muted); }
+.kp-luci .chk-result { margin-top: 24px; padding: 16px; border: 1px solid var(--kp-line); border-radius: 4px; max-width: 860px; }
+.kp-luci .chk-verdict strong { font-size: 1.2em; }
+
+/* Routing groups and the preset catalog. */
+.kp-luci .grp-list { margin: 8px 0 0; padding: 0; list-style: none; border-top: 1px solid var(--kp-line); }
+.kp-luci .grp-head-row, .kp-luci .grp-row {
+  display: grid;
+  align-items: center;
+  gap: 4px 16px;
+  grid-template-columns: 40px minmax(0, 1fr) 260px 24px;
+  padding: 8px 10px;
+  border-bottom: 1px solid var(--kp-line);
+}
+.kp-luci .grp-head-row { background: var(--kp-subtle); font-weight: bold; }
+.kp-luci .grp-row { grid-template-areas: "tg name action open"; }
+.kp-luci .grp-row > .tg { grid-area: tg; }
+.kp-luci .grp-name { grid-area: name; min-width: 0; }
+.kp-luci .grp-title { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; font-weight: bold; }
+.kp-luci .grp-action { grid-area: action; margin: 0; max-width: none; }
+.kp-luci .grp-open { grid-area: open; display: inline-grid; place-items: center; }
+.kp-luci .grp-row.off .grp-title { color: var(--kp-muted); }
+.kp-luci .grp-subhead { margin: 0; padding: 12px 10px 4px; border-bottom: 1px solid var(--kp-line); color: var(--kp-muted); font-size: .85em; text-transform: uppercase; }
+.kp-luci h2.grp-subhead { margin-top: 16px; }
+.kp-luci .grp-toolbar { margin-top: 16px; }
+.kp-luci .grp-toolbar .fld { flex: 1 1 260px; max-width: 360px; margin: 0; }
+.kp-luci .grp-toolbar .grp-check { margin-left: auto; }
+.kp-luci .grp-rest .fld { flex: 0 1 420px; }
+.kp-luci .cat-filters { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 12px; }
+.kp-luci .cat-filter { padding: 2px 10px; border: 1px solid var(--kp-line); border-radius: 12px; }
+.kp-luci .cat-filter[aria-current] { border-color: var(--kp-accent); font-weight: bold; }
+.kp-luci .cat-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(260px, 1fr)); gap: 10px; margin-top: 16px; }
+.kp-luci .cat-card { display: grid; grid-template-columns: 20px minmax(0, 1fr); gap: 2px 10px; padding: 10px 12px; border: 1px solid var(--kp-line); border-radius: 4px; cursor: pointer; }
+.kp-luci .cat-card:has(input:checked) { border-color: var(--kp-accent); background: var(--kp-subtle); }
+.kp-luci .cat-card :is(.grp-meta, .grp-flag) { grid-column: 2; }
+.kp-luci .cat-sum { margin-top: 16px; padding-top: 12px; border-top: 1px solid var(--kp-line); }
+.kp-luci .cat-sum .fld { flex: 0 1 300px; margin: 0; }
+.kp-luci .entries { margin: 8px 0 0; padding: 0; list-style: none; max-width: 560px; border-top: 1px solid var(--kp-line); }
+.kp-luci .entries li { display: flex; align-items: center; gap: 10px; padding: 5px 4px; border-bottom: 1px solid var(--kp-line); font-family: var(--kp-mono); font-size: .9em; }
+.kp-luci .entries li.excluded span { color: var(--kp-muted); text-decoration: line-through; }
+.kp-luci :is(.conflicts, .routing-errors, .detail-error ul) { margin: 6px 0 0; padding-left: 20px; }
+.kp-luci :is(.group-entries, .wizard-more) summary { width: fit-content; margin-top: 8px; color: var(--kp-accent); cursor: pointer; }
+
+/* Connections, wizard and diagnostics. */
+.kp-luci .detail-title h1 { flex: 1 1 0; }
+.kp-luci .detail-status { margin-top: 8px; }
+.kp-luci .detail-chain { margin: 12px 0 0; padding: 0; list-style: none; }
+.kp-luci .detail-chain li, .kp-luci .detail-chain-member { display: flex; align-items: center; gap: 6px; min-width: 0; }
+.kp-luci .detail-chain-member { padding: 2px 8px; border: 1px solid var(--kp-line); border-radius: 4px; }
+.kp-luci .detail-profile { max-height: 20rem; margin: 0; padding: 8px; overflow: auto; border: 1px solid var(--kp-line); border-radius: 4px; white-space: pre-wrap; }
+.kp-luci .detail-delete { margin-left: auto; }
+.kp-luci .wizard-crumb { display: inline-flex; align-items: center; gap: 2px; margin-bottom: 8px; }
+.kp-luci .wizard-methods { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 16px; }
+.kp-luci .wizard-methods a { padding: 4px 12px; border: 1px solid var(--kp-line); border-radius: 4px; }
+.kp-luci .wizard-methods a[aria-current] { border-color: var(--kp-accent); font-weight: bold; }
+.kp-luci .wizard-drop { display: block; max-width: 560px; margin-top: 16px; padding: 12px; border: 1px dashed var(--kp-line); border-radius: 4px; }
+.kp-luci .wizard-drop-text { display: grid; justify-items: center; gap: 4px; margin-bottom: 8px; }
+.kp-luci .cfg-errors { margin: 6px 0 0; padding: 0; list-style: none; }
+.kp-luci .cfg-errors li { padding: 4px 0; font-family: var(--kp-mono); font-size: .9em; }
+.kp-luci .cfg-versions td:last-child { width: 140px; text-align: right; }
+.kp-luci .diagnostics-check .fld { flex: 1 1 320px; margin: 0; }
+.kp-luci .diagnostics-build button, .kp-luci .diagnostics-build [role="status"] { margin-inline-start: 6px; }
+
+/* Traffic chart: SVG drawn by the daemon, colors from the theme. */
+.kp-luci .traffic-legend { display: flex; flex-wrap: wrap; gap: 4px 20px; }
+.kp-luci .traffic-legend span { display: inline-flex; align-items: center; gap: 8px; }
+.kp-luci .traffic-legend span::before { content: ""; width: 12px; height: 3px; background: var(--kp-rx); }
+.kp-luci .traffic-legend .tx::before { height: 0; border-top: 2px dashed var(--kp-tx); background: none; }
+.kp-luci .chart {
+  display: grid;
+  grid-template-columns: minmax(28px, auto) minmax(0, 1fr);
+  grid-template-rows: 128px auto;
+  column-gap: 8px;
+  margin-top: 8px;
+  color: var(--kp-muted);
+  font-size: 11px;
+  line-height: 12px;
+}
+.kp-luci .chart-y { display: flex; flex-direction: column; justify-content: space-between; align-items: flex-end; margin: -6px 0; white-space: nowrap; }
+.kp-luci .chart svg { display: block; width: 100%; height: 128px; overflow: visible; }
+.kp-luci .chart-x { grid-column: 2; display: flex; justify-content: space-between; margin-top: 6px; }
+.kp-luci .chart .grid { fill: none; stroke: var(--kp-line); }
+.kp-luci .chart :is(.rx-a, .tx-a) { opacity: .15; }
+.kp-luci .chart .rx-a, .kp-luci .chart .rx-point { fill: var(--kp-rx); }
+.kp-luci .chart .tx-a { fill: var(--kp-tx); }
+.kp-luci .chart :is(.rx-l, .tx-l) { fill: none; stroke-width: 1.5; stroke-linejoin: round; }
+.kp-luci .chart .rx-l { stroke: var(--kp-rx); }
+.kp-luci .chart .tx-l, .kp-luci .chart .tx-point { fill: none; stroke: var(--kp-tx); stroke-dasharray: 5 3; }
+
+@media (max-width: 640px) {
+  .kp-luci .facts { grid-template-columns: minmax(0, 1fr); gap: 0; }
+  .kp-luci .facts dd { margin-bottom: 10px; }
+  .kp-luci .routing-lists, .kp-luci .grp-form-grid, .kp-luci .wizard-grid { grid-template-columns: minmax(0, 1fr); }
+  .kp-luci .tbl :is(th, td) { padding: 8px 6px; }
+  .kp-luci .tbl :is(.c-ip, .c-res) { display: none; }
+  .kp-luci .dev-ip, .kp-luci .res-inline { display: block; }
+  .kp-luci .grp-head-row { display: none; }
+  .kp-luci .grp-row { grid-template-columns: 36px minmax(0, 1fr) 20px; grid-template-areas: "tg name open" ". action action"; }
+  .kp-luci .grp-toolbar .grp-check { margin-left: 0; }
+  .kp-luci .actions :is(button, .cbi-button) { flex: 1 1 auto; }
+}

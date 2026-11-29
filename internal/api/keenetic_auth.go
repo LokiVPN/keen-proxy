@@ -234,11 +234,14 @@ const (
 	RoleManage             // read and write access
 )
 
-// account is a verified KeeneticOS identity or a trusted loopback role.
+// account is a verified KeeneticOS identity, a LuCI identity relayed by the
+// LuCI proxy, or a trusted loopback role.
 type account struct {
 	role       Role
 	user       string
 	sessionKey [sha256.Size]byte
+	// luciBase is the LuCI page prefix when LuCI relayed the request.
+	luciBase string
 }
 
 type accountKey struct{}
@@ -262,6 +265,12 @@ func KeeneticUserFrom(ctx context.Context) string {
 // without giving page handlers the router's credential. Loopback has no key.
 func KeeneticSessionKeyFrom(ctx context.Context) [sha256.Size]byte {
 	return accountFrom(ctx).sessionKey
+}
+
+// LuCIBaseFrom returns the LuCI page prefix for a request relayed by the LuCI
+// proxy, or "" for every other caller.
+func LuCIBaseFrom(ctx context.Context) string {
+	return accountFrom(ctx).luciBase
 }
 
 // roleFromTags maps KeeneticOS account tags to a role. Administrators carry
