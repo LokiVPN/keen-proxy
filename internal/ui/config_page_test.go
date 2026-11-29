@@ -2,6 +2,7 @@ package ui
 
 import (
 	"bytes"
+	"context"
 	"crypto/sha256"
 	"errors"
 	"mime/multipart"
@@ -204,5 +205,62 @@ func TestConfigDraftsExpire(t *testing.T) {
 	}
 	if _, ok := d.take(key, id); ok {
 		t.Fatal("an expired configuration was applied")
+	}
+}
+
+// applyHook runs a callback during Apply and can fail it, to stage what
+// another tab does while an Apply is in flight.
+type applyHook struct {
+	*routingFixture
+	during func()
+	err    error
+}
+
+func (f *applyHook) Apply(ctx context.Context, cfg *model.Config, rev string) error {
+	if f.during != nil {
+		f.during()
+	}
+	if f.err != nil {
+		return f.err
+	}
+	return f.routingFixture.Apply(ctx, cfg, rev)
+}
+
+// A revision conflict hands the kept file back under its own token, and
+// never over a newer check made while the Apply ran.
+func TestConfigPageConflictKeepsTheRightDraft(t *testing.T) {
+	f := &applyHook{routingFixture: newRoutingFixture()}
+	opts := setupTestOptions(RoleManage)
+	h := New(f, opts)
+	large := func(tag string) string {
+		return uploadedConfig + "# " + tag + "\n" + strings.Repeat("# padding line\n", configShownSize/15+64)
+	}
+	post := func(form url.Values) *httptest.ResponseRecorder {
+		return setupRequest(h, "/diagnostics/config", form)
+	}
+	rev := Revision(f.Config())
+	first := formField(t, post(url.Values{"rev": {rev}, "action": {"check"}, "yaml": {large("A")}}).Body.String(), "checked")
+
+	w := post(url.Values{"rev": {"stale"}, "action": {"apply"}, "checked": {first}})
+	if w.Code != http.StatusConflict || formField(t, w.Body.String(), "checked") != first {
+		t.Fatalf("conflict returned HTTP %d without the same token", w.Code)
+	}
+
+	var newer string
+	f.during = func() {
+		f.during = nil
+		newer = formField(t, post(url.Values{"rev": {rev}, "action": {"check"}, "yaml": {large("B")}}).Body.String(), "checked")
+	}
+	f.err = model.ErrConfigChanged
+	w = post(url.Values{"rev": {rev}, "action": {"apply"}, "checked": {first}})
+	if w.Code != http.StatusConflict || strings.Contains(w.Body.String(), `name="checked"`) {
+		t.Fatalf("conflict after a newer check returned HTTP %d offering a token", w.Code)
+	}
+	f.err = nil
+	if w := post(url.Values{"rev": {rev}, "action": {"apply"}, "checked": {newer}}); w.Code != http.StatusSeeOther {
+		t.Fatalf("the newer check was overwritten: HTTP %d", w.Code)
+	}
+	if !strings.Contains(f.cfg.Groups[0].Name, "Work") {
+		t.Fatalf("applied groups %+v", f.cfg.Groups)
 	}
 }

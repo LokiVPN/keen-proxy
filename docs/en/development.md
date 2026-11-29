@@ -311,14 +311,15 @@ controller. The controller then:
   wrapped pages to 4 MiB (a larger page gets its own error message) and
   downloads without a declared length to 32 MiB. uhttpd stops a LuCI request
   60 s after it starts, whatever it has sent, so the controller keeps one
-  monotonic 50 s budget and gives every blocking step only what is left:
-  connecting, sending, receiving, reading the request body and writing to
-  the browser. A support archive requested through LuCI must be ready within
-  40 s. The browser gets `413` cleanly when the whole oversized body (up to
-  64 MiB) arrives within the budget; a larger or slower body gets the `413`
-  early and the browser may see a reset connection instead. A body that
-  stops arriving gets `408` at the end of the budget, or uhttpd's network
-  timeout cuts it off first.
+  monotonic 50 s budget for the daemon: connecting, sending and receiving
+  get only what is left, and nothing starts once it is spent. A support
+  archive requested through LuCI must be ready within 40 s. The browser side
+  is checked between chunks only: LuCI reads the request body and writes to
+  uhttpd with blocking calls and offers no poll, so a client that sends or
+  reads slowly is bounded by uhttpd's network timeout and 60 s request
+  limit. The browser gets `413` cleanly when the whole oversized body (up to
+  64 MiB) arrives in time; a larger or slower body gets the `413` early, or
+  uhttpd ends the request, and the browser may see a reset connection.
 
 | Header | Value |
 | --- | --- |
@@ -344,7 +345,8 @@ response, such as the support archive, is spooled to an unlinked file in
 `/tmp` and sent with its length only when its final chunk arrived and the
 stored size matches every byte written. One spooled archive at a time may
 exist (`503` while another is being prepared), so `/tmp` holds at most
-32 MiB for it; a failed `/tmp` write gets `507` and nothing is sent.
+32 MiB for it; a `/tmp` failure, including a lock file that cannot be
+created, gets `507` and nothing is sent.
 Otherwise the controller shows a LuCI error page with `502`. A `HEAD`
 response carries no `Content-Length`.
 

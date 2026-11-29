@@ -65,12 +65,16 @@ func (d *configDrafts) take(key [sha256.Size]byte, id string) ([]byte, bool) {
 }
 
 // release returns a reservation after an Apply that did not succeed.
-func (d *configDrafts) release(id string) {
+// It reports whether id is still the current generation, so the form can
+// offer the same token again; it never extends the expiry.
+func (d *configDrafts) release(id string) bool {
 	d.mu.Lock()
 	defer d.mu.Unlock()
-	if id == d.id {
-		d.reserved = false
+	if id != d.id {
+		return false
 	}
+	d.reserved = false
+	return true
 }
 
 // drop forgets generation id; a newer check is left alone.
@@ -177,9 +181,17 @@ func (p pages) configPagePost(w http.ResponseWriter, r *http.Request) {
 	} else {
 		page.YAML = string(raw)
 	}
-	// keep offers a valid file that is not shown in the form to Apply.
+	// keep offers a valid file that is not shown in the form to Apply. A
+	// file taken from the drafts goes back under its own token, and only
+	// while it is still the current one: a newer check stays in place.
 	keep := func() {
-		if page.Hidden != "" {
+		switch {
+		case page.Hidden == "":
+		case draft != "":
+			if p.configDrafts.release(draft) {
+				page.Checked = draft
+			}
+		default:
 			page.Checked = p.configDrafts.keep(owner, raw)
 		}
 	}
@@ -218,11 +230,13 @@ func (p pages) configPagePost(w http.ResponseWriter, r *http.Request) {
 		}
 		redirectWithFlash(w, r, configPagePath, "flash_saved")
 	case errors.As(err, &unsaved):
+		keep()
 		p.renderConfig(w, r, http.StatusInternalServerError, page, "apply_not_saved")
 	case errors.Is(err, model.ErrConfigChanged), Revision(p.deps.Config()) != revision:
 		keep()
 		p.renderConfig(w, r, http.StatusConflict, page, "revision_changed")
 	default:
+		keep()
 		page.Problems = []model.ConfigProblem{{Text: err.Error()}}
 		p.renderConfig(w, r, http.StatusUnprocessableEntity, page, "")
 	}

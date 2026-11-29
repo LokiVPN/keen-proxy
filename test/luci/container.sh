@@ -158,12 +158,13 @@ while kill -0 "$old" 2>/dev/null; do
     i=$((i + 1)); [ "$i" -lt 30 ] || fail "killed daemon $old did not exit"
     sleep 1
 done
-code=$(curl -s -b "$jar" -o /dev/null -w '%{http_code}' "$base/routing")
+code=$(curl -s --max-time 10 -b "$jar" -o /dev/null -w '%{http_code}' "$base/routing")
 [ "$code" = 502 ] || fail "LuCI with a dead daemon returned HTTP $code, want 502"
 start_daemon
-i=0
-until [ "$(curl -s -b "$jar" -o /dev/null -w '%{http_code}' "$base/routing")" = 200 ]; do
-    i=$((i + 1)); [ "$i" -lt 30 ] || fail "LuCI did not serve KeenProxy within 30 s of the restart"
+# One deadline for the whole wait; each probe is bounded too.
+until_s=$(($(date +%s) + 30))
+until [ "$(curl -s --max-time 5 -b "$jar" -o /dev/null -w '%{http_code}' "$base/routing")" = 200 ]; do
+    [ "$(date +%s)" -lt "$until_s" ] || fail "LuCI did not serve KeenProxy within 30 s of the restart"
     sleep 1
 done
 echo "restart: ok"

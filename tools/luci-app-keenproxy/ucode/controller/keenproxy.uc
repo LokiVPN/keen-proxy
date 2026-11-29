@@ -115,13 +115,13 @@ function daemon_path(base) {
 }
 
 // Read the request body. Returns the body, 413 when it is too large, or 408
-// when it does not arrive within the budget. An oversized body is still read
-// and dropped, up to MAX_DRAIN and within the budget: answering before the
-// client finished sending makes uhttpd reset the connection, and the browser
-// would show a network error instead of the 413 page. A body larger than
-// MAX_DRAIN, or one still arriving when the budget ends, gets its 413 early
-// and the browser may see the reset instead. A stalled client is cut off by
-// uhttpd's own network timeout.
+// when the budget ran out before all of it was read. An oversized body is
+// still read and dropped, up to MAX_DRAIN and within the budget: answering
+// before the client finished sending makes uhttpd reset the connection, and
+// the browser would show a network error instead of the 413 page.
+// ponytail: the budget is checked between chunks only; LuCI reads stdin with
+// a blocking read and offers no poll, so a client that stalls mid-body is
+// bounded by uhttpd (network timeout, 60 s request limit), not by this check.
 function read_body() {
 	let declared = +(http.getenv('CONTENT_LENGTH') ?? 0);
 	let chunks = [], size = 0, chunk;
@@ -229,6 +229,10 @@ function upstream(sock) {
 }
 
 function exchange(method, path, headers, body) {
+	// A negative timeout means none in ucode; give up instead.
+	if (left() <= 0)
+		return null;
+
 	let sock = socket.connect({ family: socket.AF_UNIX, path: RELAY_SOCKET }, null, null, min(5, left()) * 1000);
 
 	if (!sock)
@@ -375,7 +379,9 @@ function stream_out(res, length, write_body) {
 	out.write(head + '\r\n');
 	out.flush();
 	// Past the budget the body stops short of its length: the browser
-	// reports an incomplete download rather than a damaged file.
+	// reports an incomplete download rather than a damaged file. Writes to
+	// uhttpd block while a slow browser drains the pipe; uhttpd's 60 s
+	// request limit bounds that wait.
 	write_body((piece) => {
 		if (left() <= 0)
 			return false;
@@ -482,8 +488,13 @@ function action_proxy() {
 	// time may sit in /tmp.
 	let lock = open(SPOOL_LOCK, 'w');
 
-	if (!lock || !lock.lock('xn')) {
-		lock?.close();
+	if (!lock) {
+		res.up.sock.close();
+		return render_error(507, _(NO_STORAGE));
+	}
+
+	if (!lock.lock('xn')) {
+		lock.close();
 		res.up.sock.close();
 		return render_error(503, _(BUSY));
 	}
