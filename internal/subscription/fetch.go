@@ -48,6 +48,12 @@ func UserAgent() string {
 
 // NewFetcher uses direct, certificate-verified HTTPS unless a transport is supplied.
 func NewFetcher(identityPath string, transport http.RoundTripper) *Fetcher {
+	return NewFetcherWithTransports(identityPath, transport, nil)
+}
+
+// NewFetcherWithTransports permits independent transports for subscription GETs
+// and report exchanges. Nil selects the corresponding protected transport.
+func NewFetcherWithTransports(identityPath string, transport, reportTransport http.RoundTripper) *Fetcher {
 	if transport == nil {
 		transport = &http.Transport{
 			DialContext:           (&net.Dialer{Timeout: 5 * time.Second}).DialContext,
@@ -59,9 +65,12 @@ func NewFetcher(identityPath string, transport http.RoundTripper) *Fetcher {
 			MaxResponseHeaderBytes: 64 << 10,
 		}
 	}
+	if reportTransport == nil {
+		reportTransport = newProbeTransport()
+	}
 	return &Fetcher{
 		transport:      transport,
-		probeTransport: newProbeTransport(),
+		probeTransport: reportTransport,
 		identityPath:   identityPath,
 		slot:           make(chan struct{}, 1),
 	}
@@ -171,10 +180,18 @@ func (f *Fetcher) Fetch(ctx context.Context, source Source) Result {
 		return failure(StateNetworkError, "Could not download the subscription")
 	}
 	defer resp.Body.Close()
+	reportURL := probeReportURL(resp)
+	if reportURL != nil {
+		// Keep an echoed grant out of provider-supplied display data as well.
+		sensitive.addURL(reportURL)
+	}
 	result := readResponse(ctx, resp, sensitive)
 	result.HWIDFingerprint = hwidFingerprint(sensitive.hwid)
 	if result.State == StateReady {
-		result.ProbeReportURL = probeReportURL(resp)
+		result.ProbeReportRequested = strings.TrimSpace(resp.Header.Get("Probe-Report")) == "1"
+		if reportURL != nil {
+			result.ProbeReportURL = reportURL.String()
+		}
 	}
 	return result
 }

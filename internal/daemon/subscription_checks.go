@@ -125,9 +125,10 @@ func subscriptionNodeStatus(node subscription.Node, h *health, checking bool) Su
 // subscriptionProbeTarget binds a result to the exact activated catalog. An
 // isolated probe carries the saved link for a node absent from the main engine.
 type subscriptionProbeTarget struct {
-	tag   string
-	epoch *byte
-	link  string
+	tag    string
+	epoch  *byte
+	link   string
+	report *pendingProbeReport
 }
 
 func (d *Daemon) subscriptionProbeTargetsLocked(tags []string) []subscriptionProbeTarget {
@@ -135,7 +136,7 @@ func (d *Daemon) subscriptionProbeTargetsLocked(tags []string) []subscriptionPro
 	for _, tag := range tags {
 		sourceID, nodeID, _ := model.ParseManagedTarget(tag)
 		state := d.subscriptions.states[sourceID]
-		target := subscriptionProbeTarget{tag: tag, epoch: state.probeEpoch}
+		target := subscriptionProbeTarget{tag: tag, epoch: state.probeEpoch, report: state.reporting.pending}
 		if !slices.Contains(d.subscriptions.members, tag) {
 			index := slices.IndexFunc(state.snapshot.Nodes, func(node subscription.Node) bool { return node.ID == nodeID })
 			if index == -1 {
@@ -162,6 +163,9 @@ func (d *Daemon) recordSubscriptionProbeLocked(target subscriptionProbeTarget, r
 	}
 	wasHealthy := h.known && h.ok
 	h.record(result.OK, time.Duration(result.Latency)*time.Millisecond, result.Error, now)
+	if pending := target.report; pending != nil && pending == state.reporting.pending && pending.record(nodeID, result, d.subscriptions.now()) {
+		wakeSubscriptionWorker(d.subscriptions.wake)
+	}
 	state.checks.complete(nodeID)
 	d.subscriptions.states[sourceID] = state
 	return wasHealthy != result.OK

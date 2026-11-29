@@ -103,9 +103,10 @@ type Result struct {
 	HWIDFingerprint string `json:"-"`
 	// Transient tells the refresh scheduler to retry with bounded backoff.
 	Transient bool `json:"-"`
-	// ProbeReportURL is the resolved HTTPS report address a provider advertised
-	// with Probe-Report: 1; empty when reporting is not requested.
-	ProbeReportURL string `json:"-"`
+	// A reporting opt-in with no usable HTTPS grant still allows the client to
+	// discover a corrected delivery on its next cycle.
+	ProbeReportRequested bool   `json:"-"`
+	ProbeReportURL       string `json:"-"`
 }
 
 var sourceIDPattern = regexp.MustCompile(`^[a-z0-9_-]{1,64}$`)

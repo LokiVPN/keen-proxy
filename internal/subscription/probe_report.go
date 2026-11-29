@@ -39,23 +39,23 @@ type ProbeReport struct {
 // subscriptions often reject POST; the address must still be HTTPS without
 // userinfo or a fragment, and an IP literal must be public. Host names are
 // checked again on every dial by the report transport.
-func probeReportURL(resp *http.Response) string {
+func probeReportURL(resp *http.Response) *url.URL {
 	raw := strings.TrimSpace(resp.Header.Get("Probe-Report-Url"))
 	if strings.TrimSpace(resp.Header.Get("Probe-Report")) != "1" || raw == "" || resp.Request == nil {
-		return ""
+		return nil
 	}
 	ref, err := url.Parse(raw)
 	if err != nil {
-		return ""
+		return nil
 	}
 	target := resp.Request.URL.ResolveReference(ref)
 	if httpsOrigin(target) == "" || target.Fragment != "" {
-		return ""
+		return nil
 	}
 	if addr, err := netip.ParseAddr(target.Hostname()); err == nil && !publicProbeAddr(addr) {
-		return ""
+		return nil
 	}
-	return target.String()
+	return target
 }
 
 // nonPublicPrefixes are ranges outside netip's predicates that must not
@@ -147,7 +147,7 @@ func (f *Fetcher) SendProbeReport(ctx context.Context, report ProbeReport) (int,
 		}
 	}
 	if len(servers) == 0 {
-		return 0, nil
+		return 0, errors.New("probe manifest has no measured routes")
 	}
 	body, err := json.Marshal(map[string]any{"v": 1, "servers": servers})
 	if err != nil {
@@ -162,6 +162,9 @@ func (f *Fetcher) SendProbeReport(ctx context.Context, report ProbeReport) (int,
 
 // probeExchange returns fixed errors without provider text or the grant URL.
 func probeExchange(ctx context.Context, client *http.Client, method, target string, body []byte, out any) error {
+	if ctx.Err() != nil {
+		return errors.New("probe report request cancelled or expired")
+	}
 	req, err := http.NewRequestWithContext(ctx, method, target, bytes.NewReader(body))
 	if err != nil {
 		return errors.New("invalid probe report URL")
