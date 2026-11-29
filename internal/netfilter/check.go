@@ -9,6 +9,7 @@ import (
 // ExitCode is -1 when the command did not exit normally. Exit code 1 alone
 // does not prove that a rule was removed; Error retains the command's evidence.
 type CheckFailure struct {
+	Family   string `json:"family,omitempty"` // "ipv6" for ip6tables; empty for IPv4
 	Table    string `json:"table"`
 	Chain    string `json:"chain"`
 	Target   string `json:"target"`
@@ -20,13 +21,22 @@ type CheckFailure struct {
 // Check inspects required entry jumps and retains the first command failure.
 // A nil result means every required jump passed at the time it was checked.
 func (f *Firewall) Check(ctx context.Context, p Plan) *CheckFailure {
-	return f.checkJumps(ctx, p.Jumps())
+	for _, fam := range f.families(p) {
+		if failure := f.checkJumps(ctx, fam, fam.plan.Jumps()); failure != nil {
+			return failure
+		}
+	}
+	return nil
 }
 
-func (f *Firewall) checkJumps(ctx context.Context, jumps []Jump) *CheckFailure {
+func (f *Firewall) checkJumps(ctx context.Context, fam family, jumps []Jump) *CheckFailure {
 	for _, j := range jumps {
-		if err := f.Run.Run(ctx, "", f.IPTables, "-w", "-t", j.Table, "-C", j.From, "-j", j.To); err != nil {
-			return failedCheck(ctx, j, err)
+		if err := f.Run.Run(ctx, "", fam.iptables, "-w", "-t", j.Table, "-C", j.From, "-j", j.To); err != nil {
+			failure := failedCheck(ctx, j, err)
+			if fam.plan.v6 {
+				failure.Family = "ipv6"
+			}
+			return failure
 		}
 	}
 	return nil

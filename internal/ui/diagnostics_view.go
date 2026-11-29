@@ -63,13 +63,37 @@ func diagnosticStateRows(status DiagnosticStatus, lang string, text map[string]s
 		processRAM = fmt.Sprintf(text["diag_mib"], diagnosticNumber(float64(process.RSSBytes)/(1<<20), lang))
 	}
 	return []diagnosticRow{
-		core, interception, diagnosticService("DNS", known, status.DNS, text),
+		core, interception, diagnosticIPv6(status, text), diagnosticService("DNS", known, status.DNS, text),
 		{Label: text["diag_config"], Value: applied},
 		{Label: text["diag_geo"], Value: geo},
 		{Label: text["diag_watchdog"], Value: repairs},
 		{Label: text["diag_router"], Value: fmt.Sprintf(text["diag_resources"], routerCPU, routerRAM)},
 		{Label: "KeenProxy", Value: fmt.Sprintf(text["diag_resources"], processCPU, processRAM)},
 	}
+}
+
+// diagnosticIPv6 tells whether IPv6 devices are intercepted and, when the
+// router cannot do it, what to fix. IPv4 interception is unaffected.
+func diagnosticIPv6(status DiagnosticStatus, text map[string]string) diagnosticRow {
+	row := diagnosticRow{Label: "IPv6", Value: diagnosticUnknown}
+	switch status.IPv6 {
+	case "on":
+		row.Chip, row.Value = overviewChip{Label: text["diag_ipv6_on"], Class: "ok"}, ""
+	case "off":
+		row.Value = text["diag_ipv6_off"]
+		if status.IPv6Reason == "default_off" {
+			row.Value = text["diag_ipv6_default_off"]
+		}
+	case "unavailable":
+		// Without routable IPv6 on the LAN nothing bypasses KeenProxy.
+		if !status.IPv6LAN {
+			row.Value = text["diag_ipv6_no_lan"]
+			break
+		}
+		row.Chip = overviewChip{Label: text["diag_ipv6_unavailable"], Class: "warn"}
+		row.Value = cmp.Or(text["diag_ipv6_"+status.IPv6Reason], text["diag_ipv6_no_targets"])
+	}
+	return row
 }
 
 func diagnosticService(label string, known, running bool, text map[string]string) diagnosticRow {

@@ -16,6 +16,7 @@ type routingFixture struct {
 	routes                  []netlink.Route
 	addRouteErr, addRuleErr error
 	calls                   []string
+	families                []int
 }
 
 func (f *routingFixture) RuleListFiltered(int, *netlink.Rule, uint64) ([]netlink.Rule, error) {
@@ -26,8 +27,9 @@ func (f *routingFixture) RouteListFiltered(int, *netlink.Route, uint64) ([]netli
 	return f.routes, nil
 }
 
-func (f *routingFixture) RuleAdd(*netlink.Rule) error {
+func (f *routingFixture) RuleAdd(rule *netlink.Rule) error {
 	f.calls = append(f.calls, "add rule")
+	f.families = append(f.families, rule.Family)
 	return f.addRuleErr
 }
 
@@ -86,5 +88,22 @@ func TestTProxyRouteAcquisitionOnlyReleasesOwnedObjects(t *testing.T) {
 				t.Fatalf("routing changes = %v, want %v", calls, tc.want)
 			}
 		})
+	}
+}
+
+func TestTProxyRouteAcquiresIPv6RuleForIPv6Route(t *testing.T) {
+	p := TProxyRoute{Mark: 0x400, Table: 101, IPv6: true}
+	_, def, _ := net.ParseCIDR("::/0")
+	route := netlink.Route{Dst: def, Table: p.Table, LinkIndex: 1, Family: unix.AF_INET6, Type: unix.RTN_LOCAL, Scope: netlink.SCOPE_HOST}
+	fixture := routingFixture{}
+	release, err := p.acquire(&fixture, &route)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := release(); err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(fixture.families, []int{unix.AF_INET6}) || !slices.Equal(p.families(), []int{unix.AF_INET, unix.AF_INET6}) {
+		t.Fatalf("rule families %v, route families %v", fixture.families, p.families())
 	}
 }

@@ -3,8 +3,13 @@ set -eu
 
 mkdir -p /var/lock
 opkg update
-opkg install iptables-nft iptables-mod-tproxy curl
+opkg install iptables-nft ip6tables-nft iptables-mod-tproxy iptables-mod-extra kmod-ipt-conntrack curl
 iptables --version | grep -F '(nf_tables)'
+# eth0 holds the LAN network, so its IPv6 prefix becomes an IPv6 source too.
+echo 0 >/proc/sys/net/ipv6/conf/all/disable_ipv6
+echo 0 >/proc/sys/net/ipv6/conf/eth0/disable_ipv6
+ip addr add 192.0.2.1/24 dev eth0
+ip addr add fd00:2::1/64 dev eth0
 
 cat >/tmp/config.yaml <<'YAML'
 lan: {interface: eth0}
@@ -43,12 +48,16 @@ assert_active() {
     status=$(api "$base/status")
     printf '%s\n' "$status" | grep -Eq '"mode"[[:space:]]*:[[:space:]]*"'"$1"'"'
     printf '%s\n' "$status" | grep -Eq '"firewall"[[:space:]]*:[[:space:]]*true'
+    printf '%s\n' "$status" | grep -Eq '"ipv6"[[:space:]]*:[[:space:]]*"on"'
 }
 assert_tproxy_rule() {
-    rules=$(iptables -w -t mangle -S PREROUTING)
-    printf '%s\n' "$rules" | grep -Fx -- '-A PREROUTING -j KEENPROXY_UDP'
-    rules=$(iptables -w -t mangle -S KEENPROXY_UDP)
-    printf '%s\n' "$rules" | grep -qF -- ' -j TPROXY '
+    for tool in iptables ip6tables; do
+        rules=$($tool -w -t mangle -S PREROUTING)
+        printf '%s\n' "$rules" | grep -Fx -- '-A PREROUTING -j KEENPROXY_UDP'
+        rules=$($tool -w -t mangle -S KEENPROXY_UDP)
+        printf '%s\n' "$rules" | grep -qF -- ' -j TPROXY '
+    done
+    ip6tables -w -t mangle -S KEENPROXY_UDP | grep -qF -- '-s fd00:2::/64 -i eth0 -p udp -j TPROXY'
 }
 apply() { api -X PUT -H 'Content-Type: application/json' --data-binary "@$1" "$base/config" >/dev/null; }
 
@@ -61,17 +70,22 @@ assert_tproxy_rule
 sed 's/"mode"[[:space:]]*:[[:space:]]*"tproxy"/"mode":"redirect"/' /tmp/tproxy.json >/tmp/redirect.json
 apply /tmp/redirect.json
 assert_active redirect
-rules=$(iptables -w -t mangle -S PREROUTING)
-if printf '%s\n' "$rules" | grep -qFx -- '-A PREROUTING -j KEENPROXY_UDP'; then
-    echo 'REDIRECT left the TPROXY entry jump enabled' >&2
-    exit 1
-fi
+for tool in iptables ip6tables; do
+    rules=$($tool -w -t mangle -S PREROUTING)
+    if printf '%s\n' "$rules" | grep -qFx -- '-A PREROUTING -j KEENPROXY_UDP'; then
+        echo "REDIRECT left the $tool TPROXY entry jump enabled" >&2
+        exit 1
+    fi
+done
 apply /tmp/tproxy.json
 assert_active tproxy
 assert_tproxy_rule
-echo 'OpenWrt: saved TPROXY and TPROXY → REDIRECT → TPROXY passed'
+echo 'OpenWrt: saved TPROXY and TPROXY → REDIRECT → TPROXY passed for IPv4 and IPv6'
 
 kill "$pid"
 wait "$pid"
 pid=
+# update-guard.sh builds its own 192.0.2.0/24 LAN.
+ip addr del 192.0.2.1/24 dev eth0
+ip addr del fd00:2::1/64 dev eth0
 sh /work/update-guard.sh

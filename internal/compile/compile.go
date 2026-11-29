@@ -29,6 +29,16 @@ type Input struct {
 	Config *model.Config
 	// Neighbors maps MAC addresses to ARP/DHCP addresses for clients without static IPs.
 	Neighbors map[string]netip.Addr
+	// IPv6 also intercepts and routes IPv6. The daemon sets it when the
+	// configuration allows IPv6 and the router can intercept it.
+	IPv6 bool
+	// Neighbors6 maps MAC addresses to current global, unique-local and
+	// link-local IPv6 neighbor addresses. A client may have several, such as
+	// privacy addresses; the link-local one matters for its DNS.
+	Neighbors6 map[string][]netip.Addr
+	// Prefixes6 maps a masked network CIDR to the IPv6 prefixes of the router
+	// interface that holds that IPv4 network.
+	Prefixes6 map[netip.Prefix][]netip.Prefix
 	// RuleSetDir holds local rule-set files referenced by the generated configuration.
 	RuleSetDir string
 	// Subscriptions provides already validated node snapshots, keyed by source ID.
@@ -88,6 +98,9 @@ const (
 // noSource keeps empty classes from matching every source.
 const noSource = "255.255.255.255/32"
 
+// linkLocal6 is the IPv6 link-local range every LAN device also uses.
+var linkLocal6 = netip.MustParsePrefix("fe80::/10")
+
 // policy assigns routing behavior to one client or network prefix.
 type policy struct {
 	source netip.Prefix
@@ -103,6 +116,8 @@ type policy struct {
 	// while such groups exist, otherwise empty, so it separates policies
 	// only when a group uses it.
 	vpn string
+	// sources6 are the policy's IPv6 addresses or prefixes, empty without IPv6.
+	sources6 []netip.Prefix
 }
 
 // withVPN records the policy's target for vpn groups when the configuration
@@ -152,7 +167,7 @@ func Compile(in Input) (Output, error) {
 	var sources []netip.Prefix
 	for _, p := range append(append([]policy{}, clients...), networks...) {
 		if p.mode == model.ModeSplit || p.mode == model.ModeFull {
-			sources = append(sources, p.source)
+			sources = append(append(sources, p.source), p.sources6...)
 		}
 	}
 	conns, err := connections(c)
@@ -160,6 +175,14 @@ func Compile(in Input) (Output, error) {
 		return Output{}, err
 	}
 	bypass := netfilter.DefaultBypass()
+	if in.IPv6 {
+		bypass = append(bypass, netfilter.DefaultBypass6()...)
+		// Delegated LAN prefixes are global addresses: traffic between LAN
+		// devices or networks must not enter the tunnel.
+		for _, network := range slices.SortedFunc(maps.Keys(in.Prefixes6), func(a, b netip.Prefix) int { return a.Addr().Compare(b.Addr()) }) {
+			bypass = append(bypass, in.Prefixes6[network]...)
+		}
+	}
 	for _, a := range conns.servers {
 		bypass = append(bypass, netip.PrefixFrom(a, a.BitLen()))
 	}
@@ -184,7 +207,7 @@ func Compile(in Input) (Output, error) {
 	}
 	classes := clientClasses(c, rules)
 	provider := compileProviderRules(c, rules, in.RuleSetDir)
-	sb, err := json.MarshalIndent(singBox(c, in.RuleSetDir, networks, conns, chains, tags, managed, classes, provider), "", "  ")
+	sb, err := json.MarshalIndent(singBox(c, in.RuleSetDir, in.IPv6, networks, conns, chains, tags, managed, classes, provider), "", "  ")
 	if err != nil {
 		return Output{}, err
 	}
@@ -194,6 +217,9 @@ func Compile(in Input) (Output, error) {
 		return Output{}, err
 	}
 	maps.Copy(sets, provider.files)
+	if in.IPv6 {
+		maps.Copy(sets, networkRuleSets(networks))
+	}
 	// The daemon fills the DNS fallback sets with observed answers.
 	dns, _, _ := dnsSets(c, in.ProviderRules)
 	maps.Copy(sets, (&DNSNames{sets: dns}).RuleSets(nil))
@@ -222,6 +248,7 @@ func Compile(in Input) (Output, error) {
 			Sources:           sources,
 			Excluded:          excluded,
 			Bypass:            bypass,
+			IPv6:              in.IPv6,
 		},
 	}, nil
 }
@@ -257,6 +284,11 @@ func policies(in Input, rules *ProviderRules) (clients, networks []policy, exclu
 		p, _ := netip.ParsePrefix(n.CIDR)
 		nets = append(nets, netPol{p.Masked(), n})
 		pol := policy{source: p.Masked(), mode: n.Mode, target: n.Target}
+		if in.IPv6 {
+			// A device may ask the router's link-local address for DNS;
+			// fe80::/10 only matters for DNS, which never leaves the link.
+			pol.sources6 = append([]netip.Prefix{linkLocal6}, in.Prefixes6[p.Masked()]...)
+		}
 		pol.fallback, pol.proxy = splitRoute(n.Default, n.Target, rules)
 		networks = append(networks, withVPN(pol, vpnGroups))
 	}
@@ -278,9 +310,16 @@ func policies(in Input, rules *ProviderRules) (clients, networks []policy, exclu
 		}
 		pol = withVPN(pol, vpnGroups)
 		pol.source = netip.PrefixFrom(ip, ip.BitLen())
+		var ips6 []netip.Addr
+		if in.IPv6 {
+			ips6 = clientIPv6(cl, in.Neighbors6)
+		}
+		for _, a := range ips6 {
+			pol.sources6 = append(pol.sources6, netip.PrefixFrom(a, a.BitLen()))
+		}
 		if pol.mode == model.ModeOff {
 			if network != nil && network.Mode != model.ModeOff {
-				excluded = append(excluded, ip)
+				excluded = append(append(excluded, ip), ips6...)
 				clients = append(clients, pol)
 			}
 			continue
@@ -332,7 +371,7 @@ func (s SplitAddresses) Contains(a netip.Addr) bool {
 		return split
 	}
 	for _, n := range s.networks {
-		if n.source.Contains(a) {
+		if n.source.Contains(a) || slices.ContainsFunc(n.sources6, func(p netip.Prefix) bool { return p.Contains(a) }) {
 			return n.mode == model.ModeSplit
 		}
 	}
@@ -345,11 +384,22 @@ func (s SplitAddresses) Contains(a netip.Addr) bool {
 func splitAddresses(clients, networks []policy) SplitAddresses {
 	s := SplitAddresses{clients: make(map[netip.Addr]bool, len(clients)), networks: networks}
 	for _, p := range clients {
-		a := p.source.Addr()
-		split, seen := s.clients[a]
-		s.clients[a] = p.mode == model.ModeSplit && (split || !seen)
+		for _, source := range append([]netip.Prefix{p.source}, p.sources6...) {
+			a := source.Addr()
+			split, seen := s.clients[a]
+			s.clients[a] = p.mode == model.ModeSplit && (split || !seen)
+		}
 	}
 	return s
+}
+
+// clientIPv6 returns the IPv6 neighbor addresses of a client's MAC address.
+func clientIPv6(cl model.Client, neighbors map[string][]netip.Addr) []netip.Addr {
+	mac, err := net.ParseMAC(cl.MAC)
+	if err != nil {
+		return nil
+	}
+	return neighbors[mac.String()]
 }
 
 // clientIP prefers a configured static address over a normalized MAC neighbor lookup.
@@ -396,11 +446,16 @@ func failover(c *model.Config) ([]FailoverChain, map[string]string) {
 }
 
 // singBox orders global blocks, client policies, and network policies after sniffing.
-func singBox(c *model.Config, ruleSetDir string, networks []policy, conns connOut, chains []FailoverChain, tags map[string]string, managed subscriptionRouting, classes []class, provider providerRouting) obj {
-	inbounds := []obj{{"type": "redirect", "tag": tagTCPIn, "listen": "0.0.0.0", "listen_port": c.Intercept.TCPPort}}
+func singBox(c *model.Config, ruleSetDir string, ipv6 bool, networks []policy, conns connOut, chains []FailoverChain, tags map[string]string, managed subscriptionRouting, classes []class, provider providerRouting) obj {
+	// A dual-stack wildcard accepts both families' REDIRECT and TPROXY targets.
+	listen := "0.0.0.0"
+	if ipv6 {
+		listen = "::"
+	}
+	inbounds := []obj{{"type": "redirect", "tag": tagTCPIn, "listen": listen, "listen_port": c.Intercept.TCPPort}}
 	sniffIn := []string{tagTCPIn}
 	if c.Intercept.Mode == model.InterceptTProxy {
-		inbounds = append(inbounds, obj{"type": "tproxy", "tag": tagUDPIn, "listen": "0.0.0.0", "listen_port": c.Intercept.UDPPort, "network": "udp"})
+		inbounds = append(inbounds, obj{"type": "tproxy", "tag": tagUDPIn, "listen": listen, "listen_port": c.Intercept.UDPPort, "network": "udp"})
 		sniffIn = append(sniffIn, tagUDPIn)
 	}
 
@@ -418,7 +473,12 @@ func singBox(c *model.Config, ruleSetDir string, networks []policy, conns connOu
 	clientSets, clientRules := clientRouting(ruleSetDir, groupSets, tags, classes)
 	ruleSets = append(clientSets, ruleSets...)
 	rules = append(rules, clientRules...)
-	rules = append(rules, sourceRules(networks, groupSets, tags)...)
+	rules = append(rules, sourceRules(networks, groupSets, tags, ipv6)...)
+	if ipv6 {
+		for _, name := range networkSetNames(networks) {
+			ruleSets = append(ruleSets, localRuleSet(name, ruleSetDir))
+		}
+	}
 
 	route := obj{"rules": rules, "final": tagDirect}
 	if len(ruleSets) > 0 {
@@ -637,41 +697,96 @@ func groupRuleSets(groups []model.Group, dir string, provider []groupSet) (sets 
 
 // sourceRules preserves policy order while merging adjacent policies with
 // identical routing behavior.
-func sourceRules(pols []policy, groups []groupSet, tags map[string]string) []obj {
+func sourceRules(pols []policy, groups []groupSet, tags map[string]string, ipv6 bool) []obj {
 	outbound := func(target string) string { return outboundTag(target, tags) }
 	var rules []obj
-	for i := 0; i < len(pols); {
-		j := i + 1
-		for j < len(pols) && pols[j].mode == pols[i].mode && ((pols[i].mode == model.ModeSplit && pols[j].fallback == pols[i].fallback && pols[j].proxy == pols[i].proxy && pols[j].vpn == pols[i].vpn) || (pols[i].mode != model.ModeSplit && pols[j].target == pols[i].target)) {
-			j++
-		}
+	for _, run := range policyRuns(pols) {
+		i := run[0]
 		var src []string
-		for _, p := range pols[i:j] {
+		for _, p := range pols[run[0]:run[1]] {
 			src = append(src, p.source.String())
 		}
 		sort.Strings(src)
+		// The IPv6 prefixes change at runtime, so they live in a rule-set
+		// file next to the configured IPv4 networks.
+		match := obj{"source_ip_cidr": src}
+		if ipv6 {
+			match = obj{"type": "logical", "mode": "or", "rules": []obj{match, {"rule_set": []string{networkSetName(i)}}}}
+		}
+		with := func(fields obj) obj {
+			rule := maps.Clone(match)
+			maps.Copy(rule, fields)
+			return rule
+		}
 		switch pols[i].mode {
 		case model.ModeOff:
-			rules = append(rules, obj{"source_ip_cidr": src, "outbound": tagDirect})
+			rules = append(rules, with(obj{"outbound": tagDirect}))
 		case model.ModeFull:
-			rules = append(rules, obj{"source_ip_cidr": src, "outbound": outbound(pols[i].target)})
+			rules = append(rules, with(obj{"outbound": outbound(pols[i].target)}))
 		case model.ModeSplit:
 			for _, g := range groups {
-				if g.invert || g.dns {
-					// A top-level invert would also negate the source condition.
+				if ipv6 || g.invert || g.dns {
+					// A top-level invert would also negate the source condition,
+					// and a rule_set field would be ORed with the network set.
 					rules = append(rules, g.send(obj{
 						"type": "logical", "mode": "and",
-						"rules": []obj{{"source_ip_cidr": src}, g.match()},
+						"rules": []obj{match, g.match()},
 					}, pols[i], tags))
 					continue
 				}
 				rules = append(rules, g.send(obj{"source_ip_cidr": src, "rule_set": g.tags}, pols[i], tags))
 			}
-			rules = append(rules, obj{"source_ip_cidr": src, "outbound": outbound(pols[i].fallback)})
+			rules = append(rules, with(obj{"outbound": outbound(pols[i].fallback)}))
 		}
-		i = j
 	}
 	return rules
+}
+
+// policyRuns returns [start, end) ranges of adjacent policies with identical
+// routing behavior, which share one rule.
+func policyRuns(pols []policy) [][2]int {
+	var runs [][2]int
+	for i := 0; i < len(pols); {
+		j := i + 1
+		for j < len(pols) && pols[j].mode == pols[i].mode && ((pols[i].mode == model.ModeSplit && pols[j].fallback == pols[i].fallback && pols[j].proxy == pols[i].proxy && pols[j].vpn == pols[i].vpn) || (pols[i].mode != model.ModeSplit && pols[j].target == pols[i].target)) {
+			j++
+		}
+		runs = append(runs, [2]int{i, j})
+		i = j
+	}
+	return runs
+}
+
+// networkSetName names the IPv6 prefix set of the network run starting at i.
+func networkSetName(i int) string { return "network6-" + strconv.Itoa(i) }
+
+func networkSetNames(networks []policy) []string {
+	var names []string
+	for _, run := range policyRuns(networks) {
+		names = append(names, networkSetName(run[0]))
+	}
+	return names
+}
+
+// networkRuleSets fills each network run's IPv6 prefix set; an empty set
+// gets a nonmatching placeholder, like an empty client class.
+func networkRuleSets(networks []policy) map[string][]byte {
+	out := map[string][]byte{}
+	for _, run := range policyRuns(networks) {
+		var src []string
+		for _, p := range networks[run[0]:run[1]] {
+			for _, prefix := range p.sources6 {
+				src = append(src, prefix.String())
+			}
+		}
+		if len(src) == 0 {
+			src = []string{noSource}
+		}
+		sort.Strings(src)
+		raw, _ := json.MarshalIndent(obj{"version": 3, "rules": []obj{{"source_ip_cidr": src}}}, "", "  ")
+		out[networkSetName(run[0])+".json"] = raw
+	}
+	return out
 }
 
 // class is a stable address set of clients that route alike, with the
@@ -779,6 +894,9 @@ func clientRuleSets(clients []policy, classes []class) (map[string][]byte, error
 	for _, p := range clients {
 		cl := clientClass(p)
 		byClass[cl] = append(byClass[cl], p.source.String())
+		for _, a := range p.sources6 {
+			byClass[cl] = append(byClass[cl], a.String())
+		}
 	}
 	out := map[string][]byte{}
 	for _, cl := range classes {

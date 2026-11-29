@@ -39,6 +39,7 @@ type RestoreDiagnostic struct {
 // FirewallCheck is the persisted evidence from the first unsuccessful entry-jump probe.
 // ExitCode is -1 when the command did not exit normally.
 type FirewallCheck struct {
+	Family   string `json:"family,omitempty"` // "ipv6" for ip6tables; empty for IPv4
 	Table    string `json:"table"`
 	Chain    string `json:"chain"`
 	Target   string `json:"target"`
@@ -49,5 +50,9 @@ type FirewallCheck struct {
 
 // String formats the evidence for the human-readable audit details.
 func (f *FirewallCheck) String() string {
-	return fmt.Sprintf("%s/%s -> %s (reason=%s, exit=%d): %s", f.Table, f.Chain, f.Target, f.Reason, f.ExitCode, f.Error)
+	table := f.Table
+	if f.Family != "" {
+		table = f.Family + " " + table
+	}
+	return fmt.Sprintf("%s/%s -> %s (reason=%s, exit=%d): %s", table, f.Chain, f.Target, f.Reason, f.ExitCode, f.Error)
 }

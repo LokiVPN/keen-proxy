@@ -515,3 +515,27 @@ func TestDiagnosticsForbidsViewActions(t *testing.T) {
 		t.Errorf("view ZIP returned HTTP %d, want 403", w.Code)
 	}
 }
+
+func TestDiagnosticsExplainsIPv6Interception(t *testing.T) {
+	for _, tc := range []struct {
+		ipv6, reason string
+		lan          bool
+		want         string
+	}{
+		{"on", "", true, "Intercepted"},
+		{"off", "", true, "intercept.ipv6: off"},
+		{"off", "default_off", true, "intercept.ipv6: on turns it on"},
+		{"unavailable", "no_ip6tables", true, "install ip6tables"},
+		{"unavailable", "no_targets", true, "lacks IPv6 NAT or TPROXY"},
+		{"unavailable", "no_kernel_ipv6", true, "IPv6 is off on the router"},
+		// Without IPv6 on the LAN nothing bypasses KeenProxy: no warning.
+		{"unavailable", "no_ip6tables", false, "The LAN has no IPv6"},
+	} {
+		f := &diagnosticsFixture{state: DiagnosticStatus{Started: time.Now(), Core: true, Firewall: true, DNS: true, IPv6: tc.ipv6, IPv6Reason: tc.reason, IPv6LAN: tc.lan}}
+		w := diagnosticRequest(diagnosticsHandler(f), http.MethodGet, "/diagnostics", "owner", nil)
+		assertContains(t, w.Body.String(), tc.want)
+		if !tc.lan && strings.Contains(w.Body.String(), "Not intercepted") {
+			t.Errorf("%s without LAN IPv6 still warns", tc.reason)
+		}
+	}
+}

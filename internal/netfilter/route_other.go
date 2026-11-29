@@ -9,6 +9,7 @@ import "errors"
 type TProxyRoute struct {
 	Mark  uint32
 	Table int
+	IPv6  bool
 }
 
 var errNotLinux = errors.New("ip rule/route are only available on Linux")

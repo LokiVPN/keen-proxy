@@ -156,7 +156,7 @@ Run `make integration` separately for real DNS/firewall/tunnel tests in disposab
 
 ## Known limits
 
-- IPv4 routing is the current focus. Filtering AAAA responses is not a complete IPv6 leak-prevention policy.
+- IPv6 is intercepted on native OpenWrt (on Keenetic only with `intercept.ipv6: on`) and only where the router has `ip6tables` and the IPv6 matches and targets the rules need; otherwise IPv6 devices bypass KeenProxy and Diagnostics says why. [IPv6](docs/en/network-flow.md#ipv6)
 - A successful periodic HTTP probe proves only that request. It does not certify HTTPS downloads, all destinations, or the actual DNS route.
 - DNS protection depends on the chosen route and failure policy; configuration alone does not prove the absence of DNS leaks.
 - Country data is approximate, and DNS-based routing may be ambiguous on shared/CDN addresses.

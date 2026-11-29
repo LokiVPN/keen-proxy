@@ -3,6 +3,7 @@
 package netfilter
 
 import (
+	"cmp"
 	"errors"
 	"fmt"
 	"net"
@@ -20,11 +21,24 @@ const RulePriority = 10100
 type TProxyRoute struct {
 	Mark  uint32
 	Table int
+	IPv6  bool // also route marked IPv6 packets locally
 }
 
-func (r TProxyRoute) rule() *netlink.Rule {
+// families lists the address families the route covers, IPv4 first.
+func (r TProxyRoute) families() []int {
+	if r.IPv6 {
+		return []int{unix.AF_INET, unix.AF_INET6}
+	}
+	return []int{unix.AF_INET}
+}
+
+func (r TProxyRoute) rule() *netlink.Rule { return r.ruleFor(unix.AF_INET) }
+
+func (r TProxyRoute) route() (*netlink.Route, error) { return r.routeFor(unix.AF_INET) }
+
+func (r TProxyRoute) ruleFor(family int) *netlink.Rule {
 	rule := netlink.NewRule()
-	rule.Family = unix.AF_INET
+	rule.Family = family
 	rule.Mark = r.Mark
 	mask := r.Mark
 	rule.Mask = &mask
@@ -33,29 +47,34 @@ func (r TProxyRoute) rule() *netlink.Rule {
 	return rule
 }
 
-func (r TProxyRoute) route() (*netlink.Route, error) {
+func (r TProxyRoute) routeFor(family int) (*netlink.Route, error) {
 	lo, err := netlink.LinkByName("lo")
 	if err != nil {
 		return nil, fmt.Errorf("lo interface: %w", err)
 	}
 	_, def, _ := net.ParseCIDR("0.0.0.0/0")
+	if family == unix.AF_INET6 {
+		_, def, _ = net.ParseCIDR("::/0")
+	}
 	return &netlink.Route{
-		LinkIndex: lo.Attrs().Index, Dst: def, Table: r.Table,
+		LinkIndex: lo.Attrs().Index, Dst: def, Table: r.Table, Family: family,
 		Type: unix.RTN_LOCAL, Scope: netlink.SCOPE_HOST,
 	}, nil
 }
 
-// Apply installs the policy rule and local route idempotently.
+// Apply installs the policy rules and local routes idempotently.
 func (r TProxyRoute) Apply() error {
-	rt, err := r.route()
-	if err != nil {
-		return err
-	}
-	if err := netlink.RouteReplace(rt); err != nil {
-		return fmt.Errorf("local default route in table %d: %w", r.Table, err)
-	}
-	if err := netlink.RuleAdd(r.rule()); err != nil && !errors.Is(err, unix.EEXIST) {
-		return fmt.Errorf("ip rule fwmark 0x%x: %w", r.Mark, err)
+	for _, family := range r.families() {
+		rt, err := r.routeFor(family)
+		if err != nil {
+			return err
+		}
+		if err := netlink.RouteReplace(rt); err != nil {
+			return fmt.Errorf("local default route in table %d: %w", r.Table, err)
+		}
+		if err := netlink.RuleAdd(r.ruleFor(family)); err != nil && !errors.Is(err, unix.EEXIST) {
+			return fmt.Errorf("ip rule fwmark 0x%x: %w", r.Mark, err)
+		}
 	}
 	return nil
 }
@@ -63,11 +82,26 @@ func (r TProxyRoute) Apply() error {
 // Acquire creates the policy objects without replacing existing routes. Its
 // release function removes only objects created by this acquisition.
 func (r TProxyRoute) Acquire() (release func() error, err error) {
-	rt, err := r.route()
-	if err != nil {
-		return nil, err
+	var releases []func() error
+	releaseAll := func() error {
+		var errs []error
+		for i := len(releases) - 1; i >= 0; i-- {
+			errs = append(errs, releases[i]())
+		}
+		return errors.Join(errs...)
 	}
-	return r.acquire(&netlink.Handle{}, rt)
+	for _, family := range r.families() {
+		rt, err := r.routeFor(family)
+		if err == nil {
+			var release func() error
+			if release, err = r.acquire(&netlink.Handle{}, rt); err == nil {
+				releases = append(releases, release)
+				continue
+			}
+		}
+		return nil, errors.Join(err, releaseAll())
+	}
+	return releaseAll, nil
 }
 
 type routeOps interface {
@@ -80,7 +114,7 @@ type routeOps interface {
 }
 
 func (r TProxyRoute) acquire(ops routeOps, rt *netlink.Route) (func() error, error) {
-	rule := r.rule()
+	rule := r.ruleFor(cmp.Or(rt.Family, unix.AF_INET))
 	borrowRule, err := existingPolicyRule(ops, rule)
 	if err != nil {
 		return nil, fmt.Errorf("ip rule fwmark 0x%x: %w", r.Mark, err)
@@ -122,7 +156,7 @@ func (r TProxyRoute) acquire(ops routeOps, rt *netlink.Route) (func() error, err
 }
 
 func existingPolicyRule(ops routeOps, want *netlink.Rule) (bool, error) {
-	rules, err := ops.RuleListFiltered(unix.AF_INET, want, netlink.RT_FILTER_TABLE|netlink.RT_FILTER_PRIORITY|netlink.RT_FILTER_MARK|netlink.RT_FILTER_MASK)
+	rules, err := ops.RuleListFiltered(want.Family, want, netlink.RT_FILTER_TABLE|netlink.RT_FILTER_PRIORITY|netlink.RT_FILTER_MARK|netlink.RT_FILTER_MASK)
 	if err != nil {
 		return false, err
 	}
@@ -142,12 +176,12 @@ func existingPolicyRule(ops routeOps, want *netlink.Rule) (bool, error) {
 }
 
 func matchingLocalDefault(ops routeOps, want *netlink.Route) (bool, error) {
-	routes, err := ops.RouteListFiltered(unix.AF_INET, &netlink.Route{Table: want.Table}, netlink.RT_FILTER_TABLE)
+	routes, err := ops.RouteListFiltered(cmp.Or(want.Family, unix.AF_INET), &netlink.Route{Table: want.Table}, netlink.RT_FILTER_TABLE)
 	if err != nil {
 		return false, err
 	}
 	for _, rt := range routes {
-		// A dumped IPv4 default can omit RTA_DST entirely.
+		// A dumped default can omit RTA_DST entirely.
 		if (rt.Dst == nil || rt.Dst.String() == want.Dst.String()) &&
 			rt.Type == want.Type && rt.Scope == want.Scope && rt.LinkIndex == want.LinkIndex &&
 			rt.Priority == want.Priority && rt.Tos == want.Tos && len(rt.Gw) == 0 && len(rt.MultiPath) == 0 {
@@ -157,16 +191,19 @@ func matchingLocalDefault(ops routeOps, want *netlink.Route) (bool, error) {
 	return false, nil
 }
 
-// Remove deletes every copy of the policy rule and removes the local route.
+// Remove deletes every copy of the policy rules and removes the local routes.
 func (r TProxyRoute) Remove() error {
-	for netlink.RuleDel(r.rule()) == nil {
+	var errs []error
+	for _, family := range r.families() {
+		for netlink.RuleDel(r.ruleFor(family)) == nil {
+		}
+		rt, err := r.routeFor(family)
+		if err == nil {
+			err = netlink.RouteDel(rt)
+		}
+		if err != nil && !errors.Is(err, unix.ESRCH) {
+			errs = append(errs, err)
+		}
 	}
-	rt, err := r.route()
-	if err != nil {
-		return err
-	}
-	if err := netlink.RouteDel(rt); err != nil && !errors.Is(err, unix.ESRCH) {
-		return err
-	}
-	return nil
+	return errors.Join(errs...)
 }

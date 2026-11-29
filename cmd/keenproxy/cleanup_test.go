@@ -33,8 +33,15 @@ func TestCleanupRemovesEveryOwnedChainEvenWithABrokenConfig(t *testing.T) {
 	}
 	runner := &recordingRunner{}
 	var log bytes.Buffer
-	cleanupInterception(config, &netfilter.Firewall{Run: runner, IPTables: "iptables", Restore: "iptables-restore"}, &log)
+	kernel := filepath.Join(t.TempDir(), "if_inet6")
+	if err := os.WriteFile(kernel, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cleanupInterception(config, &netfilter.Firewall{Run: runner, IPTables: "iptables", Restore: "iptables-restore",
+		IP6Tables: "ip6tables", Restore6: "ip6tables-restore", KernelIPv6: kernel}, &log)
 	for _, want := range []string{
+		"ip6tables -w -t nat -X KEENPROXY_TCP",
+		"ip6tables -w -t mangle -X KEENPROXY_UDP",
 		"iptables -w -t nat -D PREROUTING -j KEENPROXY_DNS",
 		"iptables -w -t nat -X KEENPROXY_TCP",
 		"iptables -w -t mangle -X KEENPROXY_UDP",

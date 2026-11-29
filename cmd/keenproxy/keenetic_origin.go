@@ -10,6 +10,13 @@ func isKeenetic() bool {
 	return err == nil
 }
 
+// isOpenWrt reports a native OpenWrt system, where IPv6 interception is on
+// by default. KeeneticOS has no /etc/openwrt_release.
+func isOpenWrt() bool {
+	_, err := os.Stat("/etc/openwrt_release")
+	return err == nil
+}
+
 // keeneticOrigin chooses the local KeeneticOS HTTP origin for browser sign-in.
 // An explicit flag wins and "off" disables sign-in. Otherwise a Keenetic system
 // derives the origin from lanAddress, the address -url prints, and any other
