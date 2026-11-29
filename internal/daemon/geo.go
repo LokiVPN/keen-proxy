@@ -97,7 +97,8 @@ func (d *Daemon) reloadGeoLocked(cfg *model.Config) {
 		} else {
 			members = append(members, geoip.Member{ID: db.ID, DB: g})
 		}
-		d.log.Info("IP database loaded", "id", db.ID, "built", g.Built.Format("2006-01-02"), "type", g.Type)
+		built, databaseType := g.BuildMetadata()
+		d.log.Info("IP database loaded", "id", db.ID, "built", built.Format(time.DateOnly), "type", databaseType)
 	}
 	d.geo.set.Close()
 	d.geo.cats.Close()
@@ -389,7 +390,8 @@ func (d *Daemon) geoInfoLocked() GeoInfo {
 	members := d.geo.set.Members()
 	info.Active, info.Categories = len(members), d.geo.cats.Len()
 	if len(members) > 0 {
-		info.Loaded, info.Built, info.Type = true, members[0].DB.Built.Format("2006-01-02"), members[0].DB.Type
+		built, databaseType := members[0].DB.BuildMetadata()
+		info.Loaded, info.Built, info.Type = true, built.Format(time.DateOnly), databaseType
 	} else if len(errs) == 0 {
 		errs = append(errs, "no enabled country databases")
 	}

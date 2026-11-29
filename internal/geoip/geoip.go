@@ -23,9 +23,7 @@ type record struct {
 
 // DB wraps an open country MMDB and exposes its build metadata.
 type DB struct {
-	r     *maxminddb.Reader
-	Built time.Time
-	Type  string
+	r *maxminddb.Reader
 }
 
 // Open maps a country database; callers must close it when no longer needed.
@@ -34,7 +32,12 @@ func Open(path string) (*DB, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &DB{r: r, Built: time.Unix(int64(r.Metadata.BuildEpoch), 0), Type: r.Metadata.DatabaseType}, nil
+	return &DB{r: r}, nil
+}
+
+// BuildMetadata returns the build timestamp and database type recorded in the MMDB file.
+func (db *DB) BuildMetadata() (time.Time, string) {
+	return time.Unix(int64(db.r.Metadata.BuildEpoch), 0), db.r.Metadata.DatabaseType
 }
 
 // Close releases the underlying MMDB reader.
