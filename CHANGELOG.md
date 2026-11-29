@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Answer LAN names (`nas`, `nas.lan`, `home.arpa`, the OpenWrt dnsmasq domain) and reverse lookups of private addresses only through the router's system resolver, on every DNS route, directly rather than through a DNS connection. They used to go to public resolvers and fail with NXDOMAIN for intercepted devices.
+- OpenWrt: name devices from dnsmasq leases and LuCI host hints.
 - OpenWrt: the native service sets the Go memory limit to half of physical RAM, between 128 and 768 MiB, instead of 768 MiB on every router. `system.memory_limit_mib` still overrides it.
 - OpenWrt: the bootstrap downloads with the stock `uclient-fetch`, which verifies certificates, when `curl` is missing, keeps the rollback copy as a hard link so an update needs space only for the new binary, and reports a full overlay instead of a bare download error.
 - OpenWrt: the bootstrap prints the SSH tunnel command (or the LuCI page once installed) instead of a LAN URL that answers 403, and no longer prints `//etc/...` paths.

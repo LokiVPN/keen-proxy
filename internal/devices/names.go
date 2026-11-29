@@ -156,7 +156,7 @@ func (r NameResolver) addReverseNames(ctx context.Context, out map[string]Name, 
 	}
 }
 
-// LocalNames uses the router's local RCI, CLI, and loopback DNS listeners.
+// LocalNames uses the router's RCI, CLI or OpenWrt lease sources and loopback DNS.
 func LocalNames(ctx context.Context, neighbors map[string]netip.Addr) map[string]Name {
 	return NewNameLookup()(ctx, neighbors)
 }
@@ -164,8 +164,14 @@ func LocalNames(ctx context.Context, neighbors map[string]netip.Addr) map[string
 // NewNameLookup owns a cursor for one serial background discovery worker.
 func NewNameLookup() func(context.Context, map[string]netip.Addr) map[string]Name {
 	next := 0
-	resolver := NameResolver{Hotspot: keeneticHotspot, Leases: keeneticLeases, Reverse: localPTR, Next: &next}
+	resolver := NameResolver{Hotspot: keeneticHotspot, Leases: routerLeases, Reverse: localPTR, Next: &next}
 	return resolver.Lookup
+}
+
+// Each source is absent on the other platform: Keenetic has ndmc, OpenWrt
+// has dnsmasq leases and ubus.
+func routerLeases(ctx context.Context) []LeaseName {
+	return append(keeneticLeases(ctx), openwrtLeases(ctx)...)
 }
 
 // CLI absence or unsupported output leaves discovery available through local DNS.
