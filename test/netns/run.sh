@@ -298,7 +298,13 @@ done
 iptables -t nat -C PREROUTING -j KEENPROXY_TCP 2>/dev/null || fail "watchdog did not restore the removed jump"
 ip netns exec client curl -s -m 5 -o /dev/null http://198.51.100.3/ || fail "HTTP after recovery"
 ok "watchdog restored the removed jump and HTTP works again"
-curl -s -m 5 -H "Authorization: Bearer $TOKEN" "http://127.0.0.1:8086/api/journal/audit?actor=watchdog" | grep -q 'Interception rules restored' || fail "watchdog audit record is missing"
+# The watchdog records the repair after verifying both families, which can
+# finish after the restored IPv4 jump already carries traffic.
+watchdog_audited() {
+	curl -s -m 5 -H "Authorization: Bearer $TOKEN" "http://127.0.0.1:8086/api/journal/audit?actor=watchdog" | grep -q 'Interception rules restored'
+}
+for i in $(seq 1 25); do watchdog_audited && break; sleep 0.2; done
+watchdog_audited || fail "watchdog audit record is missing"
 # A direct connection to a closed port must produce an engine error record.
 ip netns exec client curl -s -m 3 -o /dev/null http://198.51.100.3:81/ || true
 SYS=""
