@@ -30,7 +30,7 @@ To give another LuCI user read-only access, list `luci-app-keenproxy` under `rea
 
 If the page reports that KeenProxy is not running, start the service with `/etc/init.d/keenproxy start` and reload the page. LuCI talks to the service through a private socket, `/var/run/keenproxy/luci/relay.sock`, so it does not depend on `api.listen` (default `0.0.0.0:8086`). Without LuCI, use [SSH tunnel access](#ssh-tunnel).
 
-The LuCI files come with the `luci-app-keenproxy` package; until it is published, [install the LuCI files by hand](getting-started.md#install-luci-files).
+The LuCI files come with the [`luci-app-keenproxy` package](getting-started.md#openwrt-packages); after a bootstrap installation, [install the LuCI files by hand](getting-started.md#install-luci-files).
 
 <a name="first-run"></a>
 

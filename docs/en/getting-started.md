@@ -17,8 +17,8 @@ Keep SSH/LAN recovery access, back up the configuration, and stop competing DNS/
 Install CA certificates and compatible iptables tools using the package manager for your firmware (`opkg` or `apk`). Package names vary by release; common choices include `ca-bundle` and `iptables-nft`. The bootstrap downloads with `curl` when it is installed and otherwise with the stock `uclient-fetch`, which verifies the server certificate. It never falls back to other `wget` implementations, which may skip certificate checks; Entware still requires `curl`. On OpenWrt 24.10 and 25.12, which enable IPv6 forwarding by default, these packages were sufficient in testing:
 
 ```sh
-opkg update && opkg install iptables-nft ip6tables-nft iptables-mod-tproxy iptables-mod-nat-extra  # 24.10
-apk update && apk add iptables-nft ip6tables-nft iptables-mod-tproxy iptables-mod-nat-extra       # 25.12
+opkg update && opkg install iptables-nft ip6tables-nft iptables-mod-tproxy iptables-mod-nat-extra iptables-mod-extra kmod-ipt-conntrack  # 24.10
+apk update && apk add iptables-nft ip6tables-nft iptables-mod-tproxy iptables-mod-nat-extra iptables-mod-extra kmod-ipt-conntrack       # 25.12
 ``` REDIRECT needs NAT support; UDP TPROXY additionally needs matching TPROXY/mangle modules. Installing a package does not prove its compatibility with your firmware.
 
 Check the native environment before installation:
@@ -53,6 +53,22 @@ keenproxy --url -config /etc/keenproxy/config.yaml
 
 Use the same bootstrap command to update. Append `-s -- --version vX.Y.Z --lite` to `/bin/sh` to choose a release/variant; append `-s -- --uninstall` to stop and disable the native service and remove its binary/init script while retaining settings. Panel updates and scheduling work as described below.
 
+
+### Install from ipk or apk packages { #openwrt-packages }
+
+Releases also publish OpenWrt packages; there is no package feed. Download the package for your CPU and, for the web pages in LuCI, `luci-app-keenproxy`, then check them against `SHA256SUMS` from the same release. Choose `arm64` for `aarch64`, `amd64` for `x86_64`, `mipsle` for little-endian MIPS (`mipsel_*` packages) and `armv5` for any 32-bit ARM. `keenproxy-lite` is the smaller lite build.
+
+```sh
+# OpenWrt 24.10 (opkg)
+opkg update
+opkg install ./keenproxy_X.Y.Z_arm64.ipk ./luci-app-keenproxy_X.Y.Z_all.ipk
+# OpenWrt 25.12 (apk): the packages are checked by SHA256SUMS, not signed
+apk update
+apk add --allow-untrusted ./keenproxy_X.Y.Z_arm64.apk ./luci-app-keenproxy_X.Y.Z_all.apk
+```
+
+The package manager installs the firewall dependencies (`iptables-nft`, `ip6tables-nft`, `iptables-mod-tproxy`, `iptables-mod-nat-extra`, `iptables-mod-extra`, `kmod-ipt-conntrack`, `ca-bundle`). The package installs the same binary and procd service as the bootstrap, creates the starter configuration when none exists, records the release for panel updates, and enables and starts the service. A package for another CPU refuses to install. Update with the bootstrap or the panel as usual; the package manager then still lists the installed package version, not the running release. Removing the package (`opkg remove` or `apk del`) stops and disables the service and keeps `/etc/keenproxy/`.
+
 OpenWrt uses [SSH tunnel access](user-guide.md#ssh-tunnel) for the management pages; the bootstrap prints the matching `ssh -L` command instead of a LAN address. Once the tunnel is open, follow [First configuration](#first-configuration).
 
 Native release transactions require the checksummed `keenproxy.openwrt` asset. Older releases without it are not valid native installation or rollback targets; rejection leaves the running version unchanged. Release records and update preferences live persistently under `/usr/share/keenproxy/`; rule sets, logs, and derived state under `/var/lib/keenproxy/` are normally volatile on OpenWrt.
@@ -61,7 +77,7 @@ Automatic detection preserves an existing managed Entware installation rather th
 
 ### Install the LuCI files { #install-luci-files }
 
-Until the `luci-app-keenproxy` package is published with the release assets, install its files from the source tag of the KeenProxy release you run (`vX.Y.Z` below). The service must come from a release that includes LuCI support. Run on the router:
+The `luci-app-keenproxy` package above installs these files together with the daemon package. After a bootstrap installation, which installs no packages, copy them from the source tag of the KeenProxy release you run (`vX.Y.Z` below). The service must come from a release that includes LuCI support. Run on the router:
 
 ```sh
 # OpenWrt 24.10 (opkg)
@@ -81,7 +97,7 @@ uclient-fetch -qO /usr/share/ucode/luci/template/keenproxy.ut "$src/ucode/templa
 rm -f /tmp/luci-indexcache* && /etc/init.d/rpcd reload && /etc/init.d/keenproxy restart
 ```
 
-Remove the same four files to uninstall them. A later package replaces them.
+Remove the same four files to uninstall them.
 ## Prepare the router
 
 ### Hardware and firmware

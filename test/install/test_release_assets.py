@@ -38,8 +38,8 @@ class ReleaseDispatchTest(unittest.TestCase):
 @unittest.skipUnless(sys.platform == 'linux', 'release packaging requires GNU tar')
 class ReleaseAssetsTest(unittest.TestCase):
     def test_existing_release_retry_preserves_platform_asset_boundary(self):
-        for native in (False, True):
-            with self.subTest(native=native), tempfile.TemporaryDirectory() as tmp:
+        for native, packaged in ((False, False), (True, False), (True, True)):
+            with self.subTest(native=native, packaged=packaged), tempfile.TemporaryDirectory() as tmp:
                 root = Path(tmp)
                 tools = root / 'tools'
                 dist = root / 'dist'
@@ -52,6 +52,13 @@ class ReleaseAssetsTest(unittest.TestCase):
                     (tools / name).write_text('fixture controller\n')
                 if native:
                     (tools / 'keenproxy.openwrt').write_text('native controller\n')
+                packages = set()
+                if packaged:
+                    # The Docker package builder is an external boundary here.
+                    packages = {'keenproxy_1.2.3_arm64.ipk', 'keenproxy_1.2.3_arm64.apk'}
+                    (tools / 'openwrt').mkdir()
+                    (tools / 'openwrt/package.sh').write_text(
+                        '[ "$1" = v1.2.3 ]\n' + ''.join(f'printf pkg > dist/{name}\n' for name in packages))
                 else:
                     # An old source tag must not publish a stale native output.
                     (dist / 'keenproxy.openwrt').write_text('stale output\n')
@@ -103,6 +110,7 @@ gh() {
                                        'keenproxy-notices.tar.gz', 'BUILD_INFO.txt'}
                 if native:
                     expected.add('keenproxy.openwrt')
+                expected |= packages
                 self.assertEqual(set(checksums), expected)
                 uploaded = {Path(line).name for line in (root / 'uploaded').read_text().splitlines()}
                 self.assertEqual(uploaded, expected | {'SHA256SUMS'})
