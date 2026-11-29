@@ -29,7 +29,8 @@ class ScenarioTests(unittest.TestCase):
         self.assertFalse(sampler.thread.is_alive())
         self.assertTrue(rows)
         self.assertEqual(rows[0]["stage"], "reconfiguration")
-        self.assertEqual(scenario.phase_metrics(rows)["peak_rss_bytes"], 2097152)
+        settled = {"rss_bytes": 1048576, "anon_bytes": 524288}
+        self.assertEqual(scenario.phase_metrics(rows + [settled])["peak_rss_bytes"], 2097152)
 
     def test_sampler_read_error_fails_and_cleanup_still_joins(self):
         attempted = threading.Event()
@@ -105,6 +106,14 @@ class ScenarioTests(unittest.TestCase):
         self.assertEqual(scenario.phase_metrics(samples), {"rss_bytes": 200, "anon_bytes": 100, "peak_rss_bytes": 300})
         with self.assertRaises(scenario.ScenarioError):
             scenario.phase_metrics([])
+
+    def test_reconfiguration_samples_raise_peak_but_not_settled_median(self):
+        apply = [{"rss_bytes": n, "anon_bytes": n // 2, "stage": "reconfiguration"} for n in (50, 60, 900)]
+        settled = [{"rss_bytes": n, "anon_bytes": n // 2} for n in (100, 110)]
+        self.assertEqual(scenario.phase_metrics(apply + settled),
+                         {"rss_bytes": 105, "anon_bytes": 52, "peak_rss_bytes": 900})
+        with self.assertRaises(scenario.ScenarioError):
+            scenario.phase_metrics(apply)
 
     def test_traffic_requires_both_protocols_and_tunnels(self):
         evidence = {"tcp_bytes": {"wg1": 10, "wg2": 20}, "udp_bytes": {"wg1": 30, "wg2": 40}, "errors": [], "connected": 32}

@@ -99,9 +99,9 @@ class MemoryCompareTest(unittest.TestCase):
 
     def write_pair(self, baseline_phases, candidate_phases=None, awg_phases=None,
                    candidate_for_run=None, awg_kwargs=None):
-        """Write three WireGuard pairs and the required candidate AmneziaWG run."""
+        """Write seven WireGuard pairs and the required candidate AmneziaWG run."""
         cand = None
-        for run in (1, 2, 3):
+        for run in compare.WG_RUNS:
             base = baseline_phases(run) if callable(baseline_phases) else baseline_phases
             if candidate_for_run is not None:
                 cand = candidate_for_run(run)
@@ -548,7 +548,7 @@ class MemoryCompareTest(unittest.TestCase):
         over = 40_000_000 + ABSOLUTE + 1
 
         def candidate_run(run):
-            if run < 3:
+            if run <= 4:
                 return uniform(40_000_000)
             return uniform(over)
 

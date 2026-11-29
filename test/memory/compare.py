@@ -4,7 +4,7 @@
 Usage:
     python3 test/memory/compare.py --baseline DIR --candidate DIR --output FILE
 
-Reads baseline/wireguard-{1,2,3}.json, candidate/wireguard-{1,2,3}.json, and
+Reads baseline/wireguard-{1..7}.json, candidate/wireguard-{1..7}.json, and
 the required candidate/amneziawg-1.json. Identity fields must match the
 directory role and filename. Any other JSON input fails closed. Non-JSON
 files are ignored so a runner can keep logs beside the results.
@@ -52,7 +52,7 @@ import tempfile
 
 PHASES = ('idle', 'loaded', 'drained', 'reapplied')
 METRICS = ('rss_bytes', 'anon_bytes', 'peak_rss_bytes')
-WG_RUNS = (1, 2, 3)
+WG_RUNS = (1, 2, 3, 4, 5, 6, 7)
 WG_NAMES = tuple('wireguard-%d.json' % run for run in WG_RUNS)
 AWG_NAME = 'amneziawg-1.json'
 CANDIDATE_NAMES = WG_NAMES + (AWG_NAME,)
@@ -427,7 +427,7 @@ def read_variant(directory, role, names, variant, errors):
 
 
 def median(values):
-    """Return the middle value. Callers pass the three paired runs."""
+    """Return the middle value. Callers pass the seven paired runs."""
     return sorted(values)[len(values) // 2]
 
 
@@ -494,7 +494,7 @@ def awg_section(doc):
 
 
 def wireguard_ready(baseline, candidate):
-    """Return whether all six WireGuard runs survived validation."""
+    """Return whether all fourteen WireGuard runs survived validation."""
     return all(name in baseline and name in candidate for name in WG_NAMES)
 
 
