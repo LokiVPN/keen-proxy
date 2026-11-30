@@ -198,6 +198,14 @@ ip netns exec client curl -s -m 5 -o /dev/null -H 'Host: steam.test' http://198.
 grep -q '^198.51.100.1 ' /tmp/steam.log || { cat /tmp/steam.log; fail "Steam must connect directly (server sees the router)"; }
 ip netns exec client curl -s -m 5 -o /dev/null http://198.51.100.4/ || { cat /tmp/keenproxy.log; fail "Finnish address without a domain"; }
 grep -q 'inbound/shadowsocks.*198.51.100.4' /tmp/sbserver.log || { cat /tmp/sbserver.log; fail "Finnish address without a domain must use Shadowsocks"; }
+# Router-originated traffic, such as subscription downloads and probe reports,
+# stays outside interception: the same address that a client reaches through
+# Shadowsocks is fetched directly from the router namespace.
+tunneled=$(grep -c 'inbound/shadowsocks.*198.51.100.4' /tmp/sbserver.log)
+curl -s -m 5 -o /dev/null http://198.51.100.4/ || fail "router HTTP to a WAN site"
+sleep 0.5
+[ "$(grep -c 'inbound/shadowsocks.*198.51.100.4' /tmp/sbserver.log)" = "$tunneled" ] || { cat /tmp/sbserver.log; fail "router-originated HTTP entered the tunnel"; }
+ok "router-originated HTTP bypasses interception (probe reports leave directly)"
 ok "outside-Russia tunnel with Steam direct: steam.test used direct, the same IP without a domain used Shadowsocks"
 
 # --- The live tracker must account for bytes on each selected outbound

@@ -88,6 +88,10 @@ var errProbeAddress = errors.New("probe report address is not public")
 // newProbeTransport dials only public addresses. The check runs on the
 // address actually dialed, after DNS resolution, so a rebinding name cannot
 // reach the router or LAN. It never uses a proxy, which would dial instead.
+// Its sockets belong to the router itself, so they leave through the system
+// routing table and never pass through sing-box: KeenProxy intercepts only
+// packets arriving on the LAN interface (PREROUTING, INPUT and FORWARD with
+// -i <lan>), never OUTPUT, and sing-box has no TUN inbound or routes.
 func newProbeTransport() http.RoundTripper {
 	dialer := &net.Dialer{Timeout: 5 * time.Second, Control: func(_, address string, _ syscall.RawConn) error {
 		addr, err := netip.ParseAddrPort(address)
@@ -149,7 +153,14 @@ func (f *Fetcher) SendProbeReport(ctx context.Context, report ProbeReport) (int,
 	if len(servers) == 0 {
 		return 0, errors.New("probe manifest has no measured routes")
 	}
-	body, err := json.Marshal(map[string]any{"v": 1, "servers": servers})
+	payload := map[string]any{"v": 1, "servers": servers}
+	if f.probeDirect {
+		// The exchange used the direct transport, so PasarGuard may attribute
+		// the request's source address to the client network. Unknown
+		// transports omit both fields rather than claim a direct path.
+		payload["vpn"], payload["direct_checked"] = false, true
+	}
+	body, err := json.Marshal(payload)
 	if err != nil {
 		return 0, err
 	}
