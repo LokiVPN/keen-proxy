@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+## 0.15.0
+
+This release lets the provider attribute Probe-Report availability results to the network of the client's internet connection. It keeps configuration schema 4. [0.15.0 release notes](docs/en/releases/0.15.0.md)
+
 - Mark Probe-Report bodies with `vpn: false` and `direct_checked: true`, so PasarGuard can attribute the country, region and network of the client's internet connection. The router sends reports itself through its own internet route, outside interception and KeenProxy's VPN connections; a network test now checks that router traffic bypasses interception.
 
 ## 0.14.0
