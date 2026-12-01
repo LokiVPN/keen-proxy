@@ -116,7 +116,7 @@ type Daemon struct {
 	planGuard    *netfilter.Plan // desired protection until a replacement plan is verified
 	neighbors    map[string]netip.Addr
 	addrs6       addresses6 // IPv6 neighbors and LAN prefixes while IPv6 is intercepted
-	ipv6Probe    map[model.InterceptMode]error
+	ipv6Probe    map[model.InterceptMode]ipv6Probe
 	ipv6Failed   bool // the IPv6 rule failure was logged
 	deviceNames  map[string]cachedDeviceName
 	started      time.Time
@@ -855,7 +855,7 @@ func (d *Daemon) applyLocked(ctx context.Context, cfg *model.Config) error {
 	}
 
 	newRoute := netfilter.TProxyRoute{Mark: cfg.Intercept.FWMark, Table: cfg.Intercept.RouteTable, IPv6: out.Plan.IPv6}
-	wantRoute := cfg.Intercept.Mode == model.InterceptTProxy
+	wantRoute := cfg.Intercept.Mode == model.InterceptTProxy || out.Plan.TProxy6
 	if d.routeOn && (!wantRoute || newRoute != d.route) {
 		d.removeRouteLocked()
 	}
@@ -875,7 +875,7 @@ func (d *Daemon) applyLocked(ctx context.Context, cfg *model.Config) error {
 
 	// Mode changes retire the old prerouting chains. Keep recovery drops
 	// attached until the replacement can take over.
-	if hadPlan && (d.plan.Mode != out.Plan.Mode || d.plan.IPv6 != out.Plan.IPv6) {
+	if hadPlan && (d.plan.Mode != out.Plan.Mode || d.plan.IPv6 != out.Plan.IPv6 || d.plan.TProxy6 != out.Plan.TProxy6) {
 		d.removeFirewall(d.planGuard != nil)
 	}
 	d.setFirewallPlan(out.Plan)
@@ -1099,7 +1099,7 @@ func (d *Daemon) runtimeCompileInputLocked(cfg *model.Config) compile.Input {
 	state, _ := d.ipv6State(cfg)
 	return compile.Input{
 		Config: cfg, Neighbors: d.neighbors, RuleSetDir: d.opt.RuleSetDir,
-		IPv6: state == IPv6On, Neighbors6: d.addrs6.neighbors, Prefixes6: d.addrs6.prefixes,
+		IPv6: state == IPv6On, IPv6TProxy: d.ipv6TProxy(cfg), Neighbors6: d.addrs6.neighbors, Prefixes6: d.addrs6.prefixes,
 		Subscriptions: d.subscriptionCompileInputLocked(),
 		ProviderRules: d.providerRulesLocked(),
 	}

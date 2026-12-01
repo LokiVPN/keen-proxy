@@ -2,6 +2,7 @@ package daemon
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"net/netip"
 	"os"
@@ -171,5 +172,35 @@ func TestIPv6RuleFailureKeepsIPv4AndTurnsIPv6Off(t *testing.T) {
 	}
 	if out := compileForTest(t, d); out.Plan.IPv6 {
 		t.Error("the next compilation still plans IPv6")
+	}
+}
+
+// keeneticRunner rejects the ip6tables nat table, as KeeneticOS does.
+type keeneticRunner struct{ ip6Runner }
+
+func (r *keeneticRunner) Run(ctx context.Context, input string, name string, args ...string) error {
+	if strings.HasPrefix(name, "ip6tables") && (strings.Contains(input, "*nat") || slices.Contains(args, "nat")) {
+		return errors.New("can't initialize ip6tables table `nat': Table does not exist")
+	}
+	return r.ip6Runner.Run(ctx, input, name, args...)
+}
+
+func TestIPv6WithoutNATUsesTProxy(t *testing.T) {
+	d := ipv6Daemon(t, &keeneticRunner{}, "ip6tables")
+	d.opt.OpenWrt = false
+	d.cfg.Intercept.IPv6 = model.IPv6On
+	out := compileForTest(t, d)
+	if state, _ := d.ipv6State(d.cfg); state != IPv6On || !out.Plan.IPv6 || !out.Plan.TProxy6 {
+		t.Fatalf("state %q, plan IPv6 %v TProxy6 %v", state, out.Plan.IPv6, out.Plan.TProxy6)
+	}
+	// IPv6 TCP needs a TPROXY inbound that also accepts TCP, even in redirect mode.
+	var sb struct {
+		Inbounds []map[string]any `json:"inbounds"`
+	}
+	if err := json.Unmarshal(out.SingBox, &sb); err != nil {
+		t.Fatal(err)
+	}
+	if !slices.ContainsFunc(sb.Inbounds, func(in map[string]any) bool { return in["type"] == "tproxy" && in["network"] == nil }) {
+		t.Errorf("no TCP+UDP TPROXY inbound: %v", sb.Inbounds)
 	}
 }

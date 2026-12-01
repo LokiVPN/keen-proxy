@@ -41,8 +41,6 @@ const (
 
 // ipv6State reports whether cfg intercepts IPv6 and, when it cannot, why
 // (one of the IPv6No* reasons; the log keeps the command error).
-// The probe result is cached per interception mode for the daemon's life:
-// kernel modules and ip6tables do not appear while the router runs.
 func (d *Daemon) ipv6State(cfg *model.Config) (state, reason string) {
 	switch cfg.Intercept.IPv6 {
 	case model.IPv6Off:
@@ -60,22 +58,7 @@ func (d *Daemon) ipv6State(cfg *model.Config) (state, reason string) {
 		}
 		return IPv6Unavailable, IPv6NoTargets
 	}
-	mode := cfg.Intercept.Mode
-	err, probed := d.ipv6Probe[mode]
-	if !probed {
-		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-		err = d.opt.Firewall.ProbeIPv6(ctx, mode)
-		cancel()
-		if d.ipv6Probe == nil {
-			d.ipv6Probe = map[model.InterceptMode]error{}
-		}
-		d.ipv6Probe[mode] = err
-		// Routers without ip6tables are common; Status reports that state.
-		// A router whose ip6tables cannot load the targets is worth a warning.
-		if err != nil && !errors.Is(err, netfilter.ErrNoIP6Tables) {
-			d.log.Warn("IPv6 interception unavailable; IPv4 interception continues", "err", err)
-		}
-	}
+	err := d.probeIPv6(cfg.Intercept.Mode).err
 	switch {
 	case errors.Is(err, netfilter.ErrNoIP6Tables):
 		return IPv6Unavailable, IPv6NoTools
@@ -85,6 +68,44 @@ func (d *Daemon) ipv6State(cfg *model.Config) (state, reason string) {
 		return IPv6Unavailable, IPv6NoTargets
 	}
 	return IPv6On, ""
+}
+
+// ipv6Probe is a cached ProbeIPv6 result.
+type ipv6Probe struct {
+	tproxy bool
+	err    error
+}
+
+// ipv6TProxy reports that cfg intercepts IPv6 through TPROXY because the
+// router has no ip6tables nat table.
+func (d *Daemon) ipv6TProxy(cfg *model.Config) bool {
+	state, _ := d.ipv6State(cfg)
+	return state == IPv6On && d.probeIPv6(cfg.Intercept.Mode).tproxy
+}
+
+// probeIPv6 runs ProbeIPv6 once per interception mode for the daemon's life:
+// kernel modules and ip6tables do not appear while the router runs.
+func (d *Daemon) probeIPv6(mode model.InterceptMode) ipv6Probe {
+	result, probed := d.ipv6Probe[mode]
+	if !probed {
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		result.tproxy, result.err = d.opt.Firewall.ProbeIPv6(ctx, mode)
+		cancel()
+		if d.ipv6Probe == nil {
+			d.ipv6Probe = map[model.InterceptMode]ipv6Probe{}
+		}
+		d.ipv6Probe[mode] = result
+		err := result.err
+		// Routers without ip6tables are common; Status reports that state.
+		// A router whose ip6tables cannot load the targets is worth a warning.
+		if err != nil && !errors.Is(err, netfilter.ErrNoIP6Tables) {
+			d.log.Warn("IPv6 interception unavailable; IPv4 interception continues", "err", err)
+		}
+		if result.tproxy {
+			d.log.Info("ip6tables has no nat table; IPv6 TCP and DNS are intercepted with TPROXY")
+		}
+	}
+	return result
 }
 
 // readAddresses6 snapshots IPv6 neighbors and LAN prefixes when cfg

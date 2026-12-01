@@ -18,7 +18,7 @@ Check the saved group or provider rule, then resolve the domain from the affecte
 
 - **Off by default**: on Keenetic, IPv6 interception is off until it is tested on hardware; set `intercept.ipv6: on` to try it.
 - **Install ip6tables**: on OpenWrt install `ip6tables-nft` (with `iptables-mod-tproxy`, `iptables-mod-nat-extra`, `iptables-mod-extra` and `kmod-ipt-conntrack` for TPROXY, REDIRECT, the router-address bypass and the guards); on Entware install the package that provides `/opt/sbin/ip6tables` and `ip6tables-restore`. Restart the service: KeenProxy checks IPv6 support at startup.
-- **Missing IPv6 NAT or TPROXY**: the firmware lacks an IPv6 match or target the rules need. On KeeneticOS this depends on the installed firmware components. Until they are available, turn IPv6 off for LAN devices in the router or accept that IPv6 bypasses KeenProxy.
+- **Missing IPv6 NAT or TPROXY**: neither the `nat` rules nor the TPROXY-only rules for `mangle` could be loaded. KeenProxy needs no IPv6 NAT on KeeneticOS, but it needs the IPv6 `mangle` table and the `TPROXY`, `mark`, `addrtype` and `conntrack` modules; on KeeneticOS they come with the IPv6 and **Kernel modules for Netfilter** firmware components. The log line `IPv6 interception unavailable` names the rejected rule. Install the components and restart the service, or turn IPv6 off for LAN devices in the router.
 - **IPv6 is off on the router**: nothing to do; no IPv6 traffic exists.
 
 `intercept.ipv6: off` restores IPv4-only interception. [How IPv6 interception works](network-flow.md#ipv6)

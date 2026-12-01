@@ -43,6 +43,12 @@ type Plan struct {
 	// IPv6 also renders the IPv6 addresses of the lists above for ip6tables.
 	// Without it, IPv6 addresses are ignored and IPv6 rules are not touched.
 	IPv6 bool
+	// TProxy6 intercepts IPv6 TCP and DNS with TPROXY in mangle instead of
+	// REDIRECT in nat, for kernels without the ip6tables nat table (KeeneticOS).
+	// TCP goes to the TPROXY inbound on UDPPort and DNS to the transparent
+	// frontend socket; other UDP is still intercepted only in TPROXY mode.
+	// IPv4 rules ignore it.
+	TProxy6 bool
 	// v6 marks a plan narrowed to IPv6 by only.
 	v6 bool
 }
@@ -110,6 +116,9 @@ func DefaultBypass6() []netip.Prefix {
 
 // Jumps returns installation order; each jump is inserted at the head of its chain.
 func (p Plan) Jumps() []Jump {
+	if p.mangleOnly() {
+		return append(filterJumps(), Jump{"mangle", "PREROUTING", ChainUDP})
+	}
 	j := []Jump{
 		{"nat", "PREROUTING", ChainTCP},
 		{"nat", "PREROUTING", ChainDNS},
@@ -148,9 +157,16 @@ func (p Plan) Render() string {
 	return b.String()
 }
 
+// mangleOnly reports an IPv6 plan that intercepts without the nat table.
+func (p Plan) mangleOnly() bool { return p.v6 && p.TProxy6 }
+
 func (p Plan) renderPrerouting(b *strings.Builder) {
 	w := func(format string, a ...any) { fmt.Fprintf(b, format+"\n", a...) }
 	in := "-i " + p.LAN
+	if p.mangleOnly() {
+		p.renderTProxy6(w)
+		return
+	}
 
 	w("*nat")
 	w(":%s - [0:0]", ChainDNS)
@@ -216,6 +232,46 @@ func (p Plan) renderPrerouting(b *strings.Builder) {
 	}
 }
 
+// renderTProxy6 renders the nat-free IPv6 interception: every intercepted
+// packet is delivered to a local transparent socket and never forwarded.
+func (p Plan) renderTProxy6(w func(string, ...any)) {
+	in := "-i " + p.LAN
+	tproxy := func(port uint16) string {
+		return fmt.Sprintf("TPROXY --on-port %d --on-ip ::1 --tproxy-mark 0x%x/0x%x", port, p.FWMark, p.FWMark)
+	}
+	w("*mangle")
+	w(":%s - [0:0]", ChainUDP)
+	if len(p.Sources) > 0 {
+		for _, e := range p.Excluded {
+			w("-A %s %s -s %s -j RETURN", ChainUDP, in, host(e))
+		}
+		// DNS precedes the destination bypass: LAN resolvers such as the
+		// router's link-local or unique-local address are bypassed ranges.
+		for _, proto := range []string{"udp", "tcp"} {
+			for _, source := range p.DNSBypassSources {
+				w("-A %s %s -s %s -p %s -m %s --dport 53 -j RETURN", ChainUDP, in, host(source), proto, proto)
+			}
+			for _, s := range p.Sources {
+				w("-A %s %s -s %s -p %s -m %s --dport 53 -j %s", ChainUDP, in, s, proto, proto, tproxy(p.DNSListen.Port()))
+			}
+		}
+		for _, d := range p.Bypass {
+			w("-A %s -d %s -j RETURN", ChainUDP, d)
+		}
+		p.renderLocalBypass(w, ChainUDP)
+		for _, s := range p.Sources {
+			w("-A %s %s -s %s -p tcp -j %s", ChainUDP, in, s, tproxy(p.UDPPort))
+		}
+		if p.Mode == model.InterceptTProxy {
+			w("-A %s -p udp -m udp --dport 443 -j RETURN", ChainUDP) // QUIC is rejected in the filter table
+			for _, s := range p.Sources {
+				w("-A %s %s -s %s -p udp -j %s", ChainUDP, in, s, tproxy(p.UDPPort))
+			}
+		}
+	}
+	w("COMMIT")
+}
+
 func (p Plan) renderFilter(b *strings.Builder, recovery bool) {
 	w := func(format string, a ...any) { fmt.Fprintf(b, format+"\n", a...) }
 	in := "-i " + p.LAN
@@ -265,6 +321,10 @@ func (p Plan) renderRecoveryDrops(b *strings.Builder) {
 		// DNAT is a conntrack virtual state. Exempt it before matching NEW
 		// because a newly destination-translated flow has both states.
 		w("-A %s %s -m conntrack --ctstate DNAT -j RETURN", chain, in)
+		if p.mangleOnly() {
+			// TPROXY keeps the destination; its mark identifies intercepted DNS.
+			w("-A %s %s -m mark --mark 0x%x/0x%x -j RETURN", chain, in, p.FWMark, p.FWMark)
+		}
 		for _, proto := range []string{"tcp", "udp"} {
 			if chain == ChainDNSGuard && p.DNSListen.Port() == 53 && !front.IsUnspecified() && front.Is6() == p.v6 {
 				w("-A %s %s -d %s -p %s --dport 53 -j RETURN", chain, in, host(front), proto)

@@ -18,7 +18,7 @@
 
 - **Выключено по умолчанию**: на Keenetic перехват IPv6 выключен, пока его не проверят на железе; чтобы попробовать, задайте `intercept.ipv6: on`.
 - **Установите ip6tables**: на OpenWrt установите `ip6tables-nft` (вместе с `iptables-mod-tproxy`, `iptables-mod-nat-extra`, `iptables-mod-extra` и `kmod-ipt-conntrack` для TPROXY, REDIRECT, обхода адресов роутера и защитных правил); в Entware установите пакет с `/opt/sbin/ip6tables` и `ip6tables-restore`. Перезапустите службу: KeenProxy проверяет поддержку IPv6 при запуске.
-- **Нет IPv6 NAT или TPROXY**: в прошивке нет условия или цели IPv6, нужных правилам. В KeeneticOS это зависит от установленных компонентов прошивки. Пока их нет, выключите IPv6 для устройств LAN на роутере или примите, что IPv6 идёт мимо KeenProxy.
+- **Нет IPv6 NAT или TPROXY**: не загрузились ни правила `nat`, ни правила только с TPROXY в `mangle`. В KeeneticOS NAT для IPv6 не нужен, но нужны таблица `mangle` для IPv6 и модули `TPROXY`, `mark`, `addrtype` и `conntrack`; в KeeneticOS их дают компоненты прошивки «Протокол IPv6» и «Модули ядра для Netfilter». Запись журнала `IPv6 interception unavailable` называет отклонённое правило. Установите компоненты и перезапустите службу или выключите IPv6 для устройств LAN на роутере.
 - **IPv6 на роутере выключен**: ничего делать не нужно, трафика IPv6 нет.
 
 `intercept.ipv6: off` возвращает перехват только IPv4. [Как работает перехват IPv6](network-flow.md#ipv6)

@@ -608,6 +608,60 @@ if iptables-save | grep -q KEENPROXY || ip6tables-save | grep -q KEENPROXY; then
 	fail "interception rules remain after shutdown"
 fi
 ok "SIGTERM removed all KEENPROXY rules of both families"
+
+# --- KeeneticOS: ip6tables without the nat table intercepts IPv6 with TPROXY.
+# Wrappers reject the nat table the way a kernel without ip6table_nat does.
+NONAT6=$(mktemp -d /tmp/keenproxy-nonat6.XXXXXX)
+cat >"$NONAT6/ip6tables" <<'SH'
+#!/bin/sh
+for a; do [ "$a" = nat ] && { echo "ip6tables v1.8.9 (legacy): can't initialize ip6tables table \`nat': Table does not exist (do you need to insmod?)" >&2; exit 3; }; done
+exec /usr/sbin/ip6tables "$@"
+SH
+cat >"$NONAT6/ip6tables-restore" <<'SH'
+#!/bin/sh
+input=$(cat)
+case "$input" in *'*nat'*) echo "ip6tables-restore v1.8.9 (legacy): ip6tables-restore: unable to initialize table 'nat'" >&2; exit 1;; esac
+printf '%s\n' "$input" | /usr/sbin/ip6tables-restore "$@"
+SH
+chmod 755 "$NONAT6/ip6tables" "$NONAT6/ip6tables-restore"
+# br_netfilter (loaded by Docker hosts) runs ip6tables PREROUTING inside the
+# bridge; ip6_rcv then drops the socket TPROXY assigned. The setting is per
+# network namespace, and a router without br_netfilter behaves like 0.
+BRNF6=/proc/sys/net/bridge/bridge-nf-call-ip6tables
+[ ! -e "$BRNF6" ] || echo 0 >"$BRNF6"
+SSL_CERT_FILE=/tmp/provider-ca.pem $KEENPROXY -config /tmp/config.yaml -rule-sets /tmp/rule-sets-nonat6 -watch 1s \
+	-iptables /usr/sbin/iptables -iptables-restore /usr/sbin/iptables-restore \
+	-ip6tables "$NONAT6/ip6tables" -ip6tables-restore "$NONAT6/ip6tables-restore" >/tmp/keenproxy-nonat6.log 2>&1 &
+KPID=$!
+for i in $(seq 1 50); do
+	ip6tables -t mangle -C PREROUTING -j KEENPROXY_UDP 2>/dev/null && break
+	kill -0 $KPID 2>/dev/null || { cat /tmp/keenproxy-nonat6.log; fail "keenProxy without IPv6 NAT exited"; }
+	sleep 0.2
+done
+ip6tables -t mangle -C PREROUTING -j KEENPROXY_UDP 2>/dev/null || { cat /tmp/keenproxy-nonat6.log; fail "IPv6 TPROXY jump missing without IPv6 NAT"; }
+! ip6tables-save -t nat | grep -q KEENPROXY || fail "IPv6 nat rules installed although the wrapper has no nat table"
+ip -6 rule | grep -q 'fwmark 0x' || fail "IPv6 TPROXY policy rule missing"
+ok "without ip6tables nat, IPv6 interception uses mangle TPROXY and a policy route"
+for transport in +notcp +tcp; do
+	a=$(ip netns exec client dig -6 "$transport" +short +time=2 +tries=1 @2001:4860:4860::8888 example.test A)
+	[ "$a" = "198.51.100.2" ] || { cat /tmp/keenproxy-nonat6.log; fail "IPv6 DNS over TPROXY ($transport): '$a'"; }
+	a=$(ip netns exec client dig -6 "$transport" +short +time=2 +tries=1 @fd77::1 x.ads.test AAAA)
+	[ "$a" = "::" ] || fail "IPv6 DNS blocking over TPROXY ($transport): '$a'"
+done
+ok "IPv6 DNS over UDP and TCP to a public resolver and to the router reached KeenProxy through TPROXY"
+before=$(grep -c 'inbound/shadowsocks.*2001:db8:113::80' /tmp/sbserver.log || true)
+ip netns exec client curl -6 -s -m 5 -o /dev/null 'http://[2001:db8:113::80]/' || { cat /tmp/keenproxy-nonat6.log; fail "IPv6 HTTP through TPROXY"; }
+after=$(grep -c 'inbound/shadowsocks.*2001:db8:113::80' /tmp/sbserver.log || true)
+[ "$after" -gt "$before" ] || { cat /tmp/sbserver.log; fail "IPv6 TPROXY connection did not arrive through Shadowsocks"; }
+ok "IPv6 client HTTP reached an unrouted site through TPROXY and the Shadowsocks tunnel"
+kill -TERM $KPID
+wait $KPID || true
+if ip6tables-save | grep -q KEENPROXY || ip -6 rule | grep -q 'fwmark 0x'; then
+	ip6tables-save | grep KEENPROXY; ip -6 rule
+	fail "IPv6 TPROXY rules or policy route remain after shutdown"
+fi
+rm -rf "$NONAT6"
+ok "SIGTERM removed the IPv6 TPROXY rules and policy route"
 # --- Optional NDM callback: emulate only the firmware socket and callback launch.
 # Polling above ran on a non-NDM instance. Here an hour-long interval proves
 # that the real generated shell hook, rather than polling, repairs traffic.

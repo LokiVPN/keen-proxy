@@ -118,7 +118,7 @@ func (s *Server) Start() error {
 	if err != nil {
 		return err
 	}
-	s.udp = &dns.Server{PacketConn: udpConn, Handler: h}
+	s.udp = &dns.Server{PacketConn: tproxyPacketConn(udpConn), Handler: h}
 	s.tcp = &dns.Server{Listener: tcpLn, Handler: h}
 	go s.udp.ActivateAndServe()
 	go s.tcp.ActivateAndServe()
@@ -129,12 +129,13 @@ func (s *Server) Start() error {
 // port (":0"), which another TCP socket may already hold, so that case retries
 // with a new port; a fixed port fails at once.
 func listenPair(addr string) (net.PacketConn, net.Listener, error) {
+	lc := net.ListenConfig{Control: transparent}
 	for attempt := 1; ; attempt++ {
-		udpConn, err := net.ListenPacket("udp", addr)
+		udpConn, err := lc.ListenPacket(context.Background(), "udp", addr)
 		if err != nil {
 			return nil, nil, err
 		}
-		tcpLn, err := net.Listen("tcp", udpConn.LocalAddr().String())
+		tcpLn, err := lc.Listen(context.Background(), "tcp", udpConn.LocalAddr().String())
 		if err == nil {
 			return udpConn, tcpLn, nil
 		}
@@ -170,12 +171,15 @@ func (s *Server) serve(w dns.ResponseWriter, req *dns.Msg) {
 	ctx := WithClient(context.Background(), w.RemoteAddr().String())
 	resp := s.Resolve(ctx, req)
 	resp.Id = req.Id
-	if _, isUDP := w.RemoteAddr().(*net.UDPAddr); isUDP {
-		size := uint16(dns.MinMsgSize)
+	if _, isUDP := w.LocalAddr().(*net.UDPAddr); isUDP {
+		size := int(dns.MinMsgSize)
 		if opt := req.IsEdns0(); opt != nil {
-			size = opt.UDPSize()
+			size = int(opt.UDPSize())
 		}
-		resp.Truncate(int(size))
+		if limit, ok := w.RemoteAddr().(interface{ maxUDPSize() int }); ok && limit.maxUDPSize() > 0 {
+			size = min(size, limit.maxUDPSize())
+		}
+		resp.Truncate(size)
 	}
 	_ = w.WriteMsg(resp)
 }
