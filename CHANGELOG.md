@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Mark Probe-Report bodies with `vpn: false` and `direct_checked: true`, so PasarGuard can attribute the country, region and network of the client's internet connection. The router sends reports itself through its own internet route, outside interception and KeenProxy's VPN connections; a network test now checks that router traffic bypasses interception.
+
 ## 0.14.0
 
 This release adds supported OpenWrt 24.10 and 25.12 installations: LuCI pages, ipk/apk packages and IPv6 interception. It writes configuration schema 4. The first save after the upgrade keeps the schema 3 file as `config.v3.yaml`; installing an older release with the bootstrap restores it. On Keenetic, IPv6 interception stays off by default; set `intercept.ipv6: on` to try it. [0.14.0 release notes](docs/en/releases/0.14.0.md)

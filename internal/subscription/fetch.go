@@ -31,8 +31,11 @@ type Fetcher struct {
 	transport http.RoundTripper
 	// probeTransport carries probe reports, which may go to another origin.
 	probeTransport http.RoundTripper
-	identityPath   string
-	slot           chan struct{}
+	// probeDirect marks the built-in report transport, whose requests leave
+	// the router directly: see newProbeTransport.
+	probeDirect  bool
+	identityPath string
+	slot         chan struct{}
 }
 
 // releaseVersion is the release tag linked by `make RELEASE_VERSION=...`; local builds leave it empty.
@@ -65,12 +68,14 @@ func NewFetcherWithTransports(identityPath string, transport, reportTransport ht
 			MaxResponseHeaderBytes: 64 << 10,
 		}
 	}
-	if reportTransport == nil {
+	probeDirect := reportTransport == nil
+	if probeDirect {
 		reportTransport = newProbeTransport()
 	}
 	return &Fetcher{
 		transport:      transport,
 		probeTransport: reportTransport,
+		probeDirect:    probeDirect,
 		identityPath:   identityPath,
 		slot:           make(chan struct{}, 1),
 	}

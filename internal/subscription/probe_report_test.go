@@ -99,47 +99,65 @@ func TestSendProbeReportDialsOnlyPublicAddresses(t *testing.T) {
 	}
 }
 
+// TestSendProbeReport checks the posted body. The built-in transport leaves
+// the router directly, so only it may mark the report for client network
+// attribution; a caller-supplied transport may route anywhere.
 func TestSendProbeReport(t *testing.T) {
 	routeA, routeB := strings.Repeat("a", 64), strings.Repeat("b", 64)
-	var posted []byte
-	provider := tlsProvider(t, func(w http.ResponseWriter, r *http.Request) {
-		for _, name := range []string{"X-Hwid", "X-Device-Os", "Authorization", "Cookie", "Referer"} {
-			if r.Header.Get(name) != "" {
-				t.Errorf("report carried %s", name)
+	servers := fmt.Sprintf(`"servers":[{"delay_ms":120,"route_id":%q,"verdict":"ok"},{"route_id":%q,"verdict":"timeout"}]`, routeA, routeB)
+	for _, tc := range []struct {
+		name string
+		new  func(http.RoundTripper) *subscription.Fetcher
+		want string
+	}{
+		{"direct transport", func(rt http.RoundTripper) *subscription.Fetcher {
+			fetcher := subscription.NewFetcher("", nil)
+			subscription.UseProbeTransport(fetcher, rt)
+			return fetcher
+		}, `{"direct_checked":true,` + servers + `,"v":1,"vpn":false}`},
+		{"supplied transport", func(rt http.RoundTripper) *subscription.Fetcher {
+			return subscription.NewFetcherWithTransports("", nil, rt)
+		}, `{` + servers + `,"v":1}`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var posted []byte
+			provider := tlsProvider(t, func(w http.ResponseWriter, r *http.Request) {
+				for _, name := range []string{"X-Hwid", "X-Device-Os", "Authorization", "Cookie", "Referer"} {
+					if r.Header.Get(name) != "" {
+						t.Errorf("report carried %s", name)
+					}
+				}
+				if r.URL.Path != "/sub/_probe/grant/report" {
+					t.Errorf("unexpected report request %s %s", r.Method, r.URL.Path)
+				}
+				switch r.Method {
+				case http.MethodGet:
+					fmt.Fprintf(w, `{"format":"links_base64","routes":[{"route_id":%q,"locator":[0]},{"route_id":%q,"locator":[2]},{"route_id":"c","locator":[0,1]}]}`, routeA, routeB)
+				case http.MethodPost:
+					if r.Header.Get("Content-Type") != "application/json" {
+						t.Error("report is not JSON")
+					}
+					posted, _ = io.ReadAll(r.Body)
+					fmt.Fprint(w, `{"accepted":2}`)
+				}
+			})
+			report := subscription.ProbeReport{URL: provider.URL + "/sub/_probe/grant/report", Results: map[int]subscription.ProbeResult{
+				0: {Verdict: "ok", DelayMS: 120},
+				2: {Verdict: "timeout"},
+				5: {Verdict: "ok"},
+			}}
+			accepted, err := tc.new(provider.Client().Transport).SendProbeReport(t.Context(), report)
+			if err != nil || accepted != 2 {
+				t.Fatalf("send: %d, %v", accepted, err)
 			}
-		}
-		if r.URL.Path != "/sub/_probe/grant/report" {
-			t.Errorf("unexpected report request %s %s", r.Method, r.URL.Path)
-		}
-		switch r.Method {
-		case http.MethodGet:
-			fmt.Fprintf(w, `{"format":"links_base64","routes":[{"route_id":%q,"locator":[0]},{"route_id":%q,"locator":[2]},{"route_id":"c","locator":[0,1]}]}`, routeA, routeB)
-		case http.MethodPost:
-			if r.Header.Get("Content-Type") != "application/json" {
-				t.Error("report is not JSON")
+			var got map[string]any
+			if err := json.Unmarshal(posted, &got); err != nil {
+				t.Fatal(err)
 			}
-			posted, _ = io.ReadAll(r.Body)
-			fmt.Fprint(w, `{"accepted":2}`)
-		}
-	})
-	fetcher := subscription.NewFetcher("", nil)
-	subscription.UseProbeTransport(fetcher, provider.Client().Transport)
-	report := subscription.ProbeReport{URL: provider.URL + "/sub/_probe/grant/report", Results: map[int]subscription.ProbeResult{
-		0: {Verdict: "ok", DelayMS: 120},
-		2: {Verdict: "timeout"},
-		5: {Verdict: "ok"},
-	}}
-	accepted, err := fetcher.SendProbeReport(t.Context(), report)
-	if err != nil || accepted != 2 {
-		t.Fatalf("send: %d, %v", accepted, err)
-	}
-	var got map[string]any
-	if err := json.Unmarshal(posted, &got); err != nil {
-		t.Fatal(err)
-	}
-	want := fmt.Sprintf(`{"servers":[{"delay_ms":120,"route_id":%q,"verdict":"ok"},{"route_id":%q,"verdict":"timeout"}],"v":1}`, routeA, routeB)
-	if raw, _ := json.Marshal(got); string(raw) != want {
-		t.Fatalf("posted %s\nwant   %s", raw, want)
+			if raw, _ := json.Marshal(got); string(raw) != tc.want {
+				t.Fatalf("posted %s\nwant   %s", raw, tc.want)
+			}
+		})
 	}
 }
 
