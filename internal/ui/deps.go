@@ -75,6 +75,9 @@ type DiagnosticStatus struct {
 	// IPv6 is on, off or unavailable; IPv6Reason names why it is unavailable.
 	IPv6, IPv6Reason string
 	IPv6LAN          bool // the LAN has routable IPv6 prefixes
+	// IPv6Path is nat or tproxy while IPv6 is intercepted; IPv6Failure is a
+	// fixed failure class (netfilter.FailureClass) behind unavailable or degraded.
+	IPv6Path, IPv6Failure string
 	// TProxyModule tells that the KeeneticOS firmware ships the TPROXY
 	// module; TProxyLoaded and TProxyAutoload give its state and opt-in.
 	TProxyModule, TProxyLoaded, TProxyAutoload bool

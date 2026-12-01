@@ -89,6 +89,12 @@ func diagnosticIPv6(status DiagnosticStatus, text map[string]string, manage bool
 	switch status.IPv6 {
 	case "on":
 		row.Chip, row.Value = overviewChip{Label: text["diag_ipv6_on"], Class: "ok"}, ""
+		if status.IPv6Path == "tproxy" {
+			row.Value = text["diag_ipv6_path_tproxy"]
+		}
+	case "degraded":
+		row.Chip = overviewChip{Label: text["diag_ipv6_degraded"], Class: "warn"}
+		row.Value = text["diag_ipv6_degraded_hint"]
 	case "off":
 		row.Value = text["diag_ipv6_off"]
 		if status.IPv6Reason == "default_off" {
@@ -104,6 +110,9 @@ func diagnosticIPv6(status DiagnosticStatus, text map[string]string, manage bool
 		row.Value = cmp.Or(text["diag_ipv6_"+status.IPv6Reason], text["diag_ipv6_no_targets"])
 		if status.TProxyModule && !status.TProxyLoaded && status.IPv6Reason == "no_targets" {
 			row.Value = text["diag_ipv6_tproxy_unloaded"]
+		}
+		if status.IPv6Failure != "" {
+			row.Value += " " + fmt.Sprintf(text["diag_ipv6_failure"], status.IPv6Failure)
 		}
 	}
 	// KeeneticOS ships the TPROXY module without loading it.

@@ -203,8 +203,8 @@ func TestIPv6FailureLeavesIPv4Interception(t *testing.T) {
 func TestProbeIPv6LoadsTheWholePlan(t *testing.T) {
 	var probe string
 	r := &recordingRestore{fakeRunner: &fakeRunner{deleted: map[string]int{}}, input: &probe}
-	if tproxy, err := dualFirewall(t, r).ProbeIPv6(t.Context(), model.InterceptTProxy); err != nil || tproxy {
-		t.Fatal(tproxy, err)
+	if probe := dualFirewall(t, r).ProbeIPv6(t.Context(), model.InterceptTProxy); probe.Err != nil || probe.TProxy || probe.NATErr != nil {
+		t.Fatal(probe)
 	}
 	for _, rule := range []string{"-j REDIRECT", "-j TPROXY", "--reject-with icmp6-port-unreachable",
 		"--ctstate DNAT", "--ctorigdstport 853", "-j DROP", "-m addrtype --dst-type LOCAL"} {
@@ -236,15 +236,15 @@ func (r *recordingRestore) Run(ctx context.Context, stdin, name string, args ...
 
 func TestProbeIPv6Failures(t *testing.T) {
 	r := &fakeRunner{deleted: map[string]int{}}
-	if _, err := (&Firewall{Run: r}).ProbeIPv6(t.Context(), model.InterceptRedirect); !errors.Is(err, ErrNoIP6Tables) {
+	if err := (&Firewall{Run: r}).ProbeIPv6(t.Context(), model.InterceptRedirect).Err; !errors.Is(err, ErrNoIP6Tables) {
 		t.Errorf("without ip6tables: %v", err)
 	}
 	missing := dualFirewall(t, r)
 	missing.KernelIPv6 = filepath.Join(t.TempDir(), "absent")
-	if _, err := missing.ProbeIPv6(t.Context(), model.InterceptRedirect); !errors.Is(err, ErrNoKernelIPv6) {
+	if err := missing.ProbeIPv6(t.Context(), model.InterceptRedirect).Err; !errors.Is(err, ErrNoKernelIPv6) {
 		t.Errorf("without kernel IPv6: %v", err)
 	}
-	if _, err := dualFirewall(t, failRestore{r}).ProbeIPv6(t.Context(), model.InterceptTProxy); !errors.Is(err, ErrIPv6Targets) {
+	if err := dualFirewall(t, failRestore{r}).ProbeIPv6(t.Context(), model.InterceptTProxy).Err; !errors.Is(err, ErrIPv6Targets) {
 		t.Errorf("a restore failure must disable IPv6: %v", err)
 	}
 }
@@ -298,9 +298,9 @@ func TestProbeIPv6FallsBackToTProxyWithoutNAT(t *testing.T) {
 	for _, mode := range []model.InterceptMode{model.InterceptRedirect, model.InterceptTProxy} {
 		var probe string
 		r := noNAT6{&fakeRunner{deleted: map[string]int{}}, &probe}
-		tproxy, err := dualFirewall(t, r).ProbeIPv6(t.Context(), mode)
-		if err != nil || !tproxy {
-			t.Fatalf("%s: tproxy=%v err=%v", mode, tproxy, err)
+		result := dualFirewall(t, r).ProbeIPv6(t.Context(), mode)
+		if result.Err != nil || !result.TProxy || FailureClass(result.NATErr) != FailNoNATTable {
+			t.Fatalf("%s: %+v (nat class %q)", mode, result, FailureClass(result.NATErr))
 		}
 		for _, rule := range []string{"-p tcp -m tcp --dport 53 -j TPROXY --on-port 5354", "-p udp -m udp --dport 53 -j TPROXY --on-port 5354",
 			"-p tcp -j TPROXY --on-port 7902", "-m mark --mark 0x2000/0x2000 -j RETURN"} {

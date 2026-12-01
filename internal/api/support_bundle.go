@@ -177,5 +177,6 @@ func supportStatus(st daemon.Status, alias supportAlias) map[string]any {
 		"online_devices": st.OnlineDevices, "intercept_sources": st.Sources,
 		"country_databases": st.GeoIP.Active, "category_databases": st.GeoIP.Categories,
 		"connection_health": health, "active_fallbacks": active,
+		"ipv6": supportIPv6(&st.IPv6Detail),
 	}
 }

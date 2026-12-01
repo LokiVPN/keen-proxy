@@ -116,8 +116,9 @@ type Daemon struct {
 	planGuard    *netfilter.Plan // desired protection until a replacement plan is verified
 	neighbors    map[string]netip.Addr
 	addrs6       addresses6 // IPv6 neighbors and LAN prefixes while IPv6 is intercepted
-	ipv6Probe    map[model.InterceptMode]ipv6Probe
-	ipv6Failed   bool // the IPv6 rule failure was logged
+	ipv6Probe    map[model.InterceptMode]netfilter.IPv6Probe
+	ipv6Noted    *journal.IPv6Status // last journaled IPv6 status
+	ipv6Failed   bool                // the IPv6 rule failure was logged
 	deviceNames  map[string]cachedDeviceName
 	started      time.Time
 	appliedAt    time.Time // latest successful application to the running core
@@ -1123,6 +1124,7 @@ func (d *Daemon) compileLocked() (compile.Output, error) {
 	if err != nil {
 		return out, err
 	}
+	d.noteIPv6Locked(d.ipv6StatusLocked(d.cfg))
 	if err := os.MkdirAll(d.opt.RuleSetDir, 0o755); err != nil {
 		return out, err
 	}
@@ -1233,9 +1235,11 @@ type Status struct {
 	Failover map[string]FailoverInfo `json:"failover"`
 	// Health maps connection IDs to their latest probe results.
 	Health map[string]ConnHealth `json:"health"`
-	// IPv6 is on, off or unavailable; IPv6Reason explains unavailable.
-	IPv6       string `json:"ipv6"`
-	IPv6Reason string `json:"ipv6_reason,omitempty"`
+	// IPv6 is on, off, unavailable or degraded; IPv6Reason explains
+	// unavailable and IPv6Detail adds the setting, path and failure class.
+	IPv6       string             `json:"ipv6"`
+	IPv6Reason string             `json:"ipv6_reason,omitempty"`
+	IPv6Detail journal.IPv6Status `json:"ipv6_detail"`
 	// IPv6LAN tells that the LAN has routable IPv6 prefixes, so IPv6 that
 	// is not intercepted actually bypasses KeenProxy.
 	IPv6LAN bool `json:"ipv6_lan"`
@@ -1267,8 +1271,18 @@ func (d *Daemon) Status(ctx context.Context) Status {
 	if d.dns != nil {
 		st.DNS = d.dns.Addr()
 	}
-	st.Firewall = d.planOn && d.opt.Firewall.Healthy(ctx, d.plan)
-	st.IPv6, st.IPv6Reason = d.ipv6State(d.cfg)
+	var failure *netfilter.CheckFailure
+	if d.planOn {
+		failure = d.opt.Firewall.Check(ctx, d.plan)
+	}
+	st.Firewall = d.planOn && failure == nil
+	_, st.IPv6Reason = d.ipv6State(d.cfg)
+	st.IPv6Detail = d.ipv6StatusLocked(d.cfg)
+	if st.IPv6Detail.State == IPv6On && failure != nil && failure.Family == "ipv6" {
+		st.IPv6Detail.State, st.IPv6Detail.Failure = IPv6Degraded, netfilter.JumpMissing+failure.Table+"/"+failure.Target
+	}
+	st.IPv6 = st.IPv6Detail.State
+	d.noteIPv6Locked(st.IPv6Detail)
 	st.IPv6LAN = len(d.lanPrefixes6(d.cfg)) > 0
 	st.TProxyModule, st.TProxyAutoload = tproxyModuleState(), d.tproxyAutoload()
 	st.Conflicts = enabledConflicts("/etc/rc.d")

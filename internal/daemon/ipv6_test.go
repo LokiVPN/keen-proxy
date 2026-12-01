@@ -13,6 +13,7 @@ import (
 
 	"github.com/ordo-systems/keen-proxy/internal/compile"
 	"github.com/ordo-systems/keen-proxy/internal/devices"
+	"github.com/ordo-systems/keen-proxy/internal/journal"
 	"github.com/ordo-systems/keen-proxy/internal/model"
 	"github.com/ordo-systems/keen-proxy/internal/netfilter"
 )
@@ -21,11 +22,15 @@ import (
 // kernel without IPv6 NAT does.
 type ip6Runner struct {
 	rejectRestore6 bool
+	failCheck6     bool // ip6tables -C fails, as after a firmware rebuild
 	calls          []string
 }
 
 func (r *ip6Runner) Run(_ context.Context, _ string, name string, args ...string) error {
 	r.calls = append(r.calls, name+" "+strings.Join(args, " "))
+	if r.failCheck6 && name == "ip6tables" && slices.Contains(args, "-C") {
+		return errors.New("ip6tables: Bad rule (does a matching rule exist in that chain?)")
+	}
 	if r.rejectRestore6 && name == "ip6tables-restore" {
 		return errors.New("ip6tables-restore: line 3 failed")
 	}
@@ -202,5 +207,79 @@ func TestIPv6WithoutNATUsesTProxy(t *testing.T) {
 	}
 	if !slices.ContainsFunc(sb.Inbounds, func(in map[string]any) bool { return in["type"] == "tproxy" && in["network"] == nil }) {
 		t.Errorf("no TCP+UDP TPROXY inbound: %v", sb.Inbounds)
+	}
+}
+
+// ipv6Audits returns the journaled IPv6 status changes, oldest first.
+func ipv6Audits(d *Daemon) []journal.IPv6Status {
+	var out []journal.IPv6Status
+	for _, e := range d.Journal(journal.Audit).Find(journal.Query{}, nil).Entries {
+		if e.Action == IPv6AuditAction && e.IPv6 != nil {
+			out = append([]journal.IPv6Status{*e.IPv6}, out...)
+		}
+	}
+	return out
+}
+
+func TestIPv6StatusExplainsPathAndFailure(t *testing.T) {
+	t.Run("tproxy without nat", func(t *testing.T) {
+		d := ipv6Daemon(t, &keeneticRunner{}, "ip6tables")
+		d.opt.OpenWrt = false
+		d.cfg.Intercept.IPv6 = model.IPv6On
+		compileForTest(t, d)
+		want := journal.IPv6Status{Setting: "on", Effective: "on", State: IPv6On, Path: "tproxy", NATFailure: netfilter.FailNoNATTable}
+		if got := d.ipv6StatusLocked(d.cfg); got != want {
+			t.Errorf("status %+v, want %+v", got, want)
+		}
+	})
+	t.Run("no TPROXY target either", func(t *testing.T) {
+		d := ipv6Daemon(t, &unloadedTProxy{}, "ip6tables")
+		d.cfg.Intercept.IPv6 = model.IPv6Auto // OpenWrt resolves auto to on
+		d.cfg.Intercept.Mode = model.InterceptRedirect
+		compileForTest(t, d)
+		got := d.ipv6StatusLocked(d.cfg)
+		if got.Setting != "auto" || got.Effective != "on" || got.State != IPv6Unavailable || got.Path != "" ||
+			got.NATFailure != netfilter.FailNoNATTable || !netfilter.KnownFailureClass(got.Failure) {
+			t.Errorf("status %+v", got)
+		}
+		d.Status(t.Context())
+		d.Status(t.Context())
+		if audits := ipv6Audits(d); len(audits) != 1 || audits[0] != got {
+			t.Errorf("audits %+v, want one %+v", audits, got)
+		}
+	})
+	t.Run("default off on Keenetic", func(t *testing.T) {
+		d := ipv6Daemon(t, &ip6Runner{}, "ip6tables")
+		d.opt.OpenWrt = false
+		d.cfg.Intercept.IPv6 = ""
+		if got := d.ipv6StatusLocked(d.cfg); got != (journal.IPv6Status{Setting: "auto", Effective: "off", State: IPv6Off}) {
+			t.Errorf("status %+v", got)
+		}
+	})
+}
+
+func TestIPv6MissingJumpIsDegradedAndJournaledOnce(t *testing.T) {
+	runner := &ip6Runner{}
+	d := ipv6Daemon(t, runner, "ip6tables")
+	out := compileForTest(t, d)
+	d.setFirewallPlan(out.Plan)
+	d.planOn = true
+	if st := d.Status(t.Context()); st.IPv6 != IPv6On || st.IPv6Detail.Path != "nat" {
+		t.Fatalf("healthy: %+v", st.IPv6Detail)
+	}
+	runner.failCheck6 = true
+	st := d.Status(t.Context())
+	if st.IPv6 != IPv6Degraded || !strings.HasPrefix(st.IPv6Detail.Failure, netfilter.JumpMissing) || !netfilter.KnownFailureClass(st.IPv6Detail.Failure) {
+		t.Fatalf("degraded: %+v", st.IPv6Detail)
+	}
+	d.Status(t.Context())
+	runner.failCheck6 = false
+	d.Status(t.Context())
+	var states []string
+	for _, a := range ipv6Audits(d) {
+		states = append(states, a.State)
+	}
+	if !slices.Equal(states, []string{IPv6On, IPv6Degraded, IPv6On}) {
+		t.Errorf("journaled states %q", states)
 	}
 }

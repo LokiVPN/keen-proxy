@@ -1,6 +1,7 @@
 package api
 
 import (
+	"cmp"
 	"net/netip"
 	"slices"
 	"strings"
@@ -23,6 +24,7 @@ func supportConfig(c *model.Config, alias func(kind, value string) string) any {
 		"dns": p.dns(c.DNS),
 		"intercept": supportFields{
 			"mode":     supportEnum(string(c.Intercept.Mode), string(model.InterceptRedirect), string(model.InterceptTProxy)),
+			"ipv6":     supportEnum(cmp.Or(c.Intercept.IPv6, model.IPv6Auto), model.IPv6Auto, model.IPv6On, model.IPv6Off),
 			"tcp_port": c.Intercept.TCPPort, "udp_port": c.Intercept.UDPPort,
 			"fwmark": c.Intercept.FWMark, "route_table": c.Intercept.RouteTable,
 		},

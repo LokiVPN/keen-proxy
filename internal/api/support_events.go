@@ -5,7 +5,9 @@ import (
 	"strings"
 	"time"
 
+	"github.com/ordo-systems/keen-proxy/internal/daemon"
 	"github.com/ordo-systems/keen-proxy/internal/journal"
+	"github.com/ordo-systems/keen-proxy/internal/netfilter"
 )
 
 func known(value string, allowed ...string) string {
@@ -35,7 +37,8 @@ func supportEntry(kind journal.Kind, e journal.Entry, alias supportAlias) journa
 			"Configuration applied but not saved", "Device addresses updated", "Interception rules restored",
 			"Interception rules not restored", "Direct DNS fallback", "Restore selected DNS route",
 			"IP database updated", "IP database update failed", "DNS query blocked",
-			"Switch to fallback", "No working connection", "Return to primary", "Return to higher priority")
+			"Switch to fallback", "No working connection", "Return to primary", "Return to higher priority",
+			daemon.IPv6AuditAction, daemon.TProxyAutoloadAction)
 		if safe.Action == "" {
 			safe.Action = "Other audit event"
 		}
@@ -44,6 +47,9 @@ func supportEntry(kind journal.Kind, e journal.Entry, alias supportAlias) journa
 		safe.Details = failureClass(e.Details)
 		safe.Firewall = supportFirewall(e)
 		safe.FirewallApply = supportFirewallApply(e)
+		if safe.Action == daemon.IPv6AuditAction {
+			safe.IPv6 = supportIPv6(e.IPv6)
+		}
 	case journal.System:
 		safe.Level = known(e.Level, "INFO", "WARN", "ERROR")
 		safe.Source = known(e.Source, "keenproxy", "sing-box")
@@ -52,8 +58,30 @@ func supportEntry(kind journal.Kind, e journal.Entry, alias supportAlias) journa
 	return safe
 }
 
+// supportIPv6 keeps only the fixed labels of an IPv6 status. Journal
+// records are untrusted, so every field is checked against its label set.
+func supportIPv6(st *journal.IPv6Status) *journal.IPv6Status {
+	if st == nil {
+		return nil
+	}
+	class := func(value string) string {
+		if netfilter.KnownFailureClass(value) {
+			return value
+		}
+		return ""
+	}
+	return &journal.IPv6Status{
+		Setting:    supportEnum(st.Setting, "auto", "on", "off"),
+		Effective:  supportEnum(st.Effective, "on", "off"),
+		State:      supportEnum(st.State, "on", "off", "unavailable", "degraded"),
+		Path:       known(st.Path, "nat", "tproxy"),
+		Failure:    class(st.Failure),
+		NATFailure: class(st.NATFailure),
+	}
+}
+
 func supportAuditTarget(target string, alias supportAlias) string {
-	if section := known(target, "config", "core", "auth", "dns", "firewall", "geoip", "clients"); section != "" {
+	if section := known(target, "config", "core", "auth", "dns", "firewall", "geoip", "clients", "ipv6", "xt_TPROXY"); section != "" {
 		return section
 	}
 	return alias("connection", target)

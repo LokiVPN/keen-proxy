@@ -527,6 +527,7 @@ func TestDiagnosticsExplainsIPv6Interception(t *testing.T) {
 		{"off", "default_off", true, "intercept.ipv6: on turns it on"},
 		{"unavailable", "no_ip6tables", true, "install ip6tables"},
 		{"unavailable", "no_targets", true, "lacks IPv6 NAT or TPROXY"},
+		{"degraded", "", true, "the watchdog restores them"},
 		{"unavailable", "no_kernel_ipv6", true, "IPv6 is off on the router"},
 		// Without IPv6 on the LAN nothing bypasses KeenProxy: no warning.
 		{"unavailable", "no_ip6tables", false, "The LAN has no IPv6"},
@@ -583,4 +584,13 @@ func TestDiagnosticsLoadsTheFirmwareTProxyModule(t *testing.T) {
 	if body := diagnosticRequest(h, http.MethodGet, "/diagnostics", "owner", nil).Body.String(); strings.Contains(body, "tproxy-autoload") {
 		t.Error("button without a firmware module")
 	}
+}
+
+func TestDiagnosticsShowsIPv6PathAndReasonCode(t *testing.T) {
+	f := &diagnosticsFixture{state: DiagnosticStatus{Started: time.Now(), Core: true, Firewall: true, DNS: true,
+		IPv6: "on", IPv6Path: "tproxy", IPv6LAN: true}}
+	h := diagnosticsHandler(f)
+	assertContains(t, diagnosticRequest(h, http.MethodGet, "/diagnostics", "owner", nil).Body.String(), "Through TPROXY")
+	f.state.IPv6, f.state.IPv6Path, f.state.IPv6Reason, f.state.IPv6Failure = "unavailable", "", "no_targets", "no_tproxy_target"
+	assertContains(t, diagnosticRequest(h, http.MethodGet, "/diagnostics", "owner", nil).Body.String(), "Reason code: no_tproxy_target.")
 }

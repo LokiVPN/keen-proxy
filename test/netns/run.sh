@@ -642,6 +642,15 @@ ip6tables -t mangle -C PREROUTING -j KEENPROXY_UDP 2>/dev/null || { cat /tmp/kee
 ! ip6tables-save -t nat | grep -q KEENPROXY || fail "IPv6 nat rules installed although the wrapper has no nat table"
 ip -6 rule | grep -q 'fwmark 0x' || fail "IPv6 TPROXY policy rule missing"
 ok "without ip6tables nat, IPv6 interception uses mangle TPROXY and a policy route"
+for i in $(seq 1 25); do
+	api_get status >/tmp/status-nonat6.json 2>/dev/null && break
+	sleep 0.2
+done
+python3 -c 'import json,sys; d=json.load(open(sys.argv[1]))["ipv6_detail"]; assert d=={"setting":"on","effective":"on","state":"on","path":"tproxy","nat_failure":"no_nat_table"}, d' /tmp/status-nonat6.json ||
+	fail "IPv6 status does not explain the TPROXY path: $(cat /tmp/status-nonat6.json)"
+api_get 'journal/audit?limit=200' | python3 -c 'import json,sys; assert any(e.get("action")=="IPv6 interception changed" and e.get("ipv6",{}).get("path")=="tproxy" for e in json.load(sys.stdin)["entries"])' ||
+	fail "IPv6 status change missing from the audit journal"
+ok "status and the audit journal name the IPv6 TPROXY path and why nat is not used"
 for transport in +notcp +tcp; do
 	a=$(ip netns exec client dig -6 "$transport" +short +time=2 +tries=1 @2001:4860:4860::8888 example.test A)
 	[ "$a" = "198.51.100.2" ] || { cat /tmp/keenproxy-nonat6.log; fail "IPv6 DNS over TPROXY ($transport): '$a'"; }

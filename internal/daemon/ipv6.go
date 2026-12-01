@@ -1,6 +1,7 @@
 package daemon
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"maps"
@@ -10,6 +11,7 @@ import (
 	"time"
 
 	"github.com/ordo-systems/keen-proxy/internal/devices"
+	"github.com/ordo-systems/keen-proxy/internal/journal"
 	"github.com/ordo-systems/keen-proxy/internal/model"
 	"github.com/ordo-systems/keen-proxy/internal/netfilter"
 )
@@ -58,7 +60,7 @@ func (d *Daemon) ipv6State(cfg *model.Config) (state, reason string) {
 		}
 		return IPv6Unavailable, IPv6NoTargets
 	}
-	err := d.probeIPv6(cfg.Intercept.Mode).err
+	err := d.probeIPv6(cfg.Intercept.Mode).Err
 	switch {
 	case errors.Is(err, netfilter.ErrNoIP6Tables):
 		return IPv6Unavailable, IPv6NoTools
@@ -70,43 +72,86 @@ func (d *Daemon) ipv6State(cfg *model.Config) (state, reason string) {
 	return IPv6On, ""
 }
 
-// ipv6Probe is a cached ProbeIPv6 result.
-type ipv6Probe struct {
-	tproxy bool
-	err    error
-}
-
 // ipv6TProxy reports that cfg intercepts IPv6 through TPROXY because the
 // router has no ip6tables nat table.
 func (d *Daemon) ipv6TProxy(cfg *model.Config) bool {
 	state, _ := d.ipv6State(cfg)
-	return state == IPv6On && d.probeIPv6(cfg.Intercept.Mode).tproxy
+	return state == IPv6On && d.probeIPv6(cfg.Intercept.Mode).TProxy
 }
 
 // probeIPv6 runs ProbeIPv6 once per interception mode for the daemon's life:
 // kernel modules and ip6tables do not appear while the router runs.
-func (d *Daemon) probeIPv6(mode model.InterceptMode) ipv6Probe {
+func (d *Daemon) probeIPv6(mode model.InterceptMode) netfilter.IPv6Probe {
 	result, probed := d.ipv6Probe[mode]
 	if !probed {
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-		result.tproxy, result.err = d.opt.Firewall.ProbeIPv6(ctx, mode)
+		result = d.opt.Firewall.ProbeIPv6(ctx, mode)
 		cancel()
 		if d.ipv6Probe == nil {
-			d.ipv6Probe = map[model.InterceptMode]ipv6Probe{}
+			d.ipv6Probe = map[model.InterceptMode]netfilter.IPv6Probe{}
 		}
 		d.ipv6Probe[mode] = result
-		err := result.err
 		// Routers without ip6tables are common; Status reports that state.
 		// A router whose ip6tables cannot load the targets is worth a warning.
-		if err != nil && !errors.Is(err, netfilter.ErrNoIP6Tables) {
-			d.log.Warn("IPv6 interception unavailable; IPv4 interception continues", "err", err)
+		if err := result.Err; err != nil && !errors.Is(err, netfilter.ErrNoIP6Tables) {
+			d.log.Warn("IPv6 interception unavailable; IPv4 interception continues", "err", err, "nat_err", result.NATErr)
 		}
-		if result.tproxy {
-			d.log.Info("ip6tables has no nat table; IPv6 TCP and DNS are intercepted with TPROXY")
+		if result.TProxy {
+			d.log.Info("ip6tables has no nat table; IPv6 TCP and DNS are intercepted with TPROXY", "nat_err", result.NATErr)
 		}
 	}
 	return result
 }
+
+// IPv6Degraded is the state of installed IPv6 interception whose entry
+// jump disappeared; the watchdog restores it.
+const IPv6Degraded = "degraded"
+
+// ipv6StatusLocked explains IPv6 interception for cfg with fixed labels.
+func (d *Daemon) ipv6StatusLocked(cfg *model.Config) journal.IPv6Status {
+	st := journal.IPv6Status{Setting: cmp.Or(cfg.Intercept.IPv6, model.IPv6Auto), Effective: IPv6On}
+	st.State, _ = d.ipv6State(cfg)
+	if st.State == IPv6Off {
+		st.Effective = IPv6Off
+		return st
+	}
+	if err := d.opt.Firewall.IPv6Err(); err != nil {
+		st.Failure = netfilter.FailureClass(err)
+	}
+	if probe, ok := d.ipv6Probe[cfg.Intercept.Mode]; ok {
+		st.NATFailure = netfilter.FailureClass(probe.NATErr)
+		if st.Failure == "" {
+			st.Failure = netfilter.FailureClass(probe.Err)
+		}
+		if st.State == IPv6On {
+			st.Path = "nat"
+			if probe.TProxy {
+				st.Path = "tproxy"
+			}
+		}
+	}
+	return st
+}
+
+// noteIPv6Locked journals each change of the IPv6 interception status.
+func (d *Daemon) noteIPv6Locked(st journal.IPv6Status) {
+	if d.ipv6Noted != nil && *d.ipv6Noted == st {
+		return
+	}
+	d.ipv6Noted = &st
+	result := map[string]string{IPv6On: "ok", IPv6Off: "info"}[st.State]
+	details := "state=" + st.State
+	for _, kv := range [][2]string{{"path", st.Path}, {"failure", st.Failure}, {"nat_failure", st.NATFailure}} {
+		if kv[1] != "" {
+			details += " " + kv[0] + "=" + kv[1]
+		}
+	}
+	d.auditEntry(journal.Entry{Actor: "system", Action: IPv6AuditAction, Target: "ipv6",
+		Result: cmp.Or(result, "warn"), Details: details, IPv6: &st})
+}
+
+// IPv6AuditAction journals IPv6 interception status changes.
+const IPv6AuditAction = "IPv6 interception changed"
 
 // readAddresses6 snapshots IPv6 neighbors and LAN prefixes when cfg
 // intercepts IPv6, and nothing otherwise.
