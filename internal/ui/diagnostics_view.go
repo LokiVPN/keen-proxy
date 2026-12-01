@@ -24,9 +24,11 @@ type diagnosticsPage struct {
 type diagnosticRow struct {
 	Label, Value string
 	Chip         overviewChip
+	// Action is an optional POST button: Autoload is the value it sends.
+	Action, ActionLabel, Autoload string
 }
 
-func diagnosticStateRows(status DiagnosticStatus, lang string, text map[string]string) []diagnosticRow {
+func diagnosticStateRows(status DiagnosticStatus, lang string, text map[string]string, manage bool) []diagnosticRow {
 	known := !status.Started.IsZero()
 	core := diagnosticService(text["diag_core"], known, status.Core, text)
 	interception := diagnosticService(text["diag_interception"], known, status.Firewall, text)
@@ -64,7 +66,7 @@ func diagnosticStateRows(status DiagnosticStatus, lang string, text map[string]s
 		processRAM = fmt.Sprintf(text["diag_mib"], diagnosticNumber(float64(process.RSSBytes)/(1<<20), lang))
 	}
 	rows := []diagnosticRow{
-		core, interception, diagnosticIPv6(status, text), diagnosticService("DNS", known, status.DNS, text),
+		core, interception, diagnosticIPv6(status, text, manage), diagnosticService("DNS", known, status.DNS, text),
 		{Label: text["diag_config"], Value: applied},
 		{Label: text["diag_geo"], Value: geo},
 		{Label: text["diag_watchdog"], Value: repairs},
@@ -82,11 +84,17 @@ func diagnosticStateRows(status DiagnosticStatus, lang string, text map[string]s
 
 // diagnosticIPv6 tells whether IPv6 devices are intercepted and, when the
 // router cannot do it, what to fix. IPv4 interception is unaffected.
-func diagnosticIPv6(status DiagnosticStatus, text map[string]string) diagnosticRow {
+func diagnosticIPv6(status DiagnosticStatus, text map[string]string, manage bool) diagnosticRow {
 	row := diagnosticRow{Label: "IPv6", Value: diagnosticUnknown}
 	switch status.IPv6 {
 	case "on":
 		row.Chip, row.Value = overviewChip{Label: text["diag_ipv6_on"], Class: "ok"}, ""
+		if status.IPv6Path == "tproxy" {
+			row.Value = text["diag_ipv6_path_tproxy"]
+		}
+	case "degraded":
+		row.Chip = overviewChip{Label: text["diag_ipv6_degraded"], Class: "warn"}
+		row.Value = text["diag_ipv6_degraded_hint"]
 	case "off":
 		row.Value = text["diag_ipv6_off"]
 		if status.IPv6Reason == "default_off" {
@@ -100,6 +108,20 @@ func diagnosticIPv6(status DiagnosticStatus, text map[string]string) diagnosticR
 		}
 		row.Chip = overviewChip{Label: text["diag_ipv6_unavailable"], Class: "warn"}
 		row.Value = cmp.Or(text["diag_ipv6_"+status.IPv6Reason], text["diag_ipv6_no_targets"])
+		if status.TProxyModule && !status.TProxyLoaded && status.IPv6Reason == "no_targets" {
+			row.Value = text["diag_ipv6_tproxy_unloaded"]
+		}
+		if status.IPv6Failure != "" {
+			row.Value += " " + fmt.Sprintf(text["diag_ipv6_failure"], status.IPv6Failure)
+		}
+	}
+	// KeeneticOS ships the TPROXY module without loading it.
+	if manage && status.TProxyModule {
+		row.Action, row.ActionLabel, row.Autoload = tproxyAutoloadPath, text["diag_tproxy_autoload_on"], "on"
+		if status.TProxyAutoload {
+			row.ActionLabel, row.Autoload = text["diag_tproxy_autoload_off"], "off"
+			row.Value = strings.TrimSpace(row.Value + " " + text["diag_tproxy_autoload_enabled"])
+		}
 	}
 	return row
 }

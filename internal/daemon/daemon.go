@@ -116,8 +116,9 @@ type Daemon struct {
 	planGuard    *netfilter.Plan // desired protection until a replacement plan is verified
 	neighbors    map[string]netip.Addr
 	addrs6       addresses6 // IPv6 neighbors and LAN prefixes while IPv6 is intercepted
-	ipv6Probe    map[model.InterceptMode]error
-	ipv6Failed   bool // the IPv6 rule failure was logged
+	ipv6Probe    map[model.InterceptMode]netfilter.IPv6Probe
+	ipv6Noted    *journal.IPv6Status // last journaled IPv6 status
+	ipv6Failed   bool                // the IPv6 rule failure was logged
 	deviceNames  map[string]cachedDeviceName
 	started      time.Time
 	appliedAt    time.Time // latest successful application to the running core
@@ -280,6 +281,7 @@ func (d *Daemon) startLocked(ctx context.Context) (<-chan struct{}, error) {
 		}
 	}
 	d.started = time.Now()
+	d.autoloadTProxyLocked()
 	blocked := d.tproxyPreflight(ctx, cfg)
 	if ctx.Err() != nil {
 		return nil, nil
@@ -854,8 +856,9 @@ func (d *Daemon) applyLocked(ctx context.Context, cfg *model.Config) error {
 		}
 	}
 
-	newRoute := netfilter.TProxyRoute{Mark: cfg.Intercept.FWMark, Table: cfg.Intercept.RouteTable, IPv6: out.Plan.IPv6}
-	wantRoute := cfg.Intercept.Mode == model.InterceptTProxy
+	newRoute := netfilter.TProxyRoute{Mark: cfg.Intercept.FWMark, Table: cfg.Intercept.RouteTable, IPv6: out.Plan.IPv6,
+		IPv6Only: cfg.Intercept.Mode != model.InterceptTProxy}
+	wantRoute := cfg.Intercept.Mode == model.InterceptTProxy || out.Plan.TProxy6
 	if d.routeOn && (!wantRoute || newRoute != d.route) {
 		d.removeRouteLocked()
 	}
@@ -864,7 +867,7 @@ func (d *Daemon) applyLocked(ctx context.Context, cfg *model.Config) error {
 		if d.startupBlocked != nil {
 			d.routeRelease, err = newRoute.Acquire()
 		} else {
-			err = newRoute.Apply()
+			err = applyTProxyRoute(newRoute)
 		}
 		if err != nil {
 			return err
@@ -875,7 +878,7 @@ func (d *Daemon) applyLocked(ctx context.Context, cfg *model.Config) error {
 
 	// Mode changes retire the old prerouting chains. Keep recovery drops
 	// attached until the replacement can take over.
-	if hadPlan && (d.plan.Mode != out.Plan.Mode || d.plan.IPv6 != out.Plan.IPv6) {
+	if hadPlan && (d.plan.Mode != out.Plan.Mode || d.plan.IPv6 != out.Plan.IPv6 || d.plan.TProxy6 != out.Plan.TProxy6) {
 		d.removeFirewall(d.planGuard != nil)
 	}
 	d.setFirewallPlan(out.Plan)
@@ -1033,6 +1036,7 @@ func (d *Daemon) startDNS() error {
 func (d *Daemon) watch(ctx context.Context) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
+	d.checkRouteLocked()
 	if d.planGuard != nil {
 		// Repair the guard or the prepared plan before recompiling neighbors.
 		d.checkFirewall(ctx, "watchdog")
@@ -1099,7 +1103,7 @@ func (d *Daemon) runtimeCompileInputLocked(cfg *model.Config) compile.Input {
 	state, _ := d.ipv6State(cfg)
 	return compile.Input{
 		Config: cfg, Neighbors: d.neighbors, RuleSetDir: d.opt.RuleSetDir,
-		IPv6: state == IPv6On, Neighbors6: d.addrs6.neighbors, Prefixes6: d.addrs6.prefixes,
+		IPv6: state == IPv6On, IPv6TProxy: d.ipv6TProxy(cfg), Neighbors6: d.addrs6.neighbors, Prefixes6: d.addrs6.prefixes,
 		Subscriptions: d.subscriptionCompileInputLocked(),
 		ProviderRules: d.providerRulesLocked(),
 	}
@@ -1122,6 +1126,7 @@ func (d *Daemon) compileLocked() (compile.Output, error) {
 	if err != nil {
 		return out, err
 	}
+	d.noteIPv6Locked(d.ipv6StatusLocked(d.cfg))
 	if err := os.MkdirAll(d.opt.RuleSetDir, 0o755); err != nil {
 		return out, err
 	}
@@ -1232,12 +1237,18 @@ type Status struct {
 	Failover map[string]FailoverInfo `json:"failover"`
 	// Health maps connection IDs to their latest probe results.
 	Health map[string]ConnHealth `json:"health"`
-	// IPv6 is on, off or unavailable; IPv6Reason explains unavailable.
-	IPv6       string `json:"ipv6"`
-	IPv6Reason string `json:"ipv6_reason,omitempty"`
+	// IPv6 is on, off, unavailable or degraded; IPv6Reason explains
+	// unavailable and IPv6Detail adds the setting, path and failure class.
+	IPv6       string             `json:"ipv6"`
+	IPv6Reason string             `json:"ipv6_reason,omitempty"`
+	IPv6Detail journal.IPv6Status `json:"ipv6_detail"`
 	// IPv6LAN tells that the LAN has routable IPv6 prefixes, so IPv6 that
 	// is not intercepted actually bypasses KeenProxy.
 	IPv6LAN bool `json:"ipv6_lan"`
+	// TProxyModule reports the KeeneticOS firmware TPROXY module and
+	// TProxyAutoload the opt-in that loads it at startup.
+	TProxyModule   netfilter.TProxyModule `json:"tproxy_module"`
+	TProxyAutoload bool                   `json:"tproxy_autoload"`
 	// Conflicts lists enabled OpenWrt services that also intercept or route traffic.
 	Conflicts []string `json:"conflicts,omitempty"`
 }
@@ -1262,9 +1273,24 @@ func (d *Daemon) Status(ctx context.Context) Status {
 	if d.dns != nil {
 		st.DNS = d.dns.Addr()
 	}
-	st.Firewall = d.planOn && d.opt.Firewall.Healthy(ctx, d.plan)
-	st.IPv6, st.IPv6Reason = d.ipv6State(d.cfg)
+	var failure *netfilter.CheckFailure
+	if d.planOn {
+		failure = d.opt.Firewall.Check(ctx, d.plan)
+	}
+	st.Firewall = d.planOn && failure == nil
+	_, st.IPv6Reason = d.ipv6State(d.cfg)
+	st.IPv6Detail = d.ipv6StatusLocked(d.cfg)
+	switch {
+	case st.IPv6Detail.State != IPv6On:
+	case failure != nil && failure.Family == "ipv6":
+		st.IPv6Detail.State, st.IPv6Detail.Failure = IPv6Degraded, netfilter.JumpMissing+failure.Table+"/"+failure.Target
+	case st.IPv6Detail.Path == "tproxy" && d.routeMissingLocked():
+		st.IPv6Detail.State, st.IPv6Detail.Failure = IPv6Degraded, netfilter.FailRouteMissing
+	}
+	st.IPv6 = st.IPv6Detail.State
+	d.noteIPv6Locked(st.IPv6Detail)
 	st.IPv6LAN = len(d.lanPrefixes6(d.cfg)) > 0
+	st.TProxyModule, st.TProxyAutoload = tproxyModuleState(), d.tproxyAutoload()
 	st.Conflicts = enabledConflicts("/etc/rc.d")
 	st.GeoIP = d.geoInfoLocked()
 	st.ConnCountries = d.geo.conns

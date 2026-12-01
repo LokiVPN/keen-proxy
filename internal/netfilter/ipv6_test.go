@@ -203,8 +203,8 @@ func TestIPv6FailureLeavesIPv4Interception(t *testing.T) {
 func TestProbeIPv6LoadsTheWholePlan(t *testing.T) {
 	var probe string
 	r := &recordingRestore{fakeRunner: &fakeRunner{deleted: map[string]int{}}, input: &probe}
-	if err := dualFirewall(t, r).ProbeIPv6(t.Context(), model.InterceptTProxy); err != nil {
-		t.Fatal(err)
+	if probe := dualFirewall(t, r).ProbeIPv6(t.Context(), model.InterceptTProxy); probe.Err != nil || probe.TProxy || probe.NATErr != nil {
+		t.Fatal(probe)
 	}
 	for _, rule := range []string{"-j REDIRECT", "-j TPROXY", "--reject-with icmp6-port-unreachable",
 		"--ctstate DNAT", "--ctorigdstport 853", "-j DROP", "-m addrtype --dst-type LOCAL"} {
@@ -236,15 +236,15 @@ func (r *recordingRestore) Run(ctx context.Context, stdin, name string, args ...
 
 func TestProbeIPv6Failures(t *testing.T) {
 	r := &fakeRunner{deleted: map[string]int{}}
-	if err := (&Firewall{Run: r}).ProbeIPv6(t.Context(), model.InterceptRedirect); !errors.Is(err, ErrNoIP6Tables) {
+	if err := (&Firewall{Run: r}).ProbeIPv6(t.Context(), model.InterceptRedirect).Err; !errors.Is(err, ErrNoIP6Tables) {
 		t.Errorf("without ip6tables: %v", err)
 	}
 	missing := dualFirewall(t, r)
 	missing.KernelIPv6 = filepath.Join(t.TempDir(), "absent")
-	if err := missing.ProbeIPv6(t.Context(), model.InterceptRedirect); !errors.Is(err, ErrNoKernelIPv6) {
+	if err := missing.ProbeIPv6(t.Context(), model.InterceptRedirect).Err; !errors.Is(err, ErrNoKernelIPv6) {
 		t.Errorf("without kernel IPv6: %v", err)
 	}
-	if err := dualFirewall(t, failRestore{r}).ProbeIPv6(t.Context(), model.InterceptTProxy); !errors.Is(err, ErrIPv6Targets) {
+	if err := dualFirewall(t, failRestore{r}).ProbeIPv6(t.Context(), model.InterceptTProxy).Err; !errors.Is(err, ErrIPv6Targets) {
 		t.Errorf("a restore failure must disable IPv6: %v", err)
 	}
 }
@@ -275,5 +275,79 @@ func TestDetachTreatsMissingIPv6FamilyAsDetached(t *testing.T) {
 	f := &Firewall{Run: ExecRunner{}, IPTables: iptables, IP6Tables: ip6tables, Restore6: ip6tables, KernelIPv6: kernelWithIPv6(t)}
 	if err := f.Detach(t.Context(), Plan{Mode: model.InterceptTProxy, IPv6: true}); err != nil {
 		t.Fatalf("missing IPv6 family should count as detached: %v", err)
+	}
+}
+
+// noNAT6 rejects the ip6tables nat table, as KeeneticOS does.
+type noNAT6 struct {
+	*fakeRunner
+	input *string
+}
+
+func (r noNAT6) Run(ctx context.Context, stdin, name string, args ...string) error {
+	if strings.HasPrefix(name, "ip6tables") && (strings.Contains(stdin, "*nat") || slices.Contains(args, "nat")) {
+		return errors.New("ip6tables-restore: can't initialize ip6tables table `nat': Table does not exist")
+	}
+	if strings.HasSuffix(name, "-restore") {
+		*r.input = stdin
+	}
+	return r.fakeRunner.Run(ctx, stdin, name, args...)
+}
+
+func TestProbeIPv6FallsBackToTProxyWithoutNAT(t *testing.T) {
+	for _, mode := range []model.InterceptMode{model.InterceptRedirect, model.InterceptTProxy} {
+		var probe string
+		r := noNAT6{&fakeRunner{deleted: map[string]int{}}, &probe}
+		result := dualFirewall(t, r).ProbeIPv6(t.Context(), mode)
+		if result.Err != nil || !result.TProxy || FailureClass(result.NATErr) != FailNoNATTable {
+			t.Fatalf("%s: %+v (nat class %q)", mode, result, FailureClass(result.NATErr))
+		}
+		for _, rule := range []string{"-p tcp -m tcp --dport 53 -j TPROXY --on-port 5354", "-p udp -m udp --dport 53 -j TPROXY --on-port 5354",
+			"-p tcp -j TPROXY --on-port 7902", "-m mark --mark 0x2000/0x2000 -j RETURN"} {
+			if !strings.Contains(probe, rule) {
+				t.Errorf("%s: probe lacks %q:\n%s", mode, rule, probe)
+			}
+		}
+		if strings.Contains(probe, "*nat") {
+			t.Errorf("%s: probe without nat still uses it:\n%s", mode, probe)
+		}
+	}
+}
+
+func TestTProxy6InterceptsWithoutNAT(t *testing.T) {
+	p := dualPlan(model.InterceptRedirect)
+	p.TProxy6 = true
+	if got, want := p.Render(), testPlan(model.InterceptRedirect).Render(); got != want {
+		t.Errorf("TProxy6 changed IPv4 rules:\n%s", got)
+	}
+	v6 := p.only(true)
+	for _, j := range v6.Jumps() {
+		if j.Table == "nat" {
+			t.Errorf("IPv6 jump into nat: %v", j)
+		}
+	}
+	if !slices.Contains(v6.Jumps(), Jump{"mangle", "PREROUTING", ChainUDP}) {
+		t.Errorf("IPv6 mangle jump missing: %v", v6.Jumps())
+	}
+	rules := v6.Render()
+	dns := strings.Index(rules, "-A KEENPROXY_UDP -i br0 -s fd00:7::/64 -p udp -m udp --dport 53 -j TPROXY --on-port 5354 --on-ip ::1 --tproxy-mark 0x2000/0x2000")
+	bypass := strings.Index(rules, "-A KEENPROXY_UDP -d fc00::/7 -j RETURN")
+	excluded := strings.Index(rules, "-A KEENPROXY_UDP -i br0 -s fd00:7::88/128 -j RETURN")
+	if excluded < 0 || dns < excluded || bypass < dns {
+		t.Errorf("want excluded, then DNS, then the bypass of the router's ULA resolver:\n%s", rules)
+	}
+	for _, rule := range []string{"-s fd00:7::/64 -p tcp -m tcp --dport 53 -j TPROXY --on-port 5354",
+		"-s fd00:7::/64 -p tcp -j TPROXY --on-port 7902", "-m addrtype --dst-type LOCAL -j RETURN"} {
+		if !strings.Contains(rules, rule) {
+			t.Errorf("rules lack %q:\n%s", rule, rules)
+		}
+	}
+	// Redirect mode intercepts no other UDP, as with IPv4.
+	if strings.Contains(rules, "-p udp -j TPROXY") || strings.Contains(rules, "*nat") {
+		t.Errorf("redirect mode rules:\n%s", rules)
+	}
+	p.Mode = model.InterceptTProxy
+	if rules := p.only(true).Render(); !strings.Contains(rules, "-s fd00:7::/64 -p udp -j TPROXY --on-port 7902") {
+		t.Errorf("TPROXY mode lacks IPv6 UDP:\n%s", rules)
 	}
 }

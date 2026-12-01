@@ -20,12 +20,17 @@ import (
 
 func compileIPv6(t *testing.T, ipv6 bool) Output {
 	t.Helper()
+	return compileIPv6Mode(t, ipv6, false)
+}
+
+func compileIPv6Mode(t *testing.T, ipv6, tproxy6 bool) Output {
+	t.Helper()
 	cfg, err := model.Parse([]byte(testYAML))
 	if err != nil {
 		t.Fatal(err)
 	}
 	out, err := Compile(Input{
-		Config: cfg, RuleSetDir: "/var/keenproxy", IPv6: ipv6,
+		Config: cfg, RuleSetDir: "/var/keenproxy", IPv6: ipv6, IPv6TProxy: tproxy6,
 		Neighbors: map[string]netip.Addr{"02:00:00:00:00:10": netip.MustParseAddr("192.168.7.104")},
 		Neighbors6: map[string][]netip.Addr{
 			"02:00:00:00:00:10": {netip.MustParseAddr("2001:db8:7::10"), netip.MustParseAddr("fd00:7::10")},
@@ -126,7 +131,19 @@ func TestIPv4OnlyKeepsIPv6Out(t *testing.T) {
 
 // sing-box must accept the IPv6 rules: nested logical rules and network sets.
 func TestSingBoxAcceptsIPv6Config(t *testing.T) {
-	out := compileIPv6(t, true)
+	t.Run("nat", func(t *testing.T) { checkSingBoxAccepts(t, compileIPv6Mode(t, true, false)) })
+	// Without the ip6tables nat table the TPROXY inbound also takes TCP.
+	t.Run("tproxy", func(t *testing.T) {
+		out := compileIPv6Mode(t, true, true)
+		if !out.Plan.TProxy6 || !strings.Contains(string(out.SingBox), `"type": "tproxy"`) {
+			t.Fatalf("TProxy6 %v:\n%s", out.Plan.TProxy6, out.SingBox)
+		}
+		checkSingBoxAccepts(t, out)
+	})
+}
+
+func checkSingBoxAccepts(t *testing.T, out Output) {
+	t.Helper()
 	dir := t.TempDir()
 	for name, raw := range out.RuleSets {
 		if err := os.WriteFile(filepath.Join(dir, name), raw, 0o600); err != nil {

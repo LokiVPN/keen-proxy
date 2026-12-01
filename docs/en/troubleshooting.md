@@ -18,8 +18,23 @@ Check the saved group or provider rule, then resolve the domain from the affecte
 
 - **Off by default**: on Keenetic, IPv6 interception is off until it is tested on hardware; set `intercept.ipv6: on` to try it.
 - **Install ip6tables**: on OpenWrt install `ip6tables-nft` (with `iptables-mod-tproxy`, `iptables-mod-nat-extra`, `iptables-mod-extra` and `kmod-ipt-conntrack` for TPROXY, REDIRECT, the router-address bypass and the guards); on Entware install the package that provides `/opt/sbin/ip6tables` and `ip6tables-restore`. Restart the service: KeenProxy checks IPv6 support at startup.
-- **Missing IPv6 NAT or TPROXY**: the firmware lacks an IPv6 match or target the rules need. On KeeneticOS this depends on the installed firmware components. Until they are available, turn IPv6 off for LAN devices in the router or accept that IPv6 bypasses KeenProxy.
+- **Missing IPv6 NAT or TPROXY**: neither the `nat` rules nor the TPROXY-only rules for `mangle` could be loaded. KeenProxy needs no IPv6 NAT on KeeneticOS, but it needs the IPv6 `mangle` table and the `TPROXY`, `mark`, `addrtype` and `conntrack` modules; on KeeneticOS they come with the IPv6 and **Kernel modules for Netfilter** firmware components. The log line `IPv6 interception unavailable` names the rejected rule. If Diagnostics says the firmware TPROXY module is not loaded, press **Load TPROXY and load it at startup** in the IPv6 row: KeenProxy loads the module from `/lib/modules`, re-applies interception and loads it again at every start. Otherwise install the components and restart the service, or turn IPv6 off for LAN devices in the router.
 - **IPv6 is off on the router**: nothing to do; no IPv6 traffic exists.
+- **Partly**: the IPv6 entry jumps disappeared after a firmware rebuild; the watchdog restores them.
+
+The IPv6 row also gives a **reason code**, and the diagnostic ZIP records it in `status.json` (`ipv6`) and in **IPv6 interception changed** audit records, together with `intercept.ipv6` (`setting`), the value in effect (`effective`), the state and the path (`nat` or `tproxy`). `nat_failure` says why the `nat` path is not used. Codes are fixed labels, never command output:
+
+| Code | Meaning |
+| --- | --- |
+| `no_ip6tables`, `no_kernel_ipv6` | `ip6tables` or kernel IPv6 is missing |
+| `no_nat_table`, `no_mangle`, `no_filter` | The IPv6 table is missing |
+| `no_tproxy_target`, `no_redirect_target`, `no_reject_target` | The IPv6 target is missing; on KeeneticOS load the firmware TPROXY module |
+| `no_<name>_match` | The IPv6 match (`addrtype`, `conntrack`, `mark`, `tcp`, `udp`) is missing |
+| `rule_failed:<table>/<chain>` | A rule in that owned chain failed without naming the missing part |
+| `jump_missing:<table>/<chain>` | An installed entry jump disappeared (state **Partly**) |
+| `route_missing` | The IPv6 TPROXY policy route (`ip -6 rule`) disappeared (state **Partly**); the watchdog restores it |
+| `dns_listen_not_wildcard` | The TPROXY path needs `dns.listen` on a wildcard address such as `0.0.0.0:5354` (the default) |
+| `restore_failed`, `command_failed` | The command failed without a line or a known cause |
 
 `intercept.ipv6: off` restores IPv4-only interception. [How IPv6 interception works](network-flow.md#ipv6)
 
@@ -261,8 +276,8 @@ sharing command output.
 | File | What it contains |
 | --- | --- |
 | `README.txt` | Archive format and a summary of the privacy rules |
-| `config.json` | A sanitized summary of applied settings, including routing, connections, and DNS policies |
-| `status.json` | Runtime state at export time, including build identity, interception, connection health, and active fallbacks |
+| `config.json` | A sanitized summary of applied settings, including routing, connections, DNS policies, and `intercept.ipv6` |
+| `status.json` | Runtime state at export time, including build identity, interception, IPv6 interception and its reason code, connection health, and active fallbacks |
 | `journals/routes.jsonl`, `journals/audit.jsonl`, `journals/system.jsonl` | All readable records still retained by KeenProxy, with one event per line |
 
 The ZIP includes the applied settings and records still retained in memory and on disk. Older records may have rotated out.

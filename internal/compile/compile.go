@@ -32,6 +32,9 @@ type Input struct {
 	// IPv6 also intercepts and routes IPv6. The daemon sets it when the
 	// configuration allows IPv6 and the router can intercept it.
 	IPv6 bool
+	// IPv6TProxy intercepts IPv6 TCP and DNS with TPROXY because the router
+	// has no ip6tables nat table; see netfilter.Plan.TProxy6.
+	IPv6TProxy bool
 	// Neighbors6 maps MAC addresses to current global, unique-local and
 	// link-local IPv6 neighbor addresses. A client may have several, such as
 	// privacy addresses; the link-local one matters for its DNS.
@@ -207,7 +210,7 @@ func Compile(in Input) (Output, error) {
 	}
 	classes := clientClasses(c, rules)
 	provider := compileProviderRules(c, rules, in.RuleSetDir)
-	sb, err := json.MarshalIndent(singBox(c, in.RuleSetDir, in.IPv6, networks, conns, chains, tags, managed, classes, provider), "", "  ")
+	sb, err := json.MarshalIndent(singBox(c, in.RuleSetDir, in.IPv6, in.IPv6 && in.IPv6TProxy, networks, conns, chains, tags, managed, classes, provider), "", "  ")
 	if err != nil {
 		return Output{}, err
 	}
@@ -249,6 +252,7 @@ func Compile(in Input) (Output, error) {
 			Excluded:          excluded,
 			Bypass:            bypass,
 			IPv6:              in.IPv6,
+			TProxy6:           in.IPv6 && in.IPv6TProxy,
 		},
 	}, nil
 }
@@ -446,7 +450,7 @@ func failover(c *model.Config) ([]FailoverChain, map[string]string) {
 }
 
 // singBox orders global blocks, client policies, and network policies after sniffing.
-func singBox(c *model.Config, ruleSetDir string, ipv6 bool, networks []policy, conns connOut, chains []FailoverChain, tags map[string]string, managed subscriptionRouting, classes []class, provider providerRouting) obj {
+func singBox(c *model.Config, ruleSetDir string, ipv6, tproxy6 bool, networks []policy, conns connOut, chains []FailoverChain, tags map[string]string, managed subscriptionRouting, classes []class, provider providerRouting) obj {
 	// A dual-stack wildcard accepts both families' REDIRECT and TPROXY targets.
 	listen := "0.0.0.0"
 	if ipv6 {
@@ -454,7 +458,12 @@ func singBox(c *model.Config, ruleSetDir string, ipv6 bool, networks []policy, c
 	}
 	inbounds := []obj{{"type": "redirect", "tag": tagTCPIn, "listen": listen, "listen_port": c.Intercept.TCPPort}}
 	sniffIn := []string{tagTCPIn}
-	if c.Intercept.Mode == model.InterceptTProxy {
+	switch {
+	case tproxy6:
+		// IPv6 TCP arrives here too when the router lacks the ip6tables nat table.
+		inbounds = append(inbounds, obj{"type": "tproxy", "tag": tagUDPIn, "listen": listen, "listen_port": c.Intercept.UDPPort})
+		sniffIn = append(sniffIn, tagUDPIn)
+	case c.Intercept.Mode == model.InterceptTProxy:
 		inbounds = append(inbounds, obj{"type": "tproxy", "tag": tagUDPIn, "listen": listen, "listen_port": c.Intercept.UDPPort, "network": "udp"})
 		sniffIn = append(sniffIn, tagUDPIn)
 	}

@@ -44,6 +44,7 @@ type managementDaemon interface {
 	SystemStats() stats.System
 	DiagnosticNode(tag string) daemon.DiagnosticNode
 	DiagnosticTargetIfCurrent(ctx context.Context, target, revision string) (daemon.DiagnosticReport, error)
+	SetTProxyAutoload(ctx context.Context, enabled bool) error
 }
 
 // uiDeps gives pages display snapshots and revision-checked management operations.

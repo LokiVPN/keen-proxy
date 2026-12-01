@@ -29,6 +29,8 @@ On native OpenWrt, KeenProxy intercepts IPv6 the same way as IPv4. It sends IPv6
 
 Traffic to the router's own addresses, to the networks' IPv6 prefixes, and to link-local, unique-local, multicast and loopback addresses is not intercepted, just like private IPv4 ranges.
 
+KeeneticOS has no `ip6tables` `nat` table, so IPv6 REDIRECT is impossible there. When the startup check finds the `nat` rules unavailable but `mangle` TPROXY working, KeenProxy intercepts IPv6 with TPROXY alone, in both modes: IPv6 TCP goes to the engine's TPROXY inbound, IPv6 DNS over UDP and TCP goes to the DNS frontend, which answers from the address and port the device queried, and in `tproxy` mode other IPv6 UDP is intercepted as before. The same device and network policies, exemptions and cleanup apply, and the IPv6 policy route (`ip -6 rule` for the interception mark) is installed even in `redirect` mode; IPv4 policy routing changes only in `tproxy` mode. This path needs `dns.listen` on a wildcard address, as by default. The log records `ip6tables has no nat table; IPv6 TCP and DNS are intercepted with TPROXY`. Routers with the `nat` table, such as OpenWrt, keep REDIRECT.
+
 When `ip6tables`, IPv6 in the kernel, or any IPv6 match or target the rules need is missing, KeenProxy keeps intercepting IPv4 and shows the reason under **Diagnostics → IPv6**. It checks the whole IPv6 rule set at startup, and if installing IPv6 rules still fails later, it removes them and continues with IPv4. IPv6 devices then bypass KeenProxy unless IPv6 is turned off on the router; Diagnostics does not warn when the LAN has no IPv6.
 
 ## How firewall rules recover after a firmware change

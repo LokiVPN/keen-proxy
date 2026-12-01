@@ -52,12 +52,26 @@ type Entry struct {
 	Firewall *FirewallEvent `json:"firewall,omitempty"`
 
 	FirewallApply *FirewallApplyDiagnostic `json:"firewall_apply,omitempty"`
+	IPv6          *IPv6Status              `json:"ipv6,omitempty"`
 
 	// System.
 	Level   string `json:"level,omitempty"`  // INFO, WARN, ERROR
 	Source  string `json:"source,omitempty"` // keenproxy or sing-box.
 	Message string `json:"message,omitempty"`
 	Count   int    `json:"count,omitempty"` // Consecutive repetition count when greater than one.
+}
+
+// IPv6Status explains IPv6 interception with fixed labels only, so status
+// and audit records can enter the diagnostic archive.
+type IPv6Status struct {
+	Setting   string `json:"setting"`   // intercept.ipv6: auto, on or off
+	Effective string `json:"effective"` // on or off once auto is resolved for the platform
+	State     string `json:"state"`     // on, off, unavailable or degraded
+	Path      string `json:"path,omitempty"`
+	// Failure classes the cause of unavailable or degraded and NATFailure
+	// why the nat path is not used (netfilter.FailureClass).
+	Failure    string `json:"failure,omitempty"`
+	NATFailure string `json:"nat_failure,omitempty"`
 }
 
 // Fields lists the supported exact-match journal filter fields.

@@ -13,6 +13,7 @@ const (
 	diagnosticsPath     = "/diagnostics"
 	diagnosticsFragment = "/fragments/diagnostics/check"
 	diagnosticsFormSize = 4 << 10
+	tproxyAutoloadPath  = "/diagnostics/tproxy-autoload"
 )
 
 // ErrDiagnosticPath maps a reserved or dependent dial to fixed page copy.
@@ -38,7 +39,7 @@ func (p pages) renderDiagnostics(w http.ResponseWriter, r *http.Request, status 
 	data.Message = data.Text[message]
 	data.Diagnostics = diagnosticsPage{
 		Revision: rev, Target: label, CanCheck: canCheck, CanDownload: cfg != nil,
-		State:   diagnosticStateRows(st, data.Lang, data.Text),
+		State:   diagnosticStateRows(st, data.Lang, data.Text, !data.ViewOnly),
 		Updated: time.Now().Format("15:04"),
 		Build:   st.Build, Updates: diagnosticsUpdates(p.deps.UpdateStatus(), data.Text),
 		RefreshURL: diagnosticsPath + query,
@@ -107,6 +108,26 @@ func (p pages) diagnosticsCheck(w http.ResponseWriter, r *http.Request) {
 		}
 		redirectWithFlash(w, r, diagnosticsPath+"?result="+token, flash)
 	}
+}
+
+// diagnosticsTProxyAutoload turns the firmware TPROXY module opt-in on
+// (loading the module now) or off.
+func (p pages) diagnosticsTProxyAutoload(w http.ResponseWriter, r *http.Request) {
+	if !p.diagnosticsForm(w, r) {
+		return
+	}
+	enabled := r.PostForm.Get("autoload") == "on"
+	ctx, cancel := context.WithTimeout(r.Context(), 30*time.Second)
+	defer cancel()
+	if err := p.deps.SetTProxyAutoload(ctx, enabled); err != nil {
+		p.renderDiagnostics(w, r, http.StatusServiceUnavailable, "diag_tproxy_failed")
+		return
+	}
+	flash := "flash_tproxy_autoload_off"
+	if enabled {
+		flash = "flash_tproxy_autoload_on"
+	}
+	redirectWithFlash(w, r, diagnosticsPath, flash)
 }
 
 func (p pages) diagnosticsCheckFragment(w http.ResponseWriter, r *http.Request) {

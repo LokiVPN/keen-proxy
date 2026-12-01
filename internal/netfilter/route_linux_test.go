@@ -4,6 +4,7 @@ package netfilter
 
 import (
 	"net"
+	"os"
 	"slices"
 	"testing"
 
@@ -105,5 +106,33 @@ func TestTProxyRouteAcquiresIPv6RuleForIPv6Route(t *testing.T) {
 	}
 	if !slices.Equal(fixture.families, []int{unix.AF_INET6}) || !slices.Equal(p.families(), []int{unix.AF_INET, unix.AF_INET6}) {
 		t.Fatalf("rule families %v, route families %v", fixture.families, p.families())
+	}
+}
+
+// TestTProxyRoutePresentOnAKernel needs root in a disposable network
+// namespace (the netns integration container); elsewhere it skips.
+func TestTProxyRoutePresentOnAKernel(t *testing.T) {
+	if os.Getenv("KEENPROXY_ROUTE_KERNEL_TEST") == "" || os.Geteuid() != 0 {
+		t.Skip("set KEENPROXY_ROUTE_KERNEL_TEST and run as root in a disposable namespace")
+	}
+	for _, r := range []TProxyRoute{
+		{Mark: 0x2000, Table: 120, IPv6: true, IPv6Only: true},
+		{Mark: 0x2000, Table: 121, IPv6: true},
+	} {
+		if err := r.Apply(); err != nil {
+			t.Fatal(err)
+		}
+		if ok, err := r.Present(); !ok || err != nil {
+			t.Fatalf("%+v applied but not present: %v", r, err)
+		}
+		if err := netlink.RuleDel(r.ruleFor(r.families()[len(r.families())-1])); err != nil {
+			t.Fatal(err)
+		}
+		if ok, err := r.Present(); ok || err != nil {
+			t.Fatalf("%+v present without its rule: %v", r, err)
+		}
+		if err := r.Remove(); err != nil {
+			t.Fatal(err)
+		}
 	}
 }
