@@ -283,3 +283,20 @@ func TestIPv6MissingJumpIsDegradedAndJournaledOnce(t *testing.T) {
 		t.Errorf("journaled states %q", states)
 	}
 }
+
+// TPROXY sends IPv6 DNS to [::1]:<port>; a frontend on one IPv4 address
+// would drop it silently, so IPv6 is reported unavailable instead.
+func TestTProxyPathNeedsADualStackDNSFrontend(t *testing.T) {
+	d := ipv6Daemon(t, &keeneticRunner{}, "ip6tables")
+	d.opt.OpenWrt = false
+	d.cfg.Intercept.IPv6 = model.IPv6On
+	d.cfg.DNS.Listen = "192.168.1.1:5354"
+	out := compileForTest(t, d)
+	if st := d.ipv6StatusLocked(d.cfg); st.State != IPv6Unavailable || st.Failure != netfilter.FailDNSListen || out.Plan.IPv6 {
+		t.Fatalf("status %+v, plan IPv6 %v", st, out.Plan.IPv6)
+	}
+	d.cfg.DNS.Listen = "[::]:5354"
+	if st := d.ipv6StatusLocked(d.cfg); st.State != IPv6On || st.Path != "tproxy" {
+		t.Fatalf("wildcard: %+v", st)
+	}
+}

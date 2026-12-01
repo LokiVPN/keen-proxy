@@ -22,10 +22,16 @@ type TProxyRoute struct {
 	Mark  uint32
 	Table int
 	IPv6  bool // also route marked IPv6 packets locally
+	// IPv6Only leaves IPv4 alone: in redirect mode only IPv6 uses TPROXY
+	// (Plan.TProxy6), and an IPv4 rule would deliver foreign marks locally.
+	IPv6Only bool
 }
 
 // families lists the address families the route covers, IPv4 first.
 func (r TProxyRoute) families() []int {
+	if r.IPv6Only {
+		return []int{unix.AF_INET6}
+	}
 	if r.IPv6 {
 		return []int{unix.AF_INET, unix.AF_INET6}
 	}
@@ -175,6 +181,15 @@ func existingPolicyRule(ops routeOps, want *netlink.Rule) (bool, error) {
 	return false, nil
 }
 
+// sameScopeAndMetric compares the attributes IPv6 does not report as
+// given: it keeps no route scope and reports an unset metric as 1024.
+func sameScopeAndMetric(got, want *netlink.Route) bool {
+	if cmp.Or(want.Family, unix.AF_INET) == unix.AF_INET6 {
+		return got.Priority == want.Priority || want.Priority == 0 && got.Priority == 1024
+	}
+	return got.Scope == want.Scope && got.Priority == want.Priority
+}
+
 func matchingLocalDefault(ops routeOps, want *netlink.Route) (bool, error) {
 	routes, err := ops.RouteListFiltered(cmp.Or(want.Family, unix.AF_INET), &netlink.Route{Table: want.Table}, netlink.RT_FILTER_TABLE)
 	if err != nil {
@@ -183,12 +198,31 @@ func matchingLocalDefault(ops routeOps, want *netlink.Route) (bool, error) {
 	for _, rt := range routes {
 		// A dumped default can omit RTA_DST entirely.
 		if (rt.Dst == nil || rt.Dst.String() == want.Dst.String()) &&
-			rt.Type == want.Type && rt.Scope == want.Scope && rt.LinkIndex == want.LinkIndex &&
-			rt.Priority == want.Priority && rt.Tos == want.Tos && len(rt.Gw) == 0 && len(rt.MultiPath) == 0 {
+			rt.Type == want.Type && rt.LinkIndex == want.LinkIndex &&
+			sameScopeAndMetric(&rt, want) && rt.Tos == want.Tos && len(rt.Gw) == 0 && len(rt.MultiPath) == 0 {
 			return true, nil
 		}
 	}
 	return false, nil
+}
+
+// Present reports whether every family's policy rule and local default route
+// exist; firmware can remove them without touching iptables.
+func (r TProxyRoute) Present() (bool, error) {
+	ops := &netlink.Handle{}
+	for _, family := range r.families() {
+		rt, err := r.routeFor(family)
+		if err != nil {
+			return false, err
+		}
+		if ok, err := existingPolicyRule(ops, r.ruleFor(family)); err != nil || !ok {
+			return false, err
+		}
+		if ok, err := matchingLocalDefault(ops, rt); err != nil || !ok {
+			return false, err
+		}
+	}
+	return true, nil
 }
 
 // Remove deletes every copy of the policy rules and removes the local routes.

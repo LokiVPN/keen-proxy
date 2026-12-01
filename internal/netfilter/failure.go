@@ -22,6 +22,9 @@ const (
 	FailNoReject     = "no_reject_target"
 	FailRestore      = "restore_failed" // restore failed without naming a line
 	FailCommand      = "command_failed" // any other command failure
+	FailRouteMissing = "route_missing"  // the TPROXY policy route disappeared
+	// FailDNSListen means the TPROXY path needs dns.listen on a wildcard address.
+	FailDNSListen = "dns_listen_not_wildcard"
 	// JumpMissing prefixes "<table>/<chain>" of an owned IPv6 chain whose
 	// entry jump disappeared after installation.
 	JumpMissing = "jump_missing:"
@@ -81,7 +84,7 @@ func FailureClass(err error) string {
 func KnownFailureClass(class string) bool {
 	switch class {
 	case FailNoIP6Tables, FailNoKernelIPv6, FailNoNATTable, FailNoMangle, FailNoFilter,
-		FailNoTProxy, FailNoRedirect, FailNoReject, FailRestore, FailCommand:
+		FailNoTProxy, FailNoRedirect, FailNoReject, FailRestore, FailCommand, FailRouteMissing, FailDNSListen:
 		return true
 	}
 	if name, ok := strings.CutPrefix(class, "no_"); ok {

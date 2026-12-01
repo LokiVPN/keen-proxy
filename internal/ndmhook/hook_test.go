@@ -58,6 +58,7 @@ func TestShellCallbackFiltersEventsWithoutHelper(t *testing.T) {
 		want          bool
 	}{
 		{"iptables", "nat", true}, {"iptables", "filter", true}, {"iptables", "mangle", true}, {"", "nat", true},
+		{"ip6tables", "mangle", true}, {"ip6tables", "filter", true},
 		{"ip6tables", "nat", false}, {"iptables", "raw", false}, {"iptables", "", false}, {"unexpected", "nat", false},
 	} {
 		t.Run(tc.family+"/"+tc.table, func(t *testing.T) {

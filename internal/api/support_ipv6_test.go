@@ -41,4 +41,11 @@ func TestSupportArchiveExplainsIPv6WithLabelsOnly(t *testing.T) {
 			t.Errorf("entry lacks %s: %s", want, raw)
 		}
 	}
+
+	entry = journal.Entry{Actor: "user", Action: daemon.TProxyAutoloadAction, Target: "xt_TPROXY", Result: "error",
+		Details: "enabled=true: load xt_TPROXY: unknown symbol (from 192.0.2.7)"}
+	raw, _ = json.Marshal(supportEntry(journal.Audit, entry, alias))
+	if !strings.Contains(string(raw), `"details":"enabled=true"`) || strings.Contains(string(raw), "192.0.2.7") {
+		t.Errorf("autoload entry: %s", raw)
+	}
 }

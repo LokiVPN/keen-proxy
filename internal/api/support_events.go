@@ -38,7 +38,7 @@ func supportEntry(kind journal.Kind, e journal.Entry, alias supportAlias) journa
 			"Interception rules not restored", "Direct DNS fallback", "Restore selected DNS route",
 			"IP database updated", "IP database update failed", "DNS query blocked",
 			"Switch to fallback", "No working connection", "Return to primary", "Return to higher priority",
-			daemon.IPv6AuditAction, daemon.TProxyAutoloadAction)
+			daemon.IPv6AuditAction, daemon.TProxyAutoloadAction, daemon.RouteRestoredAction)
 		if safe.Action == "" {
 			safe.Action = "Other audit event"
 		}
@@ -47,8 +47,15 @@ func supportEntry(kind journal.Kind, e journal.Entry, alias supportAlias) journa
 		safe.Details = failureClass(e.Details)
 		safe.Firewall = supportFirewall(e)
 		safe.FirewallApply = supportFirewallApply(e)
-		if safe.Action == daemon.IPv6AuditAction {
+		switch safe.Action {
+		case daemon.IPv6AuditAction:
 			safe.IPv6 = supportIPv6(e.IPv6)
+		case daemon.TProxyAutoloadAction:
+			for _, choice := range []string{"enabled=true", "enabled=false"} {
+				if strings.HasPrefix(e.Details, choice) {
+					safe.Details = choice
+				}
+			}
 		}
 	case journal.System:
 		safe.Level = known(e.Level, "INFO", "WARN", "ERROR")

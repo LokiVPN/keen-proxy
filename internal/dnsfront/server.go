@@ -118,7 +118,7 @@ func (s *Server) Start() error {
 	if err != nil {
 		return err
 	}
-	s.udp = &dns.Server{PacketConn: tproxyPacketConn(udpConn), Handler: h}
+	s.udp = &dns.Server{PacketConn: tproxyPacketConn(udpConn, s.cfg.Log), Handler: h}
 	s.tcp = &dns.Server{Listener: tcpLn, Handler: h}
 	go s.udp.ActivateAndServe()
 	go s.tcp.ActivateAndServe()

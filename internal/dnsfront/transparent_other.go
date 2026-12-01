@@ -3,6 +3,7 @@
 package dnsfront
 
 import (
+	"log/slog"
 	"net"
 	"syscall"
 )
@@ -11,4 +12,4 @@ import (
 func transparent(string, string, syscall.RawConn) error { return nil }
 
 // tproxyPacketConn returns c unchanged outside Linux.
-func tproxyPacketConn(c net.PacketConn) net.PacketConn { return c }
+func tproxyPacketConn(c net.PacketConn, _ *slog.Logger) net.PacketConn { return c }

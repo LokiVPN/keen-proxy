@@ -60,7 +60,11 @@ func (d *Daemon) ipv6State(cfg *model.Config) (state, reason string) {
 		}
 		return IPv6Unavailable, IPv6NoTargets
 	}
-	err := d.probeIPv6(cfg.Intercept.Mode).Err
+	probe := d.probeIPv6(cfg.Intercept.Mode)
+	err := probe.Err
+	if err == nil && probe.TProxy && !dualStackDNS(cfg) {
+		return IPv6Unavailable, IPv6NoTargets
+	}
 	switch {
 	case errors.Is(err, netfilter.ErrNoIP6Tables):
 		return IPv6Unavailable, IPv6NoTools
@@ -103,6 +107,14 @@ func (d *Daemon) probeIPv6(mode model.InterceptMode) netfilter.IPv6Probe {
 	return result
 }
 
+// dualStackDNS reports a DNS frontend on a wildcard address, which Go opens
+// as one IPv6 socket that also takes IPv4. TPROXY hands IPv6 DNS to
+// [::1]:<port>, so a frontend bound to one IPv4 address cannot receive it.
+func dualStackDNS(cfg *model.Config) bool {
+	listen, err := netip.ParseAddrPort(cfg.DNS.Listen)
+	return err == nil && listen.Addr().IsUnspecified()
+}
+
 // IPv6Degraded is the state of installed IPv6 interception whose entry
 // jump disappeared; the watchdog restores it.
 const IPv6Degraded = "degraded"
@@ -122,6 +134,9 @@ func (d *Daemon) ipv6StatusLocked(cfg *model.Config) journal.IPv6Status {
 		st.NATFailure = netfilter.FailureClass(probe.NATErr)
 		if st.Failure == "" {
 			st.Failure = netfilter.FailureClass(probe.Err)
+		}
+		if st.Failure == "" && probe.TProxy && !dualStackDNS(cfg) {
+			st.Failure = netfilter.FailDNSListen
 		}
 		if st.State == IPv6On {
 			st.Path = "nat"

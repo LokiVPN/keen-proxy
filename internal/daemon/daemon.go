@@ -856,7 +856,8 @@ func (d *Daemon) applyLocked(ctx context.Context, cfg *model.Config) error {
 		}
 	}
 
-	newRoute := netfilter.TProxyRoute{Mark: cfg.Intercept.FWMark, Table: cfg.Intercept.RouteTable, IPv6: out.Plan.IPv6}
+	newRoute := netfilter.TProxyRoute{Mark: cfg.Intercept.FWMark, Table: cfg.Intercept.RouteTable, IPv6: out.Plan.IPv6,
+		IPv6Only: cfg.Intercept.Mode != model.InterceptTProxy}
 	wantRoute := cfg.Intercept.Mode == model.InterceptTProxy || out.Plan.TProxy6
 	if d.routeOn && (!wantRoute || newRoute != d.route) {
 		d.removeRouteLocked()
@@ -866,7 +867,7 @@ func (d *Daemon) applyLocked(ctx context.Context, cfg *model.Config) error {
 		if d.startupBlocked != nil {
 			d.routeRelease, err = newRoute.Acquire()
 		} else {
-			err = newRoute.Apply()
+			err = applyTProxyRoute(newRoute)
 		}
 		if err != nil {
 			return err
@@ -1035,6 +1036,7 @@ func (d *Daemon) startDNS() error {
 func (d *Daemon) watch(ctx context.Context) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
+	d.checkRouteLocked()
 	if d.planGuard != nil {
 		// Repair the guard or the prepared plan before recompiling neighbors.
 		d.checkFirewall(ctx, "watchdog")
@@ -1278,8 +1280,12 @@ func (d *Daemon) Status(ctx context.Context) Status {
 	st.Firewall = d.planOn && failure == nil
 	_, st.IPv6Reason = d.ipv6State(d.cfg)
 	st.IPv6Detail = d.ipv6StatusLocked(d.cfg)
-	if st.IPv6Detail.State == IPv6On && failure != nil && failure.Family == "ipv6" {
+	switch {
+	case st.IPv6Detail.State != IPv6On:
+	case failure != nil && failure.Family == "ipv6":
 		st.IPv6Detail.State, st.IPv6Detail.Failure = IPv6Degraded, netfilter.JumpMissing+failure.Table+"/"+failure.Target
+	case st.IPv6Detail.Path == "tproxy" && d.routeMissingLocked():
+		st.IPv6Detail.State, st.IPv6Detail.Failure = IPv6Degraded, netfilter.FailRouteMissing
 	}
 	st.IPv6 = st.IPv6Detail.State
 	d.noteIPv6Locked(st.IPv6Detail)

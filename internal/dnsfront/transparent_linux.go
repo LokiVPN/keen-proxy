@@ -3,11 +3,13 @@ package dnsfront
 import (
 	"encoding/binary"
 	"errors"
+	"log/slog"
 	"net"
 	"net/netip"
 	"strings"
 	"sync"
 	"syscall"
+	"time"
 
 	"golang.org/x/net/ipv4"
 	"golang.org/x/net/ipv6"
@@ -40,7 +42,7 @@ func transparent(network, _ string, c syscall.RawConn) error {
 // on port 53; the answer must leave from that address and port. The socket
 // can choose the source address (IPV6_PKTINFO) but not the port, so those
 // answers go through a raw socket. Other sockets are returned unchanged.
-func tproxyPacketConn(c net.PacketConn) net.PacketConn {
+func tproxyPacketConn(c net.PacketConn, log *slog.Logger) net.PacketConn {
 	udp, ok := c.(*net.UDPConn)
 	if !ok {
 		return c
@@ -64,15 +66,17 @@ func tproxyPacketConn(c net.PacketConn) net.PacketConn {
 	if serr != nil || on != 1 {
 		return c
 	}
-	return &tproxyConn{UDPConn: udp, port: uint16(udp.LocalAddr().(*net.UDPAddr).Port), raw: -1}
+	return &tproxyConn{UDPConn: udp, port: uint16(udp.LocalAddr().(*net.UDPAddr).Port), raw: -1, log: log}
 }
 
 // tproxyConn reads each query's destination and answers from it.
 type tproxyConn struct {
 	*net.UDPConn
-	port uint16
-	mu   sync.Mutex
-	raw  int // IPPROTO_RAW socket, opened on first TPROXY answer; -1 before
+	port    uint16
+	log     *slog.Logger
+	mu      sync.Mutex
+	raw     int       // IPPROTO_RAW socket, opened on first TPROXY answer; -1 before
+	lastErr time.Time // last logged raw send failure
 }
 
 // tproxyAddr is the client address together with what the client queried.
@@ -80,6 +84,7 @@ type tproxyAddr struct {
 	*net.UDPAddr
 	dst     netip.AddrPort
 	ifindex int
+	raw     bool // a TPROXY query: answer through the raw socket
 }
 
 // tproxyUDPSize caps TPROXY answers: raw packets are never fragmented, and
@@ -88,7 +93,7 @@ const tproxyUDPSize = 1232
 
 // maxUDPSize reports the answer size limit for a TPROXY query, or 0.
 func (a *tproxyAddr) maxUDPSize() int {
-	if a.dst.IsValid() && a.dst.Addr().Is6() && !a.dst.Addr().Is4In6() {
+	if a.raw {
 		return tproxyUDPSize
 	}
 	return 0
@@ -117,6 +122,8 @@ func (c *tproxyConn) ReadFrom(b []byte) (int, net.Addr, error) {
 	if (!a.dst.IsValid() || a.dst.Addr().Is4In6()) && local.IsValid() {
 		a.dst = netip.AddrPortFrom(local, c.port)
 	}
+	// REDIRECT (OpenWrt nat) rewrites the port to ours; TPROXY keeps the original.
+	a.raw = a.dst.IsValid() && a.dst.Port() != c.port && a.dst.Addr().Is6() && !a.dst.Addr().Is4In6()
 	return n, a, nil
 }
 
@@ -125,8 +132,12 @@ func (c *tproxyConn) WriteTo(b []byte, addr net.Addr) (int, error) {
 	if !ok || !a.dst.IsValid() {
 		return c.UDPConn.WriteTo(b, addr)
 	}
-	if a.dst.Port() != c.port && a.maxUDPSize() > 0 {
-		return len(b), c.writeRaw(b, a)
+	if a.raw {
+		if err := c.writeRaw(b, a); err != nil {
+			c.logRawError(err)
+			return 0, err
+		}
+		return len(b), nil
 	}
 	// Answer from the address the query reached, as miekg/dns does.
 	src := a.dst.Addr().Unmap()
@@ -149,7 +160,8 @@ func (c *tproxyConn) writeRaw(b []byte, a *tproxyAddr) error {
 		if err != nil {
 			return err
 		}
-		if err := unix.SetsockoptInt(fd, unix.SOL_IPV6, unix.IPV6_HDRINCL, 1); err != nil {
+		// IPPROTO_RAW implies the header; kernels before 4.5 lack the option.
+		if err := unix.SetsockoptInt(fd, unix.SOL_IPV6, unix.IPV6_HDRINCL, 1); err != nil && !errors.Is(err, unix.ENOPROTOOPT) {
 			unix.Close(fd)
 			return err
 		}
@@ -158,6 +170,18 @@ func (c *tproxyConn) writeRaw(b []byte, a *tproxyAddr) error {
 	client := a.AddrPort()
 	return unix.Sendto(c.raw, udp6Packet(a.dst, client, b), 0,
 		&unix.SockaddrInet6{Addr: client.Addr().As16(), ZoneId: uint32(a.ifindex)})
+}
+
+// logRawError reports failed TPROXY answers at most once a minute: the
+// DNS server discards write errors, and clients only see timeouts.
+func (c *tproxyConn) logRawError(err error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.log == nil || time.Since(c.lastErr) < time.Minute {
+		return
+	}
+	c.lastErr = time.Now()
+	c.log.Warn("IPv6 DNS answer through TPROXY could not be sent", "err", err)
 }
 
 func (c *tproxyConn) Close() error {

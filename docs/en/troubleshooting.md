@@ -32,6 +32,8 @@ The IPv6 row also gives a **reason code**, and the diagnostic ZIP records it in 
 | `no_<name>_match` | The IPv6 match (`addrtype`, `conntrack`, `mark`, `tcp`, `udp`) is missing |
 | `rule_failed:<table>/<chain>` | A rule in that owned chain failed without naming the missing part |
 | `jump_missing:<table>/<chain>` | An installed entry jump disappeared (state **Partly**) |
+| `route_missing` | The IPv6 TPROXY policy route (`ip -6 rule`) disappeared (state **Partly**); the watchdog restores it |
+| `dns_listen_not_wildcard` | The TPROXY path needs `dns.listen` on a wildcard address such as `0.0.0.0:5354` (the default) |
 | `restore_failed`, `command_failed` | The command failed without a line or a known cause |
 
 `intercept.ipv6: off` restores IPv4-only interception. [How IPv6 interception works](network-flow.md#ipv6)

@@ -321,8 +321,9 @@ func (p Plan) renderRecoveryDrops(b *strings.Builder) {
 		// DNAT is a conntrack virtual state. Exempt it before matching NEW
 		// because a newly destination-translated flow has both states.
 		w("-A %s %s -m conntrack --ctstate DNAT -j RETURN", chain, in)
-		if p.mangleOnly() {
-			// TPROXY keeps the destination; its mark identifies intercepted DNS.
+		if chain == ChainDNSGuard && p.mangleOnly() {
+			// TPROXY keeps the destination; its mark identifies intercepted
+			// DNS on INPUT. Intercepted packets never reach FORWARD (QUIC).
 			w("-A %s %s -m mark --mark 0x%x/0x%x -j RETURN", chain, in, p.FWMark, p.FWMark)
 		}
 		for _, proto := range []string{"tcp", "udp"} {

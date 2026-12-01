@@ -651,6 +651,14 @@ python3 -c 'import json,sys; d=json.load(open(sys.argv[1]))["ipv6_detail"]; asse
 api_get 'journal/audit?limit=200' | python3 -c 'import json,sys; assert any(e.get("action")=="IPv6 interception changed" and e.get("ipv6",{}).get("path")=="tproxy" for e in json.load(sys.stdin)["entries"])' ||
 	fail "IPv6 status change missing from the audit journal"
 ok "status and the audit journal name the IPv6 TPROXY path and why nat is not used"
+! ip rule | grep -q 'fwmark 0x' || fail "redirect mode installed an IPv4 TPROXY policy rule"
+ip -6 rule del pref 10100 || fail "IPv6 policy rule missing"
+for i in $(seq 1 25); do
+	ip -6 rule | grep -q 'fwmark 0x' && break
+	sleep 0.2
+done
+ip -6 rule | grep -q 'fwmark 0x' || { cat /tmp/keenproxy-nonat6.log; fail "watchdog did not restore the IPv6 policy rule"; }
+ok "redirect mode keeps IPv4 policy routing untouched; the watchdog restores a removed IPv6 rule"
 for transport in +notcp +tcp; do
 	a=$(ip netns exec client dig -6 "$transport" +short +time=2 +tries=1 @2001:4860:4860::8888 example.test A)
 	[ "$a" = "198.51.100.2" ] || { cat /tmp/keenproxy-nonat6.log; fail "IPv6 DNS over TPROXY ($transport): '$a'"; }
@@ -697,7 +705,7 @@ import socket,time
 s=socket.socket(socket.AF_UNIX,socket.SOCK_STREAM)
 s.bind('/var/run/ndm.core.socket')
 s.listen()
-time.sleep(120)
+time.sleep(300)
 PY
 NDMPID=$!
 for i in $(seq 1 20); do
@@ -746,6 +754,27 @@ wait "$KPID"
 rm -rf "$FIREWALL_TEST_DIR"
 [ ! -e "$HOOK" ] || fail "owned NDM hook remains after stop"
 [ ! -e /var/run/keenproxy/netfilter/changed ] || fail "event marker remains after stop"
+# IPv6 rules live in ip6tables filter and mangle; an NDM rebuild of either
+# must wake the check too, not only the next poll.
+/opt/bin/keenproxy -config /opt/etc/keenproxy/config.yaml -rule-sets /tmp/event6-rule-sets -watch 1h \
+    -iptables /usr/sbin/iptables -iptables-restore /usr/sbin/iptables-restore >/tmp/keenproxy-event6.log 2>&1 &
+KPID=$!
+for i in $(seq 1 50); do
+    ip6tables -t filter -C INPUT -j KEENPROXY_DNS_GUARD 2>/dev/null && break
+    kill -0 "$KPID" 2>/dev/null || { cat /tmp/keenproxy-event6.log; fail "IPv6 event instance exited"; }
+    sleep 0.2
+done
+[ -x "$HOOK" ] || { cat /tmp/keenproxy-event6.log; fail "NDM hook not installed for the IPv6 check"; }
+ip6tables -t filter -D INPUT -j KEENPROXY_DNS_GUARD || fail "IPv6 filter jump was not installed"
+type=ip6tables table=filter sh "$HOOK"
+for i in $(seq 1 30); do
+    ip6tables -t filter -C INPUT -j KEENPROXY_DNS_GUARD 2>/dev/null && break
+    sleep 0.1
+done
+ip6tables -t filter -C INPUT -j KEENPROXY_DNS_GUARD 2>/dev/null || { cat /tmp/keenproxy-event6.log; fail "NDM ip6tables callback did not restore the IPv6 jump"; }
+kill -TERM "$KPID"
+wait "$KPID"
+ok "NDM ip6tables callback restores a deleted IPv6 jump before the one-hour poll"
 kill "$NDMPID"
 ok "NDM lifecycle cleanup is safe"
 

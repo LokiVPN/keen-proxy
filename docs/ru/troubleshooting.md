@@ -32,6 +32,8 @@
 | `no_<name>_match` | Нет условия IPv6 (`addrtype`, `conntrack`, `mark`, `tcp`, `udp`) |
 | `rule_failed:<table>/<chain>` | Не загрузилось правило в этой цепочке KeenProxy, а недостающая часть не названа |
 | `jump_missing:<table>/<chain>` | Пропал установленный переход в цепочку (состояние **Частично**) |
+| `route_missing` | Пропал маршрут политики IPv6 для TPROXY (`ip -6 rule`; состояние **Частично**); сторож фаервола его восстановит |
+| `dns_listen_not_wildcard` | Для пути через TPROXY `dns.listen` должен быть на адресе-шаблоне, например `0.0.0.0:5354` (по умолчанию) |
 | `restore_failed`, `command_failed` | Команда не выполнилась без номера строки или известной причины |
 
 `intercept.ipv6: off` возвращает перехват только IPv4. [Как работает перехват IPv6](network-flow.md#ipv6)

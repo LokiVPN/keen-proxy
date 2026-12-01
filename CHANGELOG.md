@@ -3,6 +3,7 @@
 ## Unreleased
 
 - **Intercept IPv6 on KeeneticOS.** KeeneticOS has no `ip6tables` `nat` table, so IPv6 interception reported "the firmware lacks IPv6 NAT or TPROXY support" and IPv6 traffic and DNS bypassed KeenProxy. When the `nat` rules cannot load but `mangle` TPROXY can, KeenProxy now intercepts IPv6 TCP and DNS (UDP and TCP, including queries to the router) with TPROXY alone, in both modes, and IPv6 UDP in `tproxy` mode. Routers with the `nat` table, such as OpenWrt, keep REDIRECT.
+- KeeneticOS: NDM `ip6tables` filter and mangle rebuilds now trigger the immediate repair that `iptables` rebuilds already did, and the watchdog restores a removed IPv6 TPROXY policy route. In `redirect` mode the IPv6 TPROXY path leaves IPv4 policy routing untouched.
 - KeeneticOS: **Diagnostics → IPv6** can load the firmware TPROXY module (`xt_TPROXY`) without a restart and keep loading it at every start; another button stops that.
 - Explain IPv6 interception: **Diagnostics**, `status.json` and the diagnostic ZIP show `intercept.ipv6` and the value in effect, the state (including **Partly** when installed IPv6 jumps disappear), the path (`nat` or `tproxy`) and a fixed reason code such as `no_nat_table` or `no_tproxy_target`; the audit journal records every change. `config.json` in the ZIP now includes `intercept.ipv6`.
 

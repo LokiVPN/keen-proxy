@@ -204,9 +204,11 @@ func prepareEvent(path string) error {
 
 func hookScript(event string) []byte {
 	// Only shell builtins are needed. A queued callback after stop is harmless.
+	// IPv6 interception uses ip6tables filter and mangle (KeeneticOS has no
+	// IPv6 nat table), so their rebuilds wake the check as IPv4 ones do.
 	quoted := "'" + strings.ReplaceAll(event, "'", "'\"'\"'") + "'"
 	return []byte(marker + "\n" + `case "${type:-iptables}:$table" in
-    iptables:nat|iptables:filter|iptables:mangle) ;;
+    iptables:nat|iptables:filter|iptables:mangle|ip6tables:filter|ip6tables:mangle) ;;
     *) exit 0 ;;
 esac
 ` + "event=" + quoted + "\n" + `[ -f "$event" ] && [ ! -L "$event" ] || exit 0
