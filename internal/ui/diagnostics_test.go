@@ -499,7 +499,7 @@ func TestDiagnosticsForbidsViewActions(t *testing.T) {
 	// neither the updater nor the other diagnostics dependencies.
 	h := New(fakeDeps{}, Options{Role: func(*http.Request) Role { return RoleView }})
 	for _, path := range []string{
-		"/diagnostics/check", "/updates/check", "/updates/install", "/updates/rollback", "/updates/preferences",
+		"/diagnostics/check", "/diagnostics/tproxy-autoload", "/updates/check", "/updates/install", "/updates/rollback", "/updates/preferences",
 	} {
 		t.Run(path, func(t *testing.T) {
 			w := httptest.NewRecorder()
@@ -548,5 +548,39 @@ func TestDiagnosticsWarnsAboutConflictingServices(t *testing.T) {
 	w = diagnosticRequest(diagnosticsHandler(f), http.MethodGet, "/diagnostics", "owner", nil)
 	if strings.Contains(w.Body.String(), "Other routing services") {
 		t.Error("conflict row shown without conflicts")
+	}
+}
+
+func (f *diagnosticsFixture) SetTProxyAutoload(_ context.Context, enabled bool) error {
+	f.state.TProxyAutoload = enabled
+	f.state.TProxyLoaded = f.state.TProxyLoaded || enabled
+	return nil
+}
+
+func TestDiagnosticsLoadsTheFirmwareTProxyModule(t *testing.T) {
+	f := &diagnosticsFixture{state: DiagnosticStatus{Started: time.Now(), Core: true, Firewall: true, DNS: true,
+		IPv6: "unavailable", IPv6Reason: "no_targets", IPv6LAN: true, TProxyModule: true}}
+	h := diagnosticsHandler(f)
+	body := diagnosticRequest(h, http.MethodGet, "/diagnostics", "owner", nil).Body.String()
+	assertContains(t, body, "TPROXY module is not loaded")
+	assertContains(t, body, `action="/diagnostics/tproxy-autoload"`)
+	assertContains(t, body, `name="autoload" value="on"`)
+
+	w := diagnosticRequest(h, http.MethodPost, "/diagnostics/tproxy-autoload", "owner", url.Values{"autoload": {"on"}})
+	if w.Code != http.StatusSeeOther || !f.state.TProxyAutoload {
+		t.Fatalf("enable: HTTP %d, autoload %v", w.Code, f.state.TProxyAutoload)
+	}
+	body = diagnosticRequest(h, http.MethodGet, "/diagnostics", "owner", nil).Body.String()
+	assertContains(t, body, "loaded at every start")
+	assertContains(t, body, `name="autoload" value="off"`)
+	diagnosticRequest(h, http.MethodPost, "/diagnostics/tproxy-autoload", "owner", url.Values{"autoload": {"off"}})
+	if f.state.TProxyAutoload {
+		t.Error("autoload stays on")
+	}
+
+	// Other platforms have no firmware module and get no button.
+	f.state.TProxyModule = false
+	if body := diagnosticRequest(h, http.MethodGet, "/diagnostics", "owner", nil).Body.String(); strings.Contains(body, "tproxy-autoload") {
+		t.Error("button without a firmware module")
 	}
 }

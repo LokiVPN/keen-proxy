@@ -53,6 +53,8 @@ type Deps interface {
 	DiagnosticStatus(context.Context) DiagnosticStatus
 	DiagnosticNode(target string) DiagnosticNode
 	CheckDiagnosticTarget(ctx context.Context, target, revision string) (DiagnosticCheckResult, error)
+	// SetTProxyAutoload saves the TPROXY module opt-in; enabling also loads it.
+	SetTProxyAutoload(ctx context.Context, enabled bool) error
 	SupportBundle(http.ResponseWriter, *http.Request)
 	UpdateStatus() update.Status
 	CheckUpdates(context.Context)
@@ -73,6 +75,9 @@ type DiagnosticStatus struct {
 	// IPv6 is on, off or unavailable; IPv6Reason names why it is unavailable.
 	IPv6, IPv6Reason string
 	IPv6LAN          bool // the LAN has routable IPv6 prefixes
+	// TProxyModule tells that the KeeneticOS firmware ships the TPROXY
+	// module; TProxyLoaded and TProxyAutoload give its state and opt-in.
+	TProxyModule, TProxyLoaded, TProxyAutoload bool
 	// Conflicts names enabled services that also intercept or route traffic.
 	Conflicts []string
 }

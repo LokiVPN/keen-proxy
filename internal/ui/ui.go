@@ -107,6 +107,7 @@ func New(deps Deps, opts Options) http.Handler {
 	mux.HandleFunc("GET /fragments/connection/{id}/hosts", p.connectionDetailFragment("connection-hosts"))
 	mux.HandleFunc("GET /diagnostics", p.diagnosticsGet)
 	mux.HandleFunc("POST /diagnostics/check", p.diagnosticsCheck)
+	mux.HandleFunc("POST "+tproxyAutoloadPath, p.diagnosticsTProxyAutoload)
 	mux.HandleFunc("GET /fragments/diagnostics/check", p.diagnosticsCheckFragment)
 	mux.HandleFunc("GET /diagnostics/bundle.zip", p.diagnosticsBundle)
 	mux.HandleFunc("GET "+configPagePath, p.configPageGet)

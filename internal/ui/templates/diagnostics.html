@@ -99,7 +99,7 @@
 
 {{define "diagnostics-rows"}}
           {{range .}}
-          <tr><th scope="row">{{.Label}}</th><td>{{if .Chip.Label}}<span class="chip {{.Chip.Class}}">{{.Chip.Label}}</span>{{end}}{{if .Value}}<span>{{.Value}}</span>{{end}}</td></tr>
+          <tr><th scope="row">{{.Label}}</th><td>{{if .Chip.Label}}<span class="chip {{.Chip.Class}}">{{.Chip.Label}}</span>{{end}}{{if .Value}}<span>{{.Value}}</span>{{end}}{{if .Action}}<form class="row-btns" action="{{.Action}}" method="post"><input type="hidden" name="autoload" value="{{.Autoload}}"><button class="btn detail-small-button cbi-button cbi-button-apply" type="submit">{{.ActionLabel}}</button></form>{{end}}</td></tr>
           {{end}}
 {{end}}
 

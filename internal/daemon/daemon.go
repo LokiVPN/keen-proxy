@@ -280,6 +280,7 @@ func (d *Daemon) startLocked(ctx context.Context) (<-chan struct{}, error) {
 		}
 	}
 	d.started = time.Now()
+	d.autoloadTProxyLocked()
 	blocked := d.tproxyPreflight(ctx, cfg)
 	if ctx.Err() != nil {
 		return nil, nil
@@ -1238,6 +1239,10 @@ type Status struct {
 	// IPv6LAN tells that the LAN has routable IPv6 prefixes, so IPv6 that
 	// is not intercepted actually bypasses KeenProxy.
 	IPv6LAN bool `json:"ipv6_lan"`
+	// TProxyModule reports the KeeneticOS firmware TPROXY module and
+	// TProxyAutoload the opt-in that loads it at startup.
+	TProxyModule   netfilter.TProxyModule `json:"tproxy_module"`
+	TProxyAutoload bool                   `json:"tproxy_autoload"`
 	// Conflicts lists enabled OpenWrt services that also intercept or route traffic.
 	Conflicts []string `json:"conflicts,omitempty"`
 }
@@ -1265,6 +1270,7 @@ func (d *Daemon) Status(ctx context.Context) Status {
 	st.Firewall = d.planOn && d.opt.Firewall.Healthy(ctx, d.plan)
 	st.IPv6, st.IPv6Reason = d.ipv6State(d.cfg)
 	st.IPv6LAN = len(d.lanPrefixes6(d.cfg)) > 0
+	st.TProxyModule, st.TProxyAutoload = tproxyModuleState(), d.tproxyAutoload()
 	st.Conflicts = enabledConflicts("/etc/rc.d")
 	st.GeoIP = d.geoInfoLocked()
 	st.ConnCountries = d.geo.conns
