@@ -76,8 +76,14 @@ probe 2001:db8:1::1
                     ['ip', 'netns', 'exec', 'client', 'ip', 'neigh'],
                     ['ip', 'netns', 'exec', 'wan', 'ip', '-4', 'route'],
                     ['ip', 'netns', 'exec', 'wan', 'ip', 'neigh'],
-                    ['ip', '-d', 'link', 'show', 'master', 'br0'], ['nft', 'list', 'ruleset'],
-                    ['ip', 'netns', 'exec', 'client', 'ping', '-n', '-c', '3', '-W', '1', '198.51.100.3'])
+                    ['ip', '-d', 'link', 'show', 'master', 'br0'], ['ip', '-4', 'addr'],
+                    ['sh', '-c', 'grep . /proc/sys/net/ipv4/conf/*/rp_filter /proc/sys/net/ipv4/conf/*/arp_ignore '
+                     '/proc/sys/net/bridge/* 2>&1; cat /proc/net/nf_conntrack 2>&1 | grep -v udp | head -20'],
+                    ['ip', 'netns', 'exec', 'client', 'ping', '-n', '-c', '1', '-W', '1', '192.168.77.1'],
+                    ['sh', '-c', 'grep -E "^(Ip|Icmp):" /proc/net/snmp; ip -s link show br0; ip -s link show veth-w'],
+                    ['ip', 'netns', 'exec', 'client', 'ping', '-n', '-c', '3', '-W', '1', '198.51.100.3'],
+                    ['sh', '-c', 'grep -E "^(Ip|Icmp):" /proc/net/snmp; ip -s link show br0; ip -s link show veth-w; ip neigh'],
+                    ['ip', 'netns', 'exec', 'wan', 'sh', '-c', 'grep -E "^(Ip|Icmp):" /proc/net/snmp; ip -4 addr'])
         out = ''
         for command in commands:
             try:
