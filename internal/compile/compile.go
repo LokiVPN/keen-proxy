@@ -35,6 +35,9 @@ type Input struct {
 	// IPv6TProxy intercepts IPv6 TCP and DNS with TPROXY because the router
 	// has no ip6tables nat table; see netfilter.Plan.TProxy6.
 	IPv6TProxy bool
+	// BlockIPv6 rejects IPv6 beyond the LAN for VPN devices instead; the
+	// daemon sets it when IPv6 is not intercepted and the setting allows it.
+	BlockIPv6 bool
 	// Neighbors6 maps MAC addresses to current global, unique-local and
 	// link-local IPv6 neighbor addresses. A client may have several, such as
 	// privacy addresses; the link-local one matters for its DNS.
@@ -253,8 +256,63 @@ func Compile(in Input) (Output, error) {
 			Bypass:            bypass,
 			IPv6:              in.IPv6,
 			TProxy6:           in.IPv6 && in.IPv6TProxy,
+			Block6:            block6(in),
 		},
 	}, nil
+}
+
+// block6 resolves which devices lose IPv6 beyond the LAN: those whose own
+// policy uses the VPN, by MAC, and, when a network uses the VPN, every
+// device on the LAN interface except those whose policy does not. It
+// returns nil when IPv6 is intercepted or nothing uses the VPN.
+func block6(in Input) *netfilter.Block6 {
+	if in.IPv6 || !in.BlockIPv6 {
+		return nil
+	}
+	c := in.Config
+	vpn := func(m model.Mode) bool { return m == model.ModeFull || m == model.ModeSplit }
+	b := &netfilter.Block6{LAN: c.LAN.Interface, Network: slices.ContainsFunc(c.Networks, func(n model.Network) bool { return vpn(n.Mode) })}
+	// network reports whether the first network holding a uses the VPN.
+	network := func(a netip.Addr) bool {
+		for _, n := range c.Networks {
+			if p, err := netip.ParsePrefix(n.CIDR); err == nil && p.Masked().Contains(a) {
+				return vpn(n.Mode)
+			}
+		}
+		return false
+	}
+	seen := map[string]bool{}
+	for _, cl := range c.Clients {
+		hw, err := net.ParseMAC(cl.MAC)
+		if err != nil {
+			continue
+		}
+		mac := hw.String()
+		seen[mac] = true
+		ip, ok := clientIP(cl, in.Neighbors)
+		switch {
+		case vpn(cl.Mode):
+			b.MACs = append(b.MACs, mac)
+		case cl.Mode == model.ModeOff || !ok || !network(ip):
+			b.Exempt = append(b.Exempt, mac)
+		}
+	}
+	for _, mac := range slices.Sorted(maps.Keys(in.Neighbors)) {
+		if !seen[mac] && !network(in.Neighbors[mac]) {
+			b.Exempt = append(b.Exempt, mac)
+		}
+	}
+	if !b.Network {
+		b.Exempt = nil
+	}
+	if len(b.MACs) == 0 && !b.Network {
+		return nil
+	}
+	b.Allowed = netfilter.DefaultBypass6()
+	for _, network := range slices.SortedFunc(maps.Keys(in.Prefixes6), func(a, b netip.Prefix) int { return a.Addr().Compare(b.Addr()) }) {
+		b.Allowed = append(b.Allowed, in.Prefixes6[network]...)
+	}
+	return b
 }
 
 // pausedConfig returns a copy where every network and client is off, so no

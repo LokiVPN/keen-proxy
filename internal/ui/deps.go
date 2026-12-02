@@ -78,6 +78,10 @@ type DiagnosticStatus struct {
 	// IPv6Path is nat or tproxy while IPv6 is intercepted; IPv6Failure is a
 	// fixed failure class (netfilter.FailureClass) behind unavailable or degraded.
 	IPv6Path, IPv6Failure string
+	// IPv6Block is the IPv6 block for VPN devices while IPv6 is not
+	// intercepted (on, drop, failed, degraded, off or empty) and
+	// IPv6BlockFailure its fixed failure class.
+	IPv6Block, IPv6BlockFailure string
 	// TProxyModule tells that the KeeneticOS firmware ships the TPROXY
 	// module; TProxyLoaded and TProxyAutoload give its state and opt-in.
 	TProxyModule, TProxyLoaded, TProxyAutoload bool

@@ -21,22 +21,23 @@ Check the saved group or provider rule, then resolve the domain from the affecte
 - **Missing IPv6 NAT or TPROXY**: neither the `nat` rules nor the TPROXY-only rules for `mangle` could be loaded. KeenProxy needs no IPv6 NAT on KeeneticOS, but it needs the IPv6 `mangle` table and the `TPROXY`, `mark`, `addrtype` and `conntrack` modules; on KeeneticOS they come with the IPv6 and **Kernel modules for Netfilter** firmware components. The log line `IPv6 interception unavailable` names the rejected rule. If Diagnostics says the firmware TPROXY module is not loaded, press **Load TPROXY and load it at startup** in the IPv6 row: KeenProxy loads the module from `/lib/modules`, re-applies interception and loads it again at every start. Otherwise install the components and restart the service, or turn IPv6 off for LAN devices in the router.
 - **IPv6 is off on the router**: nothing to do; no IPv6 traffic exists.
 - **Partly**: the IPv6 entry jumps disappeared after a firmware rebuild; the watchdog restores them.
+- **Blocked for VPN devices**: IPv6 is not intercepted, so KeenProxy blocks IPv6 for devices that use the VPN instead. They switch to IPv4, which is intercepted; nothing leaks. See [IPv6 block](network-flow.md#ipv6-block). If the row says the block could not be installed, the reason code names the missing part, usually `no_mac_match` (the `xt_mac` module) or `no_filter` (the IPv6 `filter` table). If it says the block is off, `intercept.ipv6_block: off` is set and VPN devices use IPv6 directly.
 
-The IPv6 row also gives a **reason code**, and the diagnostic ZIP records it in `status.json` (`ipv6`) and in **IPv6 interception changed** audit records, together with `intercept.ipv6` (`setting`), the value in effect (`effective`), the state and the path (`nat` or `tproxy`). `nat_failure` says why the `nat` path is not used. Codes are fixed labels, never command output:
+The IPv6 row also gives a **reason code**, and the diagnostic ZIP records it in `status.json` (`ipv6`) and in **IPv6 interception changed** audit records, together with `intercept.ipv6` (`setting`), the value in effect (`effective`), the state and the path (`nat` or `tproxy`). `nat_failure` says why the `nat` path is not used. `block` is the IPv6 block for VPN devices (`on`, `drop`, `failed`, `degraded` or `off`) and `block_failure` its reason code. Codes are fixed labels, never command output:
 
 | Code | Meaning |
 | --- | --- |
 | `no_ip6tables`, `no_kernel_ipv6` | `ip6tables` or kernel IPv6 is missing |
 | `no_nat_table`, `no_mangle`, `no_filter` | The IPv6 table is missing |
-| `no_tproxy_target`, `no_redirect_target`, `no_reject_target` | The IPv6 target is missing; on KeeneticOS load the firmware TPROXY module |
-| `no_<name>_match` | The IPv6 match (`addrtype`, `conntrack`, `mark`, `tcp`, `udp`) is missing |
+| `no_tproxy_target`, `no_redirect_target`, `no_reject_target` | The IPv6 target is missing; on KeeneticOS load the firmware TPROXY module. For the IPv6 block, `no_reject_target` means it drops packets instead (`block: drop`) |
+| `no_<name>_match` | The IPv6 match (`addrtype`, `conntrack`, `mac`, `mark`, `tcp`, `udp`) is missing |
 | `rule_failed:<table>/<chain>` | A rule in that owned chain failed without naming the missing part |
 | `jump_missing:<table>/<chain>` | An installed entry jump disappeared (state **Partly**) |
 | `route_missing` | The IPv6 TPROXY policy route (`ip -6 rule`) disappeared (state **Partly**); the watchdog restores it |
 | `dns_listen_not_wildcard` | The TPROXY path needs `dns.listen` on a wildcard address such as `0.0.0.0:5354` (the default) |
 | `restore_failed`, `command_failed` | The command failed without a line or a known cause |
 
-`intercept.ipv6: off` restores IPv4-only interception. [How IPv6 interception works](network-flow.md#ipv6)
+`intercept.ipv6: off` restores IPv4-only interception; VPN devices then get the IPv6 block unless `intercept.ipv6_block: off` is also set. [How IPv6 interception works](network-flow.md#ipv6)
 
 ## Why does the watchdog restore interception rules?
 
@@ -276,7 +277,7 @@ sharing command output.
 | File | What it contains |
 | --- | --- |
 | `README.txt` | Archive format and a summary of the privacy rules |
-| `config.json` | A sanitized summary of applied settings, including routing, connections, DNS policies, and `intercept.ipv6` |
+| `config.json` | A sanitized summary of applied settings, including routing, connections, DNS policies, `intercept.ipv6` and `intercept.ipv6_block` |
 | `status.json` | Runtime state at export time, including build identity, interception, IPv6 interception and its reason code, connection health, and active fallbacks |
 | `journals/routes.jsonl`, `journals/audit.jsonl`, `journals/system.jsonl` | All readable records still retained by KeenProxy, with one event per line |
 

@@ -72,6 +72,11 @@ type IPv6Status struct {
 	// why the nat path is not used (netfilter.FailureClass).
 	Failure    string `json:"failure,omitempty"`
 	NATFailure string `json:"nat_failure,omitempty"`
+	// Block is the IPv6 block for VPN devices while IPv6 is not intercepted:
+	// on, drop, failed, degraded or off; BlockFailure classes failed,
+	// drop and degraded.
+	Block        string `json:"block,omitempty"`
+	BlockFailure string `json:"block_failure,omitempty"`
 }
 
 // Fields lists the supported exact-match journal filter fields.

@@ -15,7 +15,7 @@ func TestSupportArchiveExplainsIPv6WithLabelsOnly(t *testing.T) {
 	cfg := &model.Config{}
 	cfg.Defaults()
 	raw, _ := json.Marshal(supportConfig(cfg, alias))
-	if !strings.Contains(string(raw), `"ipv6":"auto"`) {
+	if !strings.Contains(string(raw), `"ipv6":"auto"`) || !strings.Contains(string(raw), `"ipv6_block":"auto"`) {
 		t.Errorf("config lacks intercept.ipv6: %s", raw)
 	}
 
@@ -40,6 +40,18 @@ func TestSupportArchiveExplainsIPv6WithLabelsOnly(t *testing.T) {
 		if !strings.Contains(string(raw), want) {
 			t.Errorf("entry lacks %s: %s", want, raw)
 		}
+	}
+
+	entry = journal.Entry{Actor: "system", Action: daemon.IPv6AuditAction, Target: "ipv6", Result: "info",
+		IPv6: &journal.IPv6Status{Setting: "auto", Effective: "off", State: "off", Block: "failed", BlockFailure: "no_mac_match"}}
+	raw, _ = json.Marshal(supportEntry(journal.Audit, entry, alias))
+	if !strings.Contains(string(raw), `"block":"failed"`) || !strings.Contains(string(raw), `"block_failure":"no_mac_match"`) {
+		t.Errorf("block status lost: %s", raw)
+	}
+	entry.IPv6.Block, entry.IPv6.BlockFailure = "blocked at 192.0.2.9", "mac 02:00:00:00:00:10"
+	raw, _ = json.Marshal(supportEntry(journal.Audit, entry, alias))
+	if strings.Contains(string(raw), "192.0.2.9") || strings.Contains(string(raw), "02:00:00") {
+		t.Errorf("free block text exported: %s", raw)
 	}
 
 	entry = journal.Entry{Actor: "user", Action: daemon.TProxyAutoloadAction, Target: "xt_TPROXY", Result: "error",

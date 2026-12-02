@@ -778,6 +778,132 @@ ok "NDM ip6tables callback restores a deleted IPv6 jump before the one-hour poll
 kill "$NDMPID"
 ok "NDM lifecycle cleanup is safe"
 
+# --- KeeneticOS without IPv6 interception (intercept.ipv6: auto off OpenWrt):
+# VPN devices lose IPv6 beyond the LAN and IPv6 DNS and fall back to IPv4,
+# which is intercepted; devices outside the VPN and LAN IPv6 keep working.
+ip netns add client2
+ip link add veth-c2 type veth peer name eth0 netns client2
+ip link set veth-c2 master br0 up
+ip -n client2 link set eth0 address 02:00:00:00:77:20
+ip -n client2 addr add 192.168.77.20/24 dev eth0
+ip -n client2 addr add 2001:db8:77::20/64 dev eth0 nodad
+ip -n client2 link set eth0 up && ip -n client2 link set lo up
+ip -n client2 route add default via 192.168.77.1
+ip -n client2 -6 route add default via 2001:db8:77::1
+ip addr add 2001:db8:77::1/64 dev br0 nodad
+ip -n client addr add 2001:db8:77::10/64 dev eth0 nodad
+ip -n client -6 route replace default via 2001:db8:77::1
+ip addr add 2001:db8:200::1/64 dev veth-w nodad
+ip -n wan addr add 2001:db8:200::2/64 dev eth0 nodad
+ip -n wan -6 route add 2001:db8:77::/64 via 2001:db8:200::1
+echo 1 >/proc/sys/net/ipv6/conf/all/forwarding
+# Resolvers on the router and in the WAN answer IPv6 DNS directly.
+dnsmasq -k --no-resolv --no-hosts --listen-address=2001:db8:77::1 --bind-interfaces --pid-file=/tmp/dnsmasq-router6.pid \
+	--address=/v6.test/2001:db8:200::2 >/tmp/dnsmasq-router6.log 2>&1 &
+DNSR6=$!
+ip netns exec wan dnsmasq -k --no-resolv --no-hosts --listen-address=2001:db8:200::2 --bind-interfaces --pid-file=/tmp/dnsmasq-wan6.pid \
+	--address=/v6.test/2001:db8:200::2 >/tmp/dnsmasq-wan6.log 2>&1 &
+DNSW6=$!
+ip netns exec wan python3 -u -m http.server 8080 --bind 2001:db8:200::2 >/tmp/direct6.log 2>&1 &
+HTTP6=$!
+ip netns exec client2 python3 -u -m http.server 8081 --bind 2001:db8:77::20 >/tmp/lan6.log 2>&1 &
+HTTPLAN6=$!
+# http.server resolves its own address before listen(); wait for both.
+for i in $(seq 1 60); do
+	ip netns exec client2 curl -6 -s -m 1 -o /dev/null 'http://[2001:db8:77::20]:8081/' &&
+		ip netns exec wan curl -6 -s -m 1 -o /dev/null 'http://[2001:db8:200::2]:8080/' && break
+	sleep 0.5
+done
+for c in client client2; do
+	ip netns exec $c curl -6 -s -m 5 -o /dev/null 'http://[2001:db8:200::2]:8080/' || fail "$c: direct IPv6 HTTP before KeenProxy"
+done
+ip netns exec client curl -6 -s -m 5 -o /dev/null 'http://[2001:db8:77::20]:8081/' || fail "LAN IPv6 HTTP before KeenProxy"
+ok "both clients reach an IPv6 site directly before KeenProxy starts"
+cat >/tmp/config-block6.yaml <<YAML
+lan: {interface: br0}
+dns: {listen: "0.0.0.0:5354", upstreams: ["udp://198.51.100.2:53"]}
+intercept: {mode: redirect}
+geoip: {file: /tmp/geo.mmdb}
+connections:
+  - {id: ss, type: link, link: "$SS"}
+groups:
+  - {name: All except Russia, target: ss, countries: [RU], except: true}
+networks:
+  - {name: LAN, cidr: 192.168.77.0/24, mode: split}
+clients:
+  - {name: Laptop, mac: "02:00:00:00:77:20", mode: "off"}
+YAML
+$KEENPROXY -config /tmp/config-block6.yaml -rule-sets /tmp/rule-sets-block6 -watch 1s \
+	-iptables /usr/sbin/iptables -iptables-restore /usr/sbin/iptables-restore >/tmp/keenproxy-block6.log 2>&1 &
+KPID=$!
+for i in $(seq 1 50); do
+	ip6tables -t filter -C FORWARD -j KEENPROXY_V6FWD 2>/dev/null && break
+	kill -0 $KPID 2>/dev/null || { cat /tmp/keenproxy-block6.log; fail "keenProxy with the IPv6 block exited"; }
+	sleep 0.2
+done
+ip6tables -t filter -C INPUT -j KEENPROXY_V6IN 2>/dev/null || { cat /tmp/keenproxy-block6.log; fail "IPv6 block jumps missing"; }
+! ip6tables-save | grep -q 'KEENPROXY_\(TCP\|DNS\|UDP\) ' || fail "IPv6 interception installed although intercept.ipv6 resolves to off"
+ok "IPv6 block installed in ip6tables filter instead of IPv6 interception"
+dns6_rejected() { ip6tables -t filter -vnxL KEENPROXY_V6DNS | awk 'NR>2 {s+=$1} END {print s+0}'; }
+# A VPN device gets an immediate refusal, so Happy Eyeballs switches at once.
+rc=0; timeout 4 ip netns exec client curl -6 -s -m 10 -o /dev/null 'http://[2001:db8:200::2]:8080/' || rc=$?
+[ "$rc" = 7 ] || fail "VPN device IPv6 HTTP: curl exit $rc, want 7 (connection refused by REJECT)"
+before=$(dns6_rejected)
+for transport in +notcp +tcp; do
+	for server in 2001:db8:77::1 2001:db8:200::2; do
+		rc=0; a=$(timeout 4 ip netns exec client dig -6 "$transport" +short +time=5 +tries=1 @$server v6.test AAAA) || rc=$?
+		[ "$rc" != 124 ] && ! echo "$a" | grep -qx 2001:db8:200::2 || fail "VPN device IPv6 DNS to $server ($transport): rc $rc, '$a'"
+	done
+done
+[ "$(dns6_rejected)" -ge $((before + 4)) ] || fail "IPv6 DNS of the VPN device was not rejected by the block: $(ip6tables -vnxL KEENPROXY_V6DNS)"
+ok "VPN device: IPv6 HTTP and IPv6 DNS to the router and to the internet are refused at once"
+a=$(ip netns exec client dig +short +time=2 +tries=1 @8.8.8.8 example.test A)
+[ "$a" = "198.51.100.2" ] || fail "VPN device IPv4 DNS: '$a'"
+a=$(ip netns exec client dig +short +time=2 +tries=1 @8.8.8.8 v6.test AAAA)
+[ -z "$a" ] || fail "IPv4 DNS returned AAAA to a VPN device: '$a'"
+ip netns exec client curl -s -m 5 -o /dev/null http://203.0.113.80/ || { cat /tmp/keenproxy-block6.log; fail "VPN device IPv4 through the tunnel"; }
+ok "VPN device: IPv4 DNS is intercepted without AAAA and IPv4 HTTP goes through the tunnel"
+ip netns exec client2 curl -6 -s -m 5 -o /dev/null 'http://[2001:db8:200::2]:8080/' || fail "device outside the VPN lost IPv6 HTTP"
+for server in 2001:db8:77::1 2001:db8:200::2; do
+	a=$(ip netns exec client2 dig -6 +short +time=2 +tries=1 @$server v6.test AAAA)
+	[ "$a" = "2001:db8:200::2" ] || fail "device outside the VPN lost IPv6 DNS to $server: '$a'"
+done
+ok "device outside the VPN keeps IPv6 HTTP and IPv6 DNS"
+ip -n client -6 neigh flush dev eth0
+ip netns exec client ping -6 -c1 -W2 2001:db8:77::1 >/dev/null || fail "VPN device lost IPv6 to the router (ND)"
+ip netns exec client ping -6 -c1 -W2 2001:db8:77::20 >/dev/null || fail "VPN device lost IPv6 inside the LAN"
+ip netns exec client ping -6 -c1 -W2 ff02::1%eth0 >/dev/null || fail "VPN device lost IPv6 multicast"
+ip netns exec client curl -6 -s -m 5 -o /dev/null 'http://[2001:db8:77::20]:8081/' || fail "VPN device lost IPv6 TCP inside the LAN"
+ok "VPN device keeps neighbor discovery, multicast, the router and LAN IPv6"
+api_get status >/tmp/status-block6.json || fail "status with the IPv6 block"
+python3 -c 'import json,sys; d=json.load(open(sys.argv[1]))["ipv6_detail"]; assert d.get("state")=="off" and d.get("block")=="on", d' /tmp/status-block6.json ||
+	fail "status does not report the IPv6 block: $(cat /tmp/status-block6.json)"
+api_get 'journal/audit?limit=200' | python3 -c 'import json,sys; assert any(e.get("action")=="IPv6 interception changed" and e.get("ipv6",{}).get("block")=="on" for e in json.load(sys.stdin)["entries"])' ||
+	fail "IPv6 block missing from the audit journal"
+ok "status and the audit journal report the IPv6 block"
+ip6tables -t filter -D FORWARD -j KEENPROXY_V6FWD
+for i in $(seq 1 25); do
+	ip6tables -t filter -C FORWARD -j KEENPROXY_V6FWD 2>/dev/null && break
+	sleep 0.2
+done
+ip6tables -t filter -C FORWARD -j KEENPROXY_V6FWD 2>/dev/null || { cat /tmp/keenproxy-block6.log; fail "watchdog did not restore the IPv6 block"; }
+rc=0; ip netns exec client curl -6 -s -m 5 -o /dev/null 'http://[2001:db8:200::2]:8080/' || rc=$?
+[ "$rc" = 7 ] || fail "IPv6 block not effective after its restoration: curl exit $rc"
+ok "the watchdog restores a removed IPv6 block jump"
+kill -TERM $KPID
+wait $KPID || true
+! ip6tables-save | grep -q KEENPROXY || { ip6tables-save | grep KEENPROXY; fail "IPv6 block remains after shutdown"; }
+ip netns exec client curl -6 -s -m 5 -o /dev/null 'http://[2001:db8:200::2]:8080/' || fail "VPN device IPv6 after shutdown"
+ok "SIGTERM removed the IPv6 block"
+kill $DNSR6 $DNSW6 $HTTP6 $HTTPLAN6 2>/dev/null || true
+ip netns del client2
+ip addr del 2001:db8:77::1/64 dev br0
+ip -n client addr del 2001:db8:77::10/64 dev eth0
+ip -n client -6 route replace default via fd77::1
+ip addr del 2001:db8:200::1/64 dev veth-w
+ip -n wan addr del 2001:db8:200::2/64 dev eth0
+echo 0 >/proc/sys/net/ipv6/conf/all/forwarding
+
 # Add a direct IPv6 return route as well so both families can detect a gap.
 ip addr add 2001:db8:1::1/64 dev br0 nodad
 ip addr add 2001:db8:2::1/64 dev veth-w nodad

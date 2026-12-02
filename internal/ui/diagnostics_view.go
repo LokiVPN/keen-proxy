@@ -115,6 +115,7 @@ func diagnosticIPv6(status DiagnosticStatus, text map[string]string, manage bool
 			row.Value += " " + fmt.Sprintf(text["diag_ipv6_failure"], status.IPv6Failure)
 		}
 	}
+	diagnosticIPv6Block(&row, status, text)
 	// KeeneticOS ships the TPROXY module without loading it.
 	if manage && status.TProxyModule {
 		row.Action, row.ActionLabel, row.Autoload = tproxyAutoloadPath, text["diag_tproxy_autoload_on"], "on"
@@ -124,6 +125,35 @@ func diagnosticIPv6(status DiagnosticStatus, text map[string]string, manage bool
 		}
 	}
 	return row
+}
+
+// diagnosticIPv6Block shows the IPv6 block that replaces interception for
+// VPN devices, or why it is missing.
+func diagnosticIPv6Block(row *diagnosticRow, status DiagnosticStatus, text map[string]string) {
+	failure := ""
+	if status.IPv6Failure != "" {
+		failure = " " + fmt.Sprintf(text["diag_ipv6_failure"], status.IPv6Failure)
+	}
+	switch status.IPv6Block {
+	case "on", "drop":
+		row.Chip = overviewChip{Label: text["diag_ipv6_blocked"], Class: "ok"}
+		row.Value = text["diag_ipv6_blocked_hint"]
+		if status.IPv6Block == "drop" {
+			row.Value += " " + text["diag_ipv6_blocked_drop"]
+		}
+		row.Value += failure
+	case "failed":
+		row.Chip = overviewChip{Label: text["diag_ipv6_unavailable"], Class: "warn"}
+		row.Value = fmt.Sprintf(text["diag_ipv6_block_failed"], status.IPv6BlockFailure) + failure
+	case "degraded":
+		row.Chip = overviewChip{Label: text["diag_ipv6_degraded"], Class: "warn"}
+		row.Value = text["diag_ipv6_block_degraded"]
+	case "off":
+		if status.IPv6LAN {
+			row.Chip = overviewChip{Label: text["diag_ipv6_unavailable"], Class: "warn"}
+			row.Value = text["diag_ipv6_block_off"] + failure
+		}
+	}
 }
 
 func diagnosticService(label string, known, running bool, text map[string]string) diagnosticRow {

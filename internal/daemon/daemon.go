@@ -1103,7 +1103,8 @@ func (d *Daemon) runtimeCompileInputLocked(cfg *model.Config) compile.Input {
 	state, _ := d.ipv6State(cfg)
 	return compile.Input{
 		Config: cfg, Neighbors: d.neighbors, RuleSetDir: d.opt.RuleSetDir,
-		IPv6: state == IPv6On, IPv6TProxy: d.ipv6TProxy(cfg), Neighbors6: d.addrs6.neighbors, Prefixes6: d.addrs6.prefixes,
+		IPv6: state == IPv6On, IPv6TProxy: d.ipv6TProxy(cfg), BlockIPv6: d.blockIPv6(cfg),
+		Neighbors6: d.addrs6.neighbors, Prefixes6: d.addrs6.prefixes,
 		Subscriptions: d.subscriptionCompileInputLocked(),
 		ProviderRules: d.providerRulesLocked(),
 	}
@@ -1281,6 +1282,8 @@ func (d *Daemon) Status(ctx context.Context) Status {
 	_, st.IPv6Reason = d.ipv6State(d.cfg)
 	st.IPv6Detail = d.ipv6StatusLocked(d.cfg)
 	switch {
+	case failure != nil && failure.Family == "ipv6" && st.IPv6Detail.Block != "":
+		st.IPv6Detail.Block, st.IPv6Detail.BlockFailure = BlockDegraded, netfilter.JumpMissing+failure.Table+"/"+failure.Target
 	case st.IPv6Detail.State != IPv6On:
 	case failure != nil && failure.Family == "ipv6":
 		st.IPv6Detail.State, st.IPv6Detail.Failure = IPv6Degraded, netfilter.JumpMissing+failure.Table+"/"+failure.Target

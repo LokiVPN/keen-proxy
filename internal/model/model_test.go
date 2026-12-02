@@ -406,3 +406,15 @@ func TestInterceptIPv6Setting(t *testing.T) {
 		}
 	}
 }
+
+func TestInterceptIPv6BlockSetting(t *testing.T) {
+	for value, valid := range map[string]bool{"": true, IPv6Auto: true, IPv6Off: true, IPv6On: false, "yes": false} {
+		c := &Config{}
+		c.Defaults()
+		c.Intercept.IPv6Block = value
+		err := c.Validate()
+		if invalid := err != nil && strings.Contains(err.Error(), "intercept.ipv6_block"); invalid == valid {
+			t.Errorf("ipv6_block %q: %v", value, err)
+		}
+	}
+}

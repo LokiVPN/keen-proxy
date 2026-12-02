@@ -285,6 +285,10 @@ type Intercept struct {
 	// working ip6tables, "off" for IPv4 only, and empty or "auto" for on
 	// native OpenWrt and off elsewhere, where it is not hardware-tested yet.
 	IPv6 string `yaml:"ipv6,omitempty" json:"ipv6,omitempty"`
+	// IPv6Block rejects IPv6 beyond the LAN and IPv6 DNS for devices that
+	// use the VPN while IPv6 is not intercepted, so they use IPv4: empty or
+	// "auto" blocks, "off" lets their IPv6 bypass the VPN.
+	IPv6Block string `yaml:"ipv6_block,omitempty" json:"ipv6_block,omitempty"`
 }
 
 // IPv6 interception settings.
@@ -587,6 +591,9 @@ func (c *Config) Validate() error {
 	}
 	if v := c.Intercept.IPv6; v != "" && v != IPv6Auto && v != IPv6On && v != IPv6Off {
 		add("intercept.ipv6: must be auto, on or off, not %q", v)
+	}
+	if v := c.Intercept.IPv6Block; v != "" && v != IPv6Auto && v != IPv6Off {
+		add("intercept.ipv6_block: must be auto or off, not %q", v)
 	}
 	if c.Intercept.RouteTable < 1 || c.Intercept.RouteTable > 252 {
 		// Keenetic BusyBox ip accepts table IDs up to 255; 253–255 are reserved.

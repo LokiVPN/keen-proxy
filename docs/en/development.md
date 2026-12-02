@@ -448,11 +448,13 @@ diagnostic ZIP.
 
 ## Configuration schemas and rollback { #config-schema }
 
-New configurations are written with `schema_version: 4`, which adds
-`intercept.ipv6`. A schema 3 file loads unchanged; before the first write it is
-copied byte for byte to `config.v3.yaml`, so installing an older release with
-the bootstrap restores a file that release reads, including after
-`intercept.ipv6: off`.
+New configurations are written with `schema_version: 5`, which adds
+`intercept.ipv6_block`. Schema 4 added `intercept.ipv6`. A schema 3 or 4 file
+loads unchanged; before the first write it is copied byte for byte to
+`config.v3.yaml` or `config.v4.yaml`, so installing an older release with the
+bootstrap restores a file that release reads, including after
+`intercept.ipv6: off` or `intercept.ipv6_block: off`. Releases 0.15.x read
+schema 4.
 
 - A schema 1 or 2 file loads; its groups move to the schema 3 layout in memory. A group
   that holds every entry of the catalog preset with its name or ID references

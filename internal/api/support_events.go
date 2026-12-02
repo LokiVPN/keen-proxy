@@ -78,12 +78,14 @@ func supportIPv6(st *journal.IPv6Status) *journal.IPv6Status {
 		return ""
 	}
 	return &journal.IPv6Status{
-		Setting:    supportEnum(st.Setting, "auto", "on", "off"),
-		Effective:  supportEnum(st.Effective, "on", "off"),
-		State:      supportEnum(st.State, "on", "off", "unavailable", "degraded"),
-		Path:       known(st.Path, "nat", "tproxy"),
-		Failure:    class(st.Failure),
-		NATFailure: class(st.NATFailure),
+		Setting:      supportEnum(st.Setting, "auto", "on", "off"),
+		Effective:    supportEnum(st.Effective, "on", "off"),
+		State:        supportEnum(st.State, "on", "off", "unavailable", "degraded"),
+		Path:         known(st.Path, "nat", "tproxy"),
+		Failure:      class(st.Failure),
+		NATFailure:   class(st.NATFailure),
+		Block:        known(st.Block, "on", "drop", "failed", "degraded", "off"),
+		BlockFailure: class(st.BlockFailure),
 	}
 }
 

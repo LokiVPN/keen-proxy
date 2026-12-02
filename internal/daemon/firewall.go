@@ -26,6 +26,18 @@ func (d *Daemon) setFirewallPlan(plan netfilter.Plan) {
 // installs always verify their handoff before reporting success.
 func (d *Daemon) installFirewall(ctx context.Context) error {
 	after, err := d.applyFirewall(ctx, false)
+	if err == nil && after == nil && d.plan.IPv6 && d.opt.Firewall.IPv6Err() != nil {
+		// IPv6 interception could not be installed: block IPv6 for VPN
+		// devices instead, with the LAN prefixes the block allows.
+		d.addrs6 = d.readAddresses6(d.cfg)
+		if out, cerr := d.compileRuntimeLocked(); cerr == nil {
+			d.setFirewallPlan(out.Plan)
+			after, err = d.applyFirewall(ctx, false)
+		}
+	}
+	if d.cfg != nil {
+		d.noteIPv6Locked(d.ipv6StatusLocked(d.cfg))
+	}
 	if after != nil {
 		return errors.Join(fmt.Errorf("verify guarded interception: %s", after.Error), err)
 	}
