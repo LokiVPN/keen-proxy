@@ -73,7 +73,11 @@ probe 2001:db8:1::1
                     ['cat', '/proc/sys/net/ipv4/ip_forward', '/proc/sys/net/ipv6/conf/all/forwarding'],
                     ['ip', '-4', 'route'], ['ip', 'neigh'], ['ip', 'rule'],
                     ['ip', 'netns', 'exec', 'client', 'ip', '-4', 'route'],
-                    ['ip', 'netns', 'exec', 'client', 'ip', 'neigh'])
+                    ['ip', 'netns', 'exec', 'client', 'ip', 'neigh'],
+                    ['ip', 'netns', 'exec', 'wan', 'ip', '-4', 'route'],
+                    ['ip', 'netns', 'exec', 'wan', 'ip', 'neigh'],
+                    ['ip', '-d', 'link', 'show', 'master', 'br0'], ['nft', 'list', 'ruleset'],
+                    ['ip', 'netns', 'exec', 'client', 'ping', '-n', '-c', '3', '-W', '1', '198.51.100.3'])
         out = ''
         for command in commands:
             try:
