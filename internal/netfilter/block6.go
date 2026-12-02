@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/netip"
 	"strings"
+	"time"
 )
 
 // IPv6 block chains in the ip6tables filter table.
@@ -102,19 +103,49 @@ func (f *Firewall) family6() family {
 	return family{f.IP6Tables, f.Restore6, Plan{v6: true}}
 }
 
-// applyBlock6 installs b, or retires an installed block when b is nil. A
-// failure never fails interception; Block6Status reports it and the next
-// apply retries.
+// applyBlock6 installs b, or retires the block when b is nil. A failure
+// never fails interception; Block6Status reports it, and RetryBlock6 or the
+// next apply retries.
 func (f *Firewall) applyBlock6(ctx context.Context, b *Block6) {
 	if b == nil {
 		if f.block6On {
 			_ = f.removeBlock6(ctx)
 		}
-		f.block6On, f.block6Drop, f.block6Err = false, false, nil
+		f.block6On, f.block6Drop, f.block6Err, f.block6Failures = false, false, nil, 0
 		return
 	}
 	f.block6Err = f.installBlock6(ctx, *b)
 	f.block6On = f.block6Err == nil
+	if f.block6On {
+		f.block6Failures = 0
+		return
+	}
+	f.block6Next = time.Now().Add(block6Backoff(f.block6Failures))
+	f.block6Failures++
+}
+
+// block6Backoff is the wait before the retry after n earlier consecutive
+// failures: none after the first, which is usually xtables lock contention
+// during a firmware rebuild, then 5 s doubling up to 10 min.
+func block6Backoff(n int) time.Duration {
+	switch {
+	case n == 0:
+		return 0
+	case n > 7:
+		return 10 * time.Minute
+	}
+	return min(5*time.Second<<(n-1), 10*time.Minute)
+}
+
+// RetryBlock6 reinstalls the IPv6 block of p when its last installation
+// failed and the backoff has elapsed. It reports whether it tried, so the
+// caller can publish the new status. Callers serialize it with Apply.
+func (f *Firewall) RetryBlock6(ctx context.Context, p Plan) bool {
+	if p.Block6 == nil || f.block6On || f.block6Err == nil || time.Now().Before(f.block6Next) {
+		return false
+	}
+	f.applyBlock6(ctx, p.Block6)
+	return true
 }
 
 func (f *Firewall) installBlock6(ctx context.Context, b Block6) error {
@@ -132,7 +163,7 @@ func (f *Firewall) installBlock6(ctx context.Context, b Block6) error {
 		err = f.restore(ctx, fam, b.render(false))
 	}
 	if err == nil {
-		err = f.installJumps(ctx, fam, Block6Jumps)
+		err = f.headJumps(ctx, fam, Block6Jumps)
 	}
 	if err != nil {
 		_ = f.removeBlock6(ctx)
@@ -160,12 +191,67 @@ func (f *Firewall) removeBlock6(ctx context.Context) error {
 	return err
 }
 
-// checkBlock6 verifies the entry jumps of an installed block.
+// checkBlock6 verifies that the entry jumps of an installed block are the
+// first rules of their hooks. A failed installation is not a missing jump:
+// RetryBlock6 retries it with backoff instead of a full repair.
 func (f *Firewall) checkBlock6(ctx context.Context, p Plan) *CheckFailure {
 	if p.Block6 == nil || !f.block6On {
 		return nil
 	}
-	return f.checkJumps(ctx, f.family6(), Block6Jumps)
+	fam := f.family6()
+	if failure := f.checkJumps(ctx, fam, Block6Jumps); failure != nil {
+		return failure
+	}
+	for _, j := range Block6Jumps {
+		first, err := f.firstJump(ctx, fam, j)
+		if err != nil {
+			failure := failedCheck(ctx, j, err)
+			failure.Family = "ipv6"
+			return failure
+		}
+		if !first {
+			return &CheckFailure{Family: "ipv6", Table: j.Table, Chain: j.From, Target: j.To, Reason: ReasonNotFirst}
+		}
+	}
+	return nil
+}
+
+// ReasonNotFirst is the CheckFailure reason for a block jump that another
+// rule, such as a firmware ACCEPT inserted at the head, now precedes.
+const ReasonNotFirst = "not_first"
+
+// headJumps makes each jump the first rule of its hook, moving it when
+// firmware inserted rules above it, so no earlier ACCEPT bypasses the block.
+func (f *Firewall) headJumps(ctx context.Context, fam family, jumps []Jump) error {
+	for _, j := range jumps {
+		if first, err := f.firstJump(ctx, fam, j); err == nil && first {
+			continue
+		}
+		_ = f.detach(ctx, fam, []Jump{j}) // the jump may be absent
+		if err := f.Run.Run(ctx, "", fam.iptables, "-w", "-t", j.Table, "-I", j.From, "1", "-j", j.To); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// firstJump reports whether j is the first rule of its hook. A runner that
+// cannot list rules only proves that the jump exists.
+func (f *Firewall) firstJump(ctx context.Context, fam family, j Jump) (bool, error) {
+	lister, ok := f.Run.(Lister)
+	if !ok {
+		return f.Run.Run(ctx, "", fam.iptables, "-w", "-t", j.Table, "-C", j.From, "-j", j.To) == nil, nil
+	}
+	out, err := lister.Output(ctx, fam.iptables, "-w", "-t", j.Table, "-S", j.From)
+	if err != nil {
+		return false, err
+	}
+	for line := range strings.Lines(string(out)) {
+		if strings.HasPrefix(line, "-A ") {
+			return strings.TrimSpace(line) == "-A "+j.From+" -j "+j.To, nil
+		}
+	}
+	return false, nil
 }
 
 func chainAbsent(err error) bool {

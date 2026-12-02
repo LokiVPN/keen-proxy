@@ -890,6 +890,28 @@ ip6tables -t filter -C FORWARD -j KEENPROXY_V6FWD 2>/dev/null || { cat /tmp/keen
 rc=0; ip netns exec client curl -6 -s -m 5 -o /dev/null 'http://[2001:db8:200::2]:8080/' || rc=$?
 [ "$rc" = 7 ] || fail "IPv6 block not effective after its restoration: curl exit $rc"
 ok "the watchdog restores a removed IPv6 block jump"
+# Firmware may insert its own ACCEPT above the block: the watchdog moves the
+# block jump back to the head and keeps the firmware rule.
+first_forward() { ip6tables -t filter -S FORWARD | grep -m1 '^-A '; }
+ip6tables -t filter -I FORWARD 1 -j ACCEPT
+for i in $(seq 1 25); do
+	[ "$(first_forward)" = "-A FORWARD -j KEENPROXY_V6FWD" ] && break
+	sleep 0.2
+done
+[ "$(first_forward)" = "-A FORWARD -j KEENPROXY_V6FWD" ] || { ip6tables -S FORWARD; cat /tmp/keenproxy-block6.log; fail "watchdog left a rule above the IPv6 block"; }
+ip6tables -t filter -C FORWARD -j ACCEPT || fail "watchdog removed the firmware rule"
+rc=0; ip netns exec client curl -6 -s -m 5 -o /dev/null 'http://[2001:db8:200::2]:8080/' || rc=$?
+[ "$rc" = 7 ] || fail "IPv6 block bypassed by a rule above it: curl exit $rc"
+ip6tables -t filter -D FORWARD -j ACCEPT
+ok "the watchdog keeps the IPv6 block jump above a firmware ACCEPT"
+# DNS over TLS and other UDP beyond the LAN are refused by the block itself.
+counter() { ip6tables -t filter -vnxL "$1" | awk -v m="$2" 'NR>2 && $0 ~ m {s+=$1} END {print s+0}'; }
+dot=$(counter KEENPROXY_V6DNS 'dpt:853'); rest=$(counter KEENPROXY_V6REJECT 'reject-with icmp6-adm-prohibited')
+timeout 4 ip netns exec client curl -6 -s -m 3 -o /dev/null 'telnet://[2001:db8:200::2]:853' </dev/null || true
+ip netns exec client bash -c 'echo x >/dev/udp/2001:db8:200::2/853; echo x >/dev/udp/2001:db8:200::2/4433' || true
+[ "$(counter KEENPROXY_V6DNS 'dpt:853')" -ge $((dot + 2)) ] || fail "DNS over TLS of the VPN device was not rejected: $(ip6tables -vnxL KEENPROXY_V6DNS)"
+[ "$(counter KEENPROXY_V6REJECT 'reject-with icmp6-adm-prohibited')" -gt "$rest" ] || fail "IPv6 UDP of the VPN device was not rejected: $(ip6tables -vnxL KEENPROXY_V6REJECT)"
+ok "VPN device: IPv6 DNS over TLS and other UDP beyond the LAN are refused"
 kill -TERM $KPID
 wait $KPID || true
 ! ip6tables-save | grep -q KEENPROXY || { ip6tables-save | grep KEENPROXY; fail "IPv6 block remains after shutdown"; }

@@ -18,6 +18,7 @@ import (
 type blockRunner struct {
 	ip6Runner
 	rejectPlan6 bool
+	lockBlock6  int // block installations that meet xtables lock contention
 }
 
 func (r *blockRunner) Run(ctx context.Context, input string, name string, args ...string) error {
@@ -27,6 +28,10 @@ func (r *blockRunner) Run(ctx context.Context, input string, name string, args .
 	}
 	if r.rejectPlan6 && name == "ip6tables-restore" && strings.Contains(input, "KEENPROXY_") && !strings.Contains(input, netfilter.ChainBlock6In) {
 		return errors.New("ip6tables-restore: line 9 failed")
+	}
+	if r.lockBlock6 > 0 && name == "ip6tables-restore" && strings.Contains(input, netfilter.ChainBlock6In) {
+		r.lockBlock6--
+		return errors.New("Another app is currently holding the xtables lock. Perhaps you want to use the -w option?")
 	}
 	return r.ip6Runner.Run(ctx, input, name, args...)
 }
@@ -102,6 +107,46 @@ func TestInterceptedIPv6IsNotBlocked(t *testing.T) {
 		t.Fatalf("plan IPv6 %v, block %+v", d.plan.IPv6, d.plan.Block6)
 	}
 	if st := d.Status(t.Context()); st.IPv6Detail.Block != "" {
+		t.Errorf("status %+v", st.IPv6Detail)
+	}
+}
+
+func TestFirewallHookRetriesAFailedBlock(t *testing.T) {
+	runner := &blockRunner{lockBlock6: 1}
+	d := ipv6Daemon(t, runner, "ip6tables")
+	d.opt.OpenWrt = false
+	installForTest(t, d)
+	if st := d.Status(t.Context()); st.IPv6Detail.Block != BlockFailed || st.IPv6Detail.BlockFailure != netfilter.FailRestore {
+		t.Fatalf("status %+v, want the lock failure", st.IPv6Detail)
+	}
+	// The firmware hook retries without waiting for the next Apply.
+	d.checkFirewall(t.Context(), "netfilter_hook")
+	if st := d.Status(t.Context()); st.IPv6Detail.Block != BlockOn {
+		t.Errorf("status %+v after the hook", st.IPv6Detail)
+	}
+	var blocks []string
+	for _, a := range ipv6Audits(d) {
+		blocks = append(blocks, a.Block)
+	}
+	if !slices.Equal(blocks, []string{BlockFailed, BlockOn}) {
+		t.Errorf("journaled block states %q", blocks)
+	}
+}
+
+func TestRepairFallsBackToTheBlock(t *testing.T) {
+	runner := &blockRunner{}
+	d := ipv6Daemon(t, runner, "ip6tables") // OpenWrt intercepts IPv6
+	installForTest(t, d)
+	if !d.plan.IPv6 || d.plan.Block6 != nil {
+		t.Fatalf("plan IPv6 %v, block %+v", d.plan.IPv6, d.plan.Block6)
+	}
+	// IPv6 interception fails while the watchdog repairs the rules.
+	runner.rejectPlan6, d.planPending = true, true
+	d.checkFirewall(t.Context(), "watchdog")
+	if d.plan.IPv6 || d.plan.Block6 == nil {
+		t.Fatalf("plan IPv6 %v, block %+v after the failed repair", d.plan.IPv6, d.plan.Block6)
+	}
+	if st := d.Status(t.Context()); st.IPv6 != IPv6Unavailable || st.IPv6Detail.Block != BlockOn {
 		t.Errorf("status %+v", st.IPv6Detail)
 	}
 }

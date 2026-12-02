@@ -293,7 +293,9 @@ func block6(in Input) *netfilter.Block6 {
 		switch {
 		case vpn(cl.Mode):
 			b.MACs = append(b.MACs, mac)
-		case cl.Mode == model.ModeOff || !ok || !network(ip):
+		// A client without a known IPv4 address falls under the LAN rule like
+		// an unknown device: its MAC, not its IPv4, identifies its IPv6.
+		case cl.Mode == model.ModeOff || ok && !network(ip):
 			b.Exempt = append(b.Exempt, mac)
 		}
 	}

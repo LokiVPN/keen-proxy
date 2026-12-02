@@ -9,6 +9,7 @@ import (
 	"os"
 	"os/exec"
 	"strings"
+	"time"
 )
 
 // Runner executes external commands and permits recording substitutes in tests.
@@ -38,6 +39,27 @@ func (ExecRunner) Run(ctx context.Context, stdin, name string, args ...string) e
 	return nil
 }
 
+// Lister is a Runner that also returns a read-only command's output.
+type Lister interface {
+	Output(ctx context.Context, name string, args ...string) ([]byte, error)
+}
+
+// Output runs a read-only firewall command and returns its stdout.
+func (ExecRunner) Output(ctx context.Context, name string, args ...string) ([]byte, error) {
+	cmd := exec.CommandContext(ctx, name, args...)
+	cmd.Env = append(cmd.Environ(), "LC_ALL=C")
+	var stderr bytes.Buffer
+	cmd.Stderr = &stderr
+	out, err := cmd.Output()
+	if err != nil {
+		if exit, ok := err.(*exec.ExitError); ok {
+			exit.Stderr = stderr.Bytes()
+		}
+		return nil, fmt.Errorf("%s %s: %w: %s", name, strings.Join(args, " "), err, strings.TrimSpace(stderr.String()))
+	}
+	return out, nil
+}
+
 // Firewall installs and removes rules through iptables and, for plans with
 // IPv6 enabled, ip6tables. Empty IPv6 commands leave IPv6 untouched.
 type Firewall struct {
@@ -53,9 +75,12 @@ type Firewall struct {
 	// on every operation covers IPv4 only, so one missing IPv6 module never
 	// takes IPv4 interception down with it. Callers serialize operations.
 	ipv6Err error
-	// block6On, block6Drop and block6Err are the state of Plan.Block6.
+	// block6On, block6Drop and block6Err are the state of Plan.Block6;
+	// block6Failures and block6Next pace RetryBlock6 after failures.
 	block6On, block6Drop bool
 	block6Err            error
+	block6Failures       int
+	block6Next           time.Time
 }
 
 // NewFirewall resolves iptables commands through PATH and executes them on the host.
@@ -248,10 +273,9 @@ func (f *Firewall) Detach(ctx context.Context, p Plan) error {
 	for _, fam := range f.families(p) {
 		errs = append(errs, f.detach(ctx, fam, fam.plan.Jumps()))
 	}
-	if f.IPv6() && f.kernelIPv6() {
-		errs = append(errs, f.detach(ctx, f.family6(), Block6Jumps))
-		f.block6On = false
-	}
+	// The block has no state worth keeping: remove its chains as well, so
+	// a plan without a block leaves none behind.
+	errs = append(errs, f.removeBlock6(ctx))
 	return errors.Join(errs...)
 }
 

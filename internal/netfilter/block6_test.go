@@ -7,6 +7,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/ordo-systems/keen-proxy/internal/model"
 )
@@ -203,4 +204,105 @@ func (r *block6Jumps) Run(ctx context.Context, stdin, name string, args ...strin
 		}
 	}
 	return r.fakeRunner.Run(ctx, stdin, name, args...)
+}
+
+// chainRunner keeps entry jumps in order per command, table and chain, and
+// lists them like iptables -S. lockFails ip6tables-restore calls fail with
+// xtables lock contention.
+type chainRunner struct {
+	calls     []string
+	rules     map[string][]string
+	lockFails int
+}
+
+func (r *chainRunner) Run(_ context.Context, _ string, name string, args ...string) error {
+	r.calls = append(r.calls, name+" "+strings.Join(args, " "))
+	if name == "ip6tables-restore" && r.lockFails > 0 {
+		r.lockFails--
+		return errors.New("Another app is currently holding the xtables lock. Perhaps you want to use the -w option?")
+	}
+	if len(args) < 5 || args[1] != "-t" {
+		return nil
+	}
+	key, target := name+"/"+args[2]+"/"+args[4], args[len(args)-1]
+	switch i := slices.Index(r.rules[key], target); args[3] {
+	case "-C", "-D":
+		if i < 0 {
+			return errors.New("Bad rule (does a matching rule exist in that chain?)")
+		}
+		if args[3] == "-D" {
+			r.rules[key] = slices.Delete(r.rules[key], i, i+1)
+		}
+	case "-I":
+		r.rules[key] = slices.Insert(r.rules[key], 0, target)
+	}
+	return nil
+}
+
+func (r *chainRunner) Output(_ context.Context, name string, args ...string) ([]byte, error) {
+	chain := args[len(args)-1]
+	out := "-P " + chain + " ACCEPT\n"
+	for _, target := range r.rules[name+"/"+args[2]+"/"+chain] {
+		out += "-A " + chain + " -j " + target + "\n"
+	}
+	return []byte(out), nil
+}
+
+func TestBlock6RetriesWithBackoff(t *testing.T) {
+	r := &chainRunner{rules: map[string][]string{}, lockFails: 2}
+	f := dualFirewall(t, r)
+	p := blockPlan()
+	if err := f.Apply(t.Context(), p); err != nil {
+		t.Fatalf("a block failure must not fail interception: %v", err)
+	}
+	if on, _, err := f.Block6Status(); on || FailureClass(err) != FailRestore {
+		t.Fatalf("status = %v %v, want the lock failure", on, err)
+	}
+	if f.Check(t.Context(), p) != nil {
+		t.Error("a failed block must be retried, not repaired as a missing jump")
+	}
+	// The first retry runs at once and meets the lock again; the next waits.
+	if !f.RetryBlock6(t.Context(), p) || f.RetryBlock6(t.Context(), p) {
+		t.Fatal("want one immediate retry, then backoff")
+	}
+	f.block6Next = time.Now().Add(-time.Second)
+	if !f.RetryBlock6(t.Context(), p) {
+		t.Fatal("no retry after the backoff")
+	}
+	if on, _, err := f.Block6Status(); !on || err != nil || f.Check(t.Context(), p) != nil {
+		t.Errorf("status = %v %v after the lock was released", on, err)
+	}
+	if f.RetryBlock6(t.Context(), p) {
+		t.Error("retried an installed block")
+	}
+	for n, want := range map[int]time.Duration{0: 0, 1: 5 * time.Second, 2: 10 * time.Second, 8: 10 * time.Minute, 60: 10 * time.Minute} {
+		if got := block6Backoff(n); got != want {
+			t.Errorf("block6Backoff(%d) = %v, want %v", n, got, want)
+		}
+	}
+}
+
+func TestBlock6JumpsStayFirst(t *testing.T) {
+	r := &chainRunner{rules: map[string][]string{}}
+	f := dualFirewall(t, r)
+	p := blockPlan()
+	if err := f.Apply(t.Context(), p); err != nil || f.Check(t.Context(), p) != nil {
+		t.Fatalf("Apply = %v, Check = %+v", err, f.Check(t.Context(), p))
+	}
+	// Firmware inserts its own rule above the block.
+	fwd := "ip6tables/filter/FORWARD"
+	r.rules[fwd] = slices.Insert(r.rules[fwd], 0, "_NDM_SL_FORWARD")
+	failure := f.Check(t.Context(), p)
+	if failure == nil || failure.Reason != ReasonNotFirst || failure.Family != "ipv6" || failure.Target != ChainBlock6Fwd {
+		t.Fatalf("Check = %+v, want the block jump that is no longer first", failure)
+	}
+	if err := f.Apply(t.Context(), p); err != nil {
+		t.Fatal(err)
+	}
+	if got := r.rules[fwd]; !slices.Equal(got, []string{ChainBlock6Fwd, "_NDM_SL_FORWARD"}) {
+		t.Errorf("FORWARD = %v, want the block jump first and the firmware rule kept", got)
+	}
+	if failure := f.Check(t.Context(), p); failure != nil {
+		t.Errorf("Check after repair = %+v", failure)
+	}
 }

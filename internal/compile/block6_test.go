@@ -32,7 +32,11 @@ func compileBlock6(t *testing.T, edit func(*model.Config), in Input) Output {
 }
 
 func TestBlock6CoversVPNDevicesOnly(t *testing.T) {
-	b := compileBlock6(t, nil, Input{BlockIPv6: true}).Plan.Block6
+	// Quiet inherits the network but has neither a static IP nor an ARP entry.
+	quiet := func(c *model.Config) {
+		c.Clients = append(c.Clients, model.Client{Name: "Quiet", MAC: "02:00:00:00:00:99"})
+	}
+	b := compileBlock6(t, quiet, Input{BlockIPv6: true}).Plan.Block6
 	if b == nil {
 		t.Fatal("no IPv6 block while IPv6 is not intercepted")
 	}
@@ -43,7 +47,7 @@ func TestBlock6CoversVPNDevicesOnly(t *testing.T) {
 		t.Errorf("MACs = %v, want the full-tunnel clients %v", b.MACs, want)
 	}
 	// The off client and the device outside every network keep IPv6; the
-	// device that inherits the VPN network does not.
+	// devices that inherit the VPN network do not, with or without an IPv4.
 	if want := []string{"aa:bb:cc:dd:ee:01", "02:00:00:00:00:30"}; !slices.Equal(b.Exempt, want) {
 		t.Errorf("Exempt = %v, want %v", b.Exempt, want)
 	}
