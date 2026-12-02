@@ -69,7 +69,7 @@ func supportFirewallCheck(check *journal.FirewallCheck) *journal.FirewallCheck {
 		return nil
 	}
 	// Match a whole owned jump, rather than allowing arbitrary chain names.
-	for _, jump := range (netfilter.Plan{Mode: model.InterceptTProxy}).Jumps() {
+	for _, jump := range append((netfilter.Plan{Mode: model.InterceptTProxy}).Jumps(), netfilter.Block6Jumps...) {
 		if check.Table == jump.Table && check.Chain == jump.From && check.Target == jump.To {
 			exitCode := check.ExitCode
 			if exitCode < 0 || exitCode > 255 {
@@ -77,7 +77,7 @@ func supportFirewallCheck(check *journal.FirewallCheck) *journal.FirewallCheck {
 			}
 			return &journal.FirewallCheck{
 				Table: jump.Table, Chain: jump.From, Target: jump.To, ExitCode: exitCode,
-				Reason: known(check.Reason, "execution_failed", "command_failed", "check_failed", "timeout", "canceled"),
+				Reason: known(check.Reason, "execution_failed", "command_failed", "check_failed", "timeout", "canceled", netfilter.ReasonNotFirst),
 				Error:  failureClass(check.Error),
 			}
 		}

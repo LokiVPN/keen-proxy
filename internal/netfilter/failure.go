@@ -34,8 +34,8 @@ var (
 	tableClasses = map[string]string{"nat": FailNoNATTable, "mangle": FailNoMangle, "filter": FailNoFilter}
 	// Targets and matches the plans use; others are reported by rule.
 	targetClasses = map[string]string{"tproxy": FailNoTProxy, "redirect": FailNoRedirect, "reject": FailNoReject}
-	matchNames    = []string{"addrtype", "conntrack", "mark", "tcp", "udp"}
-	ownedChains   = []string{ChainDNS, ChainTCP, ChainUDP, ChainQUIC, ChainDNSGuard}
+	matchNames    = []string{"addrtype", "conntrack", "mac", "mark", "tcp", "udp"}
+	ownedChains   = []string{ChainDNS, ChainTCP, ChainUDP, ChainQUIC, ChainDNSGuard, ChainBlock6In, ChainBlock6Fwd, chainBlock6DNS, chainBlock6Reject}
 
 	// Legacy: "can't initialize ip6tables table `nat': Table does not exist";
 	// restore: "unable to initialize table 'nat'".

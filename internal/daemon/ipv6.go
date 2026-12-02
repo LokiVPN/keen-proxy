@@ -6,7 +6,6 @@ import (
 	"errors"
 	"maps"
 	"net/netip"
-	"reflect"
 	"slices"
 	"time"
 
@@ -29,8 +28,9 @@ type addresses6 struct {
 	prefixes  map[netip.Prefix][]netip.Prefix // network CIDR to LAN IPv6 prefixes
 }
 
+// equal treats nil and empty maps alike: an IPv6-less LAN yields either.
 func (a addresses6) equal(b addresses6) bool {
-	return reflect.DeepEqual(a.neighbors, b.neighbors) && reflect.DeepEqual(a.prefixes, b.prefixes)
+	return maps.EqualFunc(a.neighbors, b.neighbors, slices.Equal) && maps.EqualFunc(a.prefixes, b.prefixes, slices.Equal)
 }
 
 // Reasons Status gives for IPv6Unavailable, and for IPv6Off by default.
@@ -115,6 +115,49 @@ func dualStackDNS(cfg *model.Config) bool {
 	return err == nil && listen.Addr().IsUnspecified()
 }
 
+// blockIPv6 reports that cfg blocks IPv6 for VPN devices: IPv6 is not
+// intercepted, the router has IPv6 and intercept.ipv6_block is not off.
+func (d *Daemon) blockIPv6(cfg *model.Config) bool {
+	state, reason := d.ipv6State(cfg)
+	return state != IPv6On && reason != IPv6NoKernel && cfg.Intercept.IPv6Block != model.IPv6Off
+}
+
+// IPv6 block states in IPv6Status.Block.
+const (
+	BlockOn       = "on"       // VPN devices fall back to IPv4
+	BlockDrop     = "drop"     // as on, with DROP because REJECT is missing
+	BlockFailed   = "failed"   // the rules could not be installed
+	BlockDegraded = "degraded" // an entry jump disappeared; the watchdog restores it
+	BlockOff      = "off"      // intercept.ipv6_block: off lets VPN devices bypass
+)
+
+// block6StatusLocked fills the IPv6 block fields of st for the active plan.
+func (d *Daemon) block6StatusLocked(cfg *model.Config, st *journal.IPv6Status) {
+	if st.State == IPv6On {
+		return
+	}
+	if _, reason := d.ipv6State(cfg); reason == IPv6NoKernel {
+		return
+	}
+	if cfg.Intercept.IPv6Block == model.IPv6Off {
+		st.Block = BlockOff
+		return
+	}
+	if d.plan.Block6 == nil || !d.planOn {
+		return
+	}
+	on, drop, err := d.opt.Firewall.Block6Status()
+	switch {
+	case errors.Is(err, netfilter.ErrNoKernelIPv6):
+	case err != nil:
+		st.Block, st.BlockFailure = BlockFailed, netfilter.FailureClass(err)
+	case drop:
+		st.Block, st.BlockFailure = BlockDrop, netfilter.FailNoReject
+	case on:
+		st.Block = BlockOn
+	}
+}
+
 // IPv6Degraded is the state of installed IPv6 interception whose entry
 // jump disappeared; the watchdog restores it.
 const IPv6Degraded = "degraded"
@@ -125,6 +168,7 @@ func (d *Daemon) ipv6StatusLocked(cfg *model.Config) journal.IPv6Status {
 	st.State, _ = d.ipv6State(cfg)
 	if st.State == IPv6Off {
 		st.Effective = IPv6Off
+		d.block6StatusLocked(cfg, &st)
 		return st
 	}
 	if err := d.opt.Firewall.IPv6Err(); err != nil {
@@ -145,6 +189,7 @@ func (d *Daemon) ipv6StatusLocked(cfg *model.Config) journal.IPv6Status {
 			}
 		}
 	}
+	d.block6StatusLocked(cfg, &st)
 	return st
 }
 
@@ -156,7 +201,8 @@ func (d *Daemon) noteIPv6Locked(st journal.IPv6Status) {
 	d.ipv6Noted = &st
 	result := map[string]string{IPv6On: "ok", IPv6Off: "info"}[st.State]
 	details := "state=" + st.State
-	for _, kv := range [][2]string{{"path", st.Path}, {"failure", st.Failure}, {"nat_failure", st.NATFailure}} {
+	for _, kv := range [][2]string{{"path", st.Path}, {"failure", st.Failure}, {"nat_failure", st.NATFailure},
+		{"block", st.Block}, {"block_failure", st.BlockFailure}} {
 		if kv[1] != "" {
 			details += " " + kv[0] + "=" + kv[1]
 		}
@@ -169,8 +215,12 @@ func (d *Daemon) noteIPv6Locked(st journal.IPv6Status) {
 const IPv6AuditAction = "IPv6 interception changed"
 
 // readAddresses6 snapshots IPv6 neighbors and LAN prefixes when cfg
-// intercepts IPv6, and nothing otherwise.
+// intercepts IPv6, only the LAN prefixes when it blocks IPv6 instead, and
+// nothing otherwise.
 func (d *Daemon) readAddresses6(cfg *model.Config) addresses6 {
+	if d.blockIPv6(cfg) {
+		return addresses6{prefixes: d.lanPrefixes6(cfg)}
+	}
 	if state, _ := d.ipv6State(cfg); state != IPv6On {
 		return addresses6{}
 	}

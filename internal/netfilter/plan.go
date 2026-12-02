@@ -49,6 +49,9 @@ type Plan struct {
 	// frontend socket; other UDP is still intercepted only in TPROXY mode.
 	// IPv4 rules ignore it.
 	TProxy6 bool
+	// Block6, when set, rejects IPv6 for VPN devices because IPv6 is not
+	// intercepted. It is applied apart from both families' interception.
+	Block6 *Block6
 	// v6 marks a plan narrowed to IPv6 by only.
 	v6 bool
 }

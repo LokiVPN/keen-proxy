@@ -26,7 +26,7 @@ func (f *Firewall) Check(ctx context.Context, p Plan) *CheckFailure {
 			return failure
 		}
 	}
-	return nil
+	return f.checkBlock6(ctx, p)
 }
 
 func (f *Firewall) checkJumps(ctx context.Context, fam family, jumps []Jump) *CheckFailure {

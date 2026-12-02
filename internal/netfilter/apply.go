@@ -9,6 +9,7 @@ import (
 	"os"
 	"os/exec"
 	"strings"
+	"time"
 )
 
 // Runner executes external commands and permits recording substitutes in tests.
@@ -38,6 +39,27 @@ func (ExecRunner) Run(ctx context.Context, stdin, name string, args ...string) e
 	return nil
 }
 
+// Lister is a Runner that also returns a read-only command's output.
+type Lister interface {
+	Output(ctx context.Context, name string, args ...string) ([]byte, error)
+}
+
+// Output runs a read-only firewall command and returns its stdout.
+func (ExecRunner) Output(ctx context.Context, name string, args ...string) ([]byte, error) {
+	cmd := exec.CommandContext(ctx, name, args...)
+	cmd.Env = append(cmd.Environ(), "LC_ALL=C")
+	var stderr bytes.Buffer
+	cmd.Stderr = &stderr
+	out, err := cmd.Output()
+	if err != nil {
+		if exit, ok := err.(*exec.ExitError); ok {
+			exit.Stderr = stderr.Bytes()
+		}
+		return nil, fmt.Errorf("%s %s: %w: %s", name, strings.Join(args, " "), err, strings.TrimSpace(stderr.String()))
+	}
+	return out, nil
+}
+
 // Firewall installs and removes rules through iptables and, for plans with
 // IPv6 enabled, ip6tables. Empty IPv6 commands leave IPv6 untouched.
 type Firewall struct {
@@ -53,6 +75,12 @@ type Firewall struct {
 	// on every operation covers IPv4 only, so one missing IPv6 module never
 	// takes IPv4 interception down with it. Callers serialize operations.
 	ipv6Err error
+	// block6On, block6Drop and block6Err are the state of Plan.Block6;
+	// block6Failures and block6Next pace RetryBlock6 after failures.
+	block6On, block6Drop bool
+	block6Err            error
+	block6Failures       int
+	block6Next           time.Time
 }
 
 // NewFirewall resolves iptables commands through PATH and executes them on the host.
@@ -121,12 +149,16 @@ func (f *Firewall) each(ctx context.Context, p Plan, op func(family) error) erro
 // Apply loads owned chains and installs jumps idempotently, restoring rules
 // after an NDM firewall rebuild when needed.
 func (f *Firewall) Apply(ctx context.Context, p Plan) error {
-	return f.each(ctx, p, func(fam family) error {
+	err := f.each(ctx, p, func(fam family) error {
 		if err := f.restore(ctx, fam, fam.plan.Render()); err != nil {
 			return err
 		}
 		return f.installJumps(ctx, fam, fam.plan.Jumps())
 	})
+	if err == nil {
+		f.applyBlock6(ctx, p.Block6)
+	}
+	return err
 }
 
 // ApplyProtected assumes Protect has installed the rollback guard. It loads
@@ -145,6 +177,9 @@ func (f *Firewall) ApplyProtected(ctx context.Context, p Plan) (*CheckFailure, e
 	if err != nil {
 		return nil, err
 	}
+	// The block is independent of the guard; install it before the check
+	// that also covers its jumps.
+	f.applyBlock6(ctx, p.Block6)
 	if failure := f.Check(ctx, p); failure != nil {
 		return failure, nil
 	}
@@ -232,11 +267,15 @@ func restoreRejectsWait(err error) bool {
 
 // Detach removes only the exact owned entry jumps, leaving their chains and
 // unrelated rules untouched. A missing jump is already detached.
+// The IPv6 block is detached too, whatever the plan.
 func (f *Firewall) Detach(ctx context.Context, p Plan) error {
 	var errs []error
 	for _, fam := range f.families(p) {
 		errs = append(errs, f.detach(ctx, fam, fam.plan.Jumps()))
 	}
+	// The block has no state worth keeping: remove its chains as well, so
+	// a plan without a block leaves none behind.
+	errs = append(errs, f.removeBlock6(ctx))
 	return errors.Join(errs...)
 }
 
@@ -273,12 +312,14 @@ func jumpAbsent(err error, j Jump) bool {
 }
 
 // Remove detaches jumps before flushing and deleting owned chains so client
-// DNS immediately returns to the router resolver (fail-open).
+// DNS immediately returns to the router resolver (fail-open). The IPv6
+// block is removed too, whatever the plan.
 func (f *Firewall) Remove(ctx context.Context, p Plan) error {
 	var errs []error
 	for _, fam := range f.families(p) {
 		errs = append(errs, f.remove(ctx, fam, fam.plan.Jumps()))
 	}
+	errs = append(errs, f.removeBlock6(ctx))
 	return errors.Join(errs...)
 }
 

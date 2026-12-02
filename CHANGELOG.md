@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- **Block IPv6 for VPN devices when IPv6 is not intercepted (behavior change, on by default).** On Keenetic IPv6 interception is off by default or unavailable, so IPv6 from devices that use the VPN bypassed it, including IPv6 DNS that returned AAAA records. Now KeenProxy refuses their IPv6 connections beyond the LAN and their IPv6 DNS (ports 53 and 853 to the router and the internet) in the `ip6tables` `filter` table, so they switch to IPv4 at once, which it intercepts. Devices are matched by MAC address, VPN networks by the LAN interface; IPv6 inside the LAN, neighbor discovery, router advertisements, DHCPv6 and devices outside the VPN are not affected. IPv6 DNS to resolvers inside the LAN is refused too. Where IPv6 is intercepted, as on OpenWrt by default, nothing changes; OpenWrt with `intercept.ipv6: off` or with IPv6 interception unavailable gets the block too. **Diagnostics → IPv6** shows **Blocked for VPN devices** or a reason code such as `no_mac_match` when the rules cannot be installed. The watchdog and NDM hook restore the rules, keep their jumps first in `INPUT` and `FORWARD`, and retry a failed installation with backoff; the audit journal records every change. `intercept.ipv6_block: off` turns the block off. The block has not been tested on Keenetic hardware. [IPv6 block](docs/en/network-flow.md#ipv6-block)
+- Write configuration schema 5 for `intercept.ipv6_block`. The first save keeps the schema 4 file as `config.v4.yaml`, and installing 0.15.x with the bootstrap restores it.
+
 ## 0.15.1
 
 This release intercepts IPv6 on KeeneticOS through TPROXY, where `ip6tables` has no `nat` table, and explains the IPv6 interception state. IPv6 interception stays off by default on Keenetic; `intercept.ipv6: on` turns it on. It keeps configuration schema 4. [0.15.1 release notes](docs/en/releases/0.15.1.md)

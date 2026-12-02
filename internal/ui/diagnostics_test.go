@@ -594,3 +594,17 @@ func TestDiagnosticsShowsIPv6PathAndReasonCode(t *testing.T) {
 	f.state.IPv6, f.state.IPv6Path, f.state.IPv6Reason, f.state.IPv6Failure = "unavailable", "", "no_targets", "no_tproxy_target"
 	assertContains(t, diagnosticRequest(h, http.MethodGet, "/diagnostics", "owner", nil).Body.String(), "Reason code: no_tproxy_target.")
 }
+
+func TestDiagnosticsShowsIPv6Block(t *testing.T) {
+	f := &diagnosticsFixture{state: DiagnosticStatus{Started: time.Now(), Core: true, Firewall: true, DNS: true,
+		IPv6: "unavailable", IPv6Reason: "no_targets", IPv6Failure: "restore_failed", IPv6LAN: true, IPv6Block: "on"}}
+	h := diagnosticsHandler(f)
+	body := func() string { return diagnosticRequest(h, http.MethodGet, "/diagnostics", "owner", nil).Body.String() }
+	got := body()
+	assertContains(t, got, "Blocked for VPN devices")
+	assertContains(t, got, "Reason code: restore_failed.")
+	f.state.IPv6Block, f.state.IPv6BlockFailure = "failed", "no_mac_match"
+	assertContains(t, body(), "the IPv6 block could not be installed (reason code: no_mac_match)")
+	f.state.IPv6, f.state.IPv6Block = "off", "off"
+	assertContains(t, body(), "intercept.ipv6_block: off")
+}

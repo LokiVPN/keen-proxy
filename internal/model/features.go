@@ -7,8 +7,9 @@ import (
 // SchemaVersion is the configuration schema this release writes. Version 1
 // and 2 files from older releases still load (see migrateGroups); those
 // releases reject newer versions, so the daemon keeps a copy for them.
-// Version 4 adds intercept.ipv6, which version 3 readers reject.
-const SchemaVersion = 4
+// Version 4 adds intercept.ipv6, which version 3 readers reject; version 5
+// adds intercept.ipv6_block, which version 4 readers reject.
+const SchemaVersion = 5
 
 // validateFeatures checks schema and DNS route safety.
 func (c *Config) validateFeatures(add func(string, ...any)) {

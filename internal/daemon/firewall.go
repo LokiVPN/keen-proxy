@@ -25,11 +25,30 @@ func (d *Daemon) setFirewallPlan(plan netfilter.Plan) {
 // installFirewall installs a plan during Apply or a neighbor update. Guarded
 // installs always verify their handoff before reporting success.
 func (d *Daemon) installFirewall(ctx context.Context) error {
-	after, err := d.applyFirewall(ctx, false)
+	after, err := d.applyFirewallOrBlock6(ctx, false)
+	if d.cfg != nil {
+		d.noteIPv6Locked(d.ipv6StatusLocked(d.cfg))
+	}
 	if after != nil {
 		return errors.Join(fmt.Errorf("verify guarded interception: %s", after.Error), err)
 	}
 	return err
+}
+
+// applyFirewallOrBlock6 applies the plan. When IPv6 interception cannot be
+// installed, during Apply or a watchdog repair alike, it blocks IPv6 for VPN
+// devices instead, with the LAN prefixes the block allows, and journals that.
+func (d *Daemon) applyFirewallOrBlock6(ctx context.Context, verify bool) (*netfilter.CheckFailure, error) {
+	after, err := d.applyFirewall(ctx, verify)
+	if err == nil && after == nil && d.cfg != nil && d.plan.IPv6 && d.opt.Firewall.IPv6Err() != nil {
+		d.addrs6 = d.readAddresses6(d.cfg)
+		if out, cerr := d.compileRuntimeLocked(); cerr == nil {
+			d.setFirewallPlan(out.Plan)
+			after, err = d.applyFirewall(ctx, verify)
+		}
+		d.noteIPv6Locked(d.ipv6StatusLocked(d.cfg))
+	}
+	return after, err
 }
 
 // applyFirewall keeps the guard plan until final verification succeeds. A
@@ -120,6 +139,11 @@ func (d *Daemon) checkFirewall(ctx context.Context, trigger string) {
 		}
 		return
 	}
+	// A failed IPv6 block installation is retried here, with backoff, by
+	// both the watchdog and the firmware hook, not only by the next Apply.
+	if d.opt.Firewall.RetryBlock6(ctx, d.plan) && d.cfg != nil {
+		d.noteIPv6Locked(d.ipv6StatusLocked(d.cfg))
+	}
 	started := time.Now()
 	before := d.opt.Firewall.Check(ctx, d.plan)
 	if ctx.Err() != nil || (before == nil && !d.planPending) {
@@ -163,7 +187,7 @@ func (d *Daemon) repairFirewall(ctx context.Context, event *journal.FirewallEven
 }
 
 func (d *Daemon) applyAndVerifyFirewall(ctx context.Context, event *journal.FirewallEvent) {
-	after, err := d.applyFirewall(ctx, true)
+	after, err := d.applyFirewallOrBlock6(ctx, true)
 	event.After, event.ApplyError, event.Restore = journalFirewallCheck(after), "", nil
 	event.Outcome = "restored"
 	if err != nil {

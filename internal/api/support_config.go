@@ -23,9 +23,10 @@ func supportConfig(c *model.Config, alias func(kind, value string) string) any {
 		"lan": supportFields{"interface": p("interface", c.LAN.Interface), "wan": p("interface", c.LAN.WAN)},
 		"dns": p.dns(c.DNS),
 		"intercept": supportFields{
-			"mode":     supportEnum(string(c.Intercept.Mode), string(model.InterceptRedirect), string(model.InterceptTProxy)),
-			"ipv6":     supportEnum(cmp.Or(c.Intercept.IPv6, model.IPv6Auto), model.IPv6Auto, model.IPv6On, model.IPv6Off),
-			"tcp_port": c.Intercept.TCPPort, "udp_port": c.Intercept.UDPPort,
+			"mode":       supportEnum(string(c.Intercept.Mode), string(model.InterceptRedirect), string(model.InterceptTProxy)),
+			"ipv6":       supportEnum(cmp.Or(c.Intercept.IPv6, model.IPv6Auto), model.IPv6Auto, model.IPv6On, model.IPv6Off),
+			"ipv6_block": supportEnum(cmp.Or(c.Intercept.IPv6Block, model.IPv6Auto), model.IPv6Auto, model.IPv6Off),
+			"tcp_port":   c.Intercept.TCPPort, "udp_port": c.Intercept.UDPPort,
 			"fwmark": c.Intercept.FWMark, "route_table": c.Intercept.RouteTable,
 		},
 		"failover": supportFields{
