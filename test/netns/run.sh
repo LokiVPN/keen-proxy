@@ -19,7 +19,9 @@ echo 1 >/proc/sys/net/ipv4/ip_forward
 # --- Isolated LAN/router/WAN topology
 ip netns add client
 ip netns add wan
-ip link add br0 type bridge && ip addr add 192.168.77.1/24 dev br0 && ip link set br0 up
+# A fixed MAC: a bridge otherwise takes its lowest port MAC, so removing a
+# port can change it and leave clients' ARP entries pointing nowhere.
+ip link add br0 address 02:00:00:00:77:01 type bridge && ip addr add 192.168.77.1/24 dev br0 && ip link set br0 up
 ip link add veth-c type veth peer name eth0 netns client
 ip link set veth-c master br0 up
 ip -n client addr add 192.168.77.10/24 dev eth0

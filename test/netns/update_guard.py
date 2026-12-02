@@ -69,21 +69,10 @@ probe 2001:db8:1::1
     @staticmethod
     def network_state() -> str:
         """Collect the forwarding state that explains a failed probe."""
-        commands = (['iptables-legacy-save'], ['iptables-nft-save'], ['ip6tables-nft-save'],
-                    ['cat', '/proc/sys/net/ipv4/ip_forward', '/proc/sys/net/ipv6/conf/all/forwarding'],
-                    ['ip', '-4', 'route'], ['ip', 'neigh'], ['ip', 'rule'],
-                    ['ip', 'netns', 'exec', 'client', 'ip', '-4', 'route'],
+        commands = (['iptables-legacy-save'], ['ip6tables-nft-save'], ['ip', '-4', 'route'],
+                    ['ip', 'neigh'], ['ip', 'link', 'show', 'br0'],
                     ['ip', 'netns', 'exec', 'client', 'ip', 'neigh'],
-                    ['ip', 'netns', 'exec', 'wan', 'ip', '-4', 'route'],
-                    ['ip', 'netns', 'exec', 'wan', 'ip', 'neigh'],
-                    ['ip', '-d', 'link', 'show', 'master', 'br0'], ['ip', '-4', 'addr'],
-                    ['sh', '-c', 'grep . /proc/sys/net/ipv4/conf/*/rp_filter /proc/sys/net/ipv4/conf/*/arp_ignore '
-                     '/proc/sys/net/bridge/* 2>&1; cat /proc/net/nf_conntrack 2>&1 | grep -v udp | head -20'],
-                    ['ip', 'netns', 'exec', 'client', 'ping', '-n', '-c', '1', '-W', '1', '192.168.77.1'],
-                    ['sh', '-c', 'grep -E "^(Ip|Icmp):" /proc/net/snmp; ip -s link show br0; ip -s link show veth-w'],
-                    ['ip', 'netns', 'exec', 'client', 'ping', '-n', '-c', '3', '-W', '1', '198.51.100.3'],
-                    ['sh', '-c', 'grep -E "^(Ip|Icmp):" /proc/net/snmp; ip -s link show br0; ip -s link show veth-w; ip neigh'],
-                    ['ip', 'netns', 'exec', 'wan', 'sh', '-c', 'grep -E "^(Ip|Icmp):" /proc/net/snmp; ip -4 addr'])
+                    ['ip', 'netns', 'exec', 'wan', 'ip', '-4', 'route'])
         out = ''
         for command in commands:
             try:
