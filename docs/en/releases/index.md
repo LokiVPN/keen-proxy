@@ -6,6 +6,7 @@ User-facing changes, compatibility notes, and upgrade guidance by version. This 
 
 | Version | Status | Notes |
 | --- | --- | --- |
+| [0.15.2](0.15.2.md) | LokiVPN release | IPv6 is blocked for devices and networks that use the VPN while it is not intercepted, as on Keenetic by default; configuration schema 5. |
 | [0.15.1](0.15.1.md) | LokiVPN release | IPv6 interception on KeeneticOS through TPROXY without IPv6 NAT, a Diagnostics button for the firmware TPROXY module, and IPv6 reason codes; IPv6 stays off by default on Keenetic. |
 | [0.15.0](0.15.0.md) | LokiVPN release | Probe-Report states that the router sent it directly, so the provider can attribute results to the client network. |
 | [0.14.0](0.14.0.md) | LokiVPN release | OpenWrt 24.10/25.12 support: LuCI pages, ipk/apk packages and IPv6 interception; IPv6 stays off by default on Keenetic. |
