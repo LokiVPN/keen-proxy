@@ -70,14 +70,18 @@ probe 2001:db8:1::1
     def network_state() -> str:
         """Collect the forwarding state that explains a failed probe."""
         commands = (['iptables-legacy-save'], ['iptables-nft-save'], ['ip6tables-nft-save'],
-                    ['sysctl', 'net.ipv4.ip_forward', 'net.ipv6.conf.all.forwarding'],
+                    ['cat', '/proc/sys/net/ipv4/ip_forward', '/proc/sys/net/ipv6/conf/all/forwarding'],
                     ['ip', '-4', 'route'], ['ip', 'neigh'], ['ip', 'rule'],
                     ['ip', 'netns', 'exec', 'client', 'ip', '-4', 'route'],
                     ['ip', 'netns', 'exec', 'client', 'ip', 'neigh'])
         out = ''
         for command in commands:
-            run = subprocess.run(command, capture_output=True, text=True, timeout=5)
-            out += f"\n$ {' '.join(command)}\n{run.stdout}{run.stderr}"
+            try:
+                run = subprocess.run(command, capture_output=True, text=True, timeout=5)
+                result = run.stdout + run.stderr
+            except (OSError, subprocess.TimeoutExpired) as e:
+                result = f'{e}\n'
+            out += f"\n$ {' '.join(command)}\n{result}"
         return out
 
     def test_guard_drops_forwarded_packets_but_leaves_router_reachable(self) -> None:
