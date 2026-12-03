@@ -617,16 +617,40 @@ if [ "$MODE" != compare ]; then
 fi
 
 # Alternate pair order so warm caches cannot consistently favor the candidate.
-# Seven pairs: one process's post-Apply RSS varies by about 6 MiB (GC timing).
-for run in 1 2 3 4 5 6 7; do
-    if [ $((run % 2)) = 0 ]; then
-        scenario candidate wireguard "$run"
-        scenario baseline wireguard "$run"
-    else
-        scenario baseline wireguard "$run"
-        scenario candidate wireguard "$run"
+pairs() {
+    run=$1
+    while [ "$run" -le "$2" ]; do
+        if [ $((run % 2)) = 0 ]; then
+            scenario candidate wireguard "$run"
+            scenario baseline wireguard "$run"
+        else
+            scenario baseline wireguard "$run"
+            scenario candidate wireguard "$run"
+        fi
+        run=$((run + 1))
+    done
+}
+
+compare_pairs() {
+    python3 -B "$OUT/fixture/compare.py" --pairs "$1" --baseline "$OUT/results/baseline" \
+        --candidate "$OUT/results/candidate" --output "$OUT/results/report.json"
+}
+
+# One process's post-Apply RSS varies by about 5 MiB (GC timing), independently
+# per process. Seven pairs decide only a clear pass. Exit 3 means a shift within
+# 4 MiB of the allowance, or above it: run the fixed second stage once and
+# decide on all fourteen pairs. The first-stage report is kept, never replaced.
+gate() {
+    pairs 1 7
+    scenario candidate amneziawg 1
+    status=0
+    compare_pairs 7 || status=$?
+    if [ "$status" != 3 ]; then
+        return "$status"
     fi
-done
-scenario candidate amneziawg 1
-python3 -B "$OUT/fixture/compare.py" --baseline "$OUT/results/baseline" \
-    --candidate "$OUT/results/candidate" --output "$OUT/results/report.json"
+    mv "$OUT/results/report.json" "$OUT/results/report-first-stage.json"
+    pairs 8 14
+    compare_pairs 14
+}
+
+gate

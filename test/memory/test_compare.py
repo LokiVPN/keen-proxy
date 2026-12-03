@@ -86,6 +86,8 @@ class MemoryCompareTest(unittest.TestCase):
         self.output = self.root / 'report.json'
         self.baseline.mkdir()
         self.candidate.mkdir()
+        # Most cases exercise the final decision; first-stage cases set 7.
+        self.pairs = compare.FINAL_PAIRS
 
     def tearDown(self):
         self.tmp.cleanup()
@@ -99,9 +101,9 @@ class MemoryCompareTest(unittest.TestCase):
 
     def write_pair(self, baseline_phases, candidate_phases=None, awg_phases=None,
                    candidate_for_run=None, awg_kwargs=None):
-        """Write seven WireGuard pairs and the required candidate AmneziaWG run."""
+        """Write self.pairs WireGuard pairs and the required candidate AmneziaWG run."""
         cand = None
-        for run in compare.WG_RUNS:
+        for run in range(1, self.pairs + 1):
             base = baseline_phases(run) if callable(baseline_phases) else baseline_phases
             if candidate_for_run is not None:
                 cand = candidate_for_run(run)
@@ -129,7 +131,7 @@ class MemoryCompareTest(unittest.TestCase):
                     child.unlink()
 
     def evaluate(self):
-        return compare.evaluate(self.baseline, self.candidate)
+        return compare.evaluate(self.baseline, self.candidate, self.pairs)
 
     def row(self, report, phase, metric):
         found = [
@@ -169,6 +171,7 @@ class MemoryCompareTest(unittest.TestCase):
         stdout, stderr = io.StringIO(), io.StringIO()
         with contextlib.redirect_stdout(stdout), contextlib.redirect_stderr(stderr):
             code = compare.main([
+                '--pairs', str(self.pairs),
                 '--baseline', str(self.baseline),
                 '--candidate', str(self.candidate),
                 '--output', str(output),
@@ -179,6 +182,7 @@ class MemoryCompareTest(unittest.TestCase):
         """Run the comparator script as a separate process."""
         if args is None:
             args = [
+                '--pairs', str(self.pairs),
                 '--baseline', str(self.baseline),
                 '--candidate', str(self.candidate),
                 '--output', str(self.output),
@@ -199,11 +203,11 @@ class MemoryCompareTest(unittest.TestCase):
         sample = self.row(report, 'idle', 'rss_bytes')
         self.assertEqual(sample['baseline_median'], 1_000_000)
         self.assertEqual(sample['candidate_median'], 13_582_912)
-        self.assertEqual(sample['delta_bytes'], 12_582_912)
+        self.assertEqual(sample['shift_bytes'], 12_582_912)
         self.assertEqual(sample['relative_allowance_bytes'], 100_000)
         self.assertEqual(sample['absolute_allowance_bytes'], ABSOLUTE)
         self.assertEqual(sample['allowance_bytes'], ABSOLUTE)
-        self.assertEqual(sample['limit_bytes'], 13_582_912)
+        self.assertEqual(sample['margin_bytes'], 0)
         self.assertTrue(sample['passed'])
 
         self.clear()
@@ -220,7 +224,7 @@ class MemoryCompareTest(unittest.TestCase):
             [(item['phase'], item['metric']) for item in report['failures']],
             [('loaded', 'peak_rss_bytes')],
         )
-        self.assertEqual(report['failures'][0]['limit_bytes'], 13_582_912)
+        self.assertEqual(report['failures'][0]['shift_bytes'], ABSOLUTE + 1)
         self.assertEqual(report['failures'][0]['candidate_median'], 13_582_913)
 
         self.clear()
@@ -235,7 +239,7 @@ class MemoryCompareTest(unittest.TestCase):
         relative = self.row(report, 'reapplied', 'peak_rss_bytes')
         self.assertEqual(relative['relative_allowance_bytes'], 20_000_000)
         self.assertEqual(relative['allowance_bytes'], 20_000_000)
-        self.assertEqual(relative['limit_bytes'], 220_000_000)
+        self.assertEqual(relative['shift_bytes'], 20_000_000)
         self.assertTrue(report['passed'], report['failures'])
 
         self.clear()
@@ -251,7 +255,7 @@ class MemoryCompareTest(unittest.TestCase):
         self.assertEqual(report['failures'][0]['phase'], 'reapplied')
         self.assertEqual(report['failures'][0]['metric'], 'peak_rss_bytes')
         self.assertEqual(report['failures'][0]['candidate_median'], 220_000_001)
-        self.assertEqual(report['failures'][0]['limit_bytes'], 220_000_000)
+        self.assertEqual(report['failures'][0]['shift_bytes'], 20_000_001)
 
         self.clear()
 
@@ -264,7 +268,7 @@ class MemoryCompareTest(unittest.TestCase):
         report = self.evaluate()
         fraction = self.row(report, 'drained', 'peak_rss_bytes')
         self.assertEqual(fraction['relative_allowance_bytes'], 20_000_000)
-        self.assertEqual(fraction['limit_bytes'], 220_000_003)
+        self.assertEqual(fraction['shift_bytes'], 20_000_000)
         self.assertTrue(report['passed'], report['failures'])
 
         self.clear()
@@ -278,7 +282,66 @@ class MemoryCompareTest(unittest.TestCase):
         report = self.evaluate()
         self.assertEqual(report['status'], 'regression')
         self.assertEqual(report['failures'][0]['candidate_median'], 220_000_004)
-        self.assertEqual(report['failures'][0]['limit_bytes'], 220_000_003)
+        self.assertEqual(report['failures'][0]['shift_bytes'], 20_000_001)
+
+    def test_first_stage_passes_only_below_the_margin_and_never_fails(self):
+        """Seven pairs pass up to allowance - 4 MiB; anything above asks for pairs 8-14."""
+        self.pairs = compare.FIRST_PAIRS
+        margin = compare.EXTENSION_MARGIN_BYTES
+        self.assertEqual(margin, 4 * 1024 * 1024)
+        base = 90_000_000
+        self.write_pair(uniform(base), uniform(base + ABSOLUTE - margin))
+        report = self.evaluate()
+        self.assertEqual((report['status'], report['pairs']), ('pass', 7))
+        self.assertEqual(self.row(report, 'reapplied', 'rss_bytes')['margin_bytes'], margin)
+        self.assertEqual(self.run_main()[0], 0)
+
+        for shift in (ABSOLUTE - margin + 1, ABSOLUTE + 1, 10 * ABSOLUTE):
+            with self.subTest(shift=shift):
+                self.clear()
+                self.write_pair(uniform(base), uniform(base + shift))
+                report = self.evaluate()
+                self.assertEqual(report['status'], 'extend')
+                self.assertFalse(report['passed'])
+                self.assertEqual(len(report['failures']), 12)
+                code, stdout, stderr = self.run_main()
+                self.assertEqual(code, compare.EXIT_EXTEND)
+                self.assertNotIn('memory comparison passed', stdout)
+                self.assertIn('run pairs 8 to 14', stderr)
+                self.assertEqual(self.run_cli().returncode, 3)
+
+        self.clear()
+        self.write_pair(uniform(base))
+        self.write_run(self.baseline, 'baseline', 'wireguard', 8, uniform(base))
+        self.assert_malformed('unexpected JSON input')
+
+    def test_final_stage_decides_on_all_fourteen_pairs(self):
+        """First-stage pairs stay in the decision: high late pairs cannot hide behind them."""
+        base = 90_000_000
+
+        def candidate_run(run):
+            # Pairs 1-7 at +10 MiB, pairs 8-14 at +14 MiB: the upper middle
+            # of the 196 differences is 14 MiB, above the 12 MiB allowance.
+            grown = 14 if run > compare.FIRST_PAIRS else 10
+            return uniform(base + grown * 1024 * 1024)
+
+        self.write_pair(uniform(base), candidate_for_run=candidate_run)
+        report = self.evaluate()
+        self.assertEqual((report['status'], report['pairs']), ('regression', 14))
+        self.assertEqual(self.row(report, 'reapplied', 'rss_bytes')['shift_bytes'], 14 * 1024 * 1024)
+
+        self.clear()
+
+        def recovered(run):
+            grown = 8 if run > compare.FIRST_PAIRS else 10
+            return uniform(base + grown * 1024 * 1024)
+
+        self.write_pair(uniform(base), candidate_for_run=recovered)
+        report = self.evaluate()
+        self.assertEqual(report['status'], 'pass')
+        self.assertEqual(self.row(report, 'reapplied', 'rss_bytes')['shift_bytes'], 10 * 1024 * 1024)
+        with self.assertRaises(ValueError):
+            compare.evaluate(self.baseline, self.candidate, 9)
 
     def test_plausible_false_green_mean_and_idle_do_not_hide_growth(self):
         """A lower idle phase and a low outlier must not hide median growth."""
@@ -306,8 +369,7 @@ class MemoryCompareTest(unittest.TestCase):
         failed = report['failures'][0]
         self.assertEqual(failed['candidate_median'], high)
         self.assertEqual(failed['baseline_median'], baseline_anon)
-        self.assertEqual(failed['limit_bytes'], limit)
-        self.assertEqual(failed['delta_bytes'], high - baseline_anon)
+        self.assertEqual(failed['shift_bytes'], high - baseline_anon)
         idle = self.row(report, 'idle', 'rss_bytes')
         self.assertLess(idle['candidate_median'], idle['baseline_median'])
         self.assertTrue(idle['passed'])
@@ -331,8 +393,8 @@ class MemoryCompareTest(unittest.TestCase):
         )
         failed = report['failures'][0]
         self.assertEqual(failed['candidate_median'], grown)
-        self.assertEqual(failed['limit_bytes'], baseline + ABSOLUTE)
-        self.assertEqual(failed['delta_bytes'], grown - baseline)
+        self.assertEqual(failed['allowance_bytes'], ABSOLUTE)
+        self.assertEqual(failed['shift_bytes'], grown - baseline)
         for phase in PHASES:
             for metric in METRICS:
                 if (phase, metric) == ('loaded', 'peak_rss_bytes'):
@@ -538,7 +600,7 @@ class MemoryCompareTest(unittest.TestCase):
 
         file_path = self.root / 'not-a-dir'
         file_path.write_text('x', encoding='utf-8')
-        report = compare.evaluate(file_path, self.candidate)
+        report = compare.evaluate(file_path, self.candidate, self.pairs)
         self.assertEqual(report['status'], 'malformed')
         self.assertFalse(report['passed'])
         self.assertIn('not a directory', self.error_text(report))
@@ -548,7 +610,7 @@ class MemoryCompareTest(unittest.TestCase):
         over = 40_000_000 + ABSOLUTE + 1
 
         def candidate_run(run):
-            if run <= 4:
+            if run <= 8:
                 return uniform(40_000_000)
             return uniform(over)
 
@@ -638,7 +700,7 @@ class MemoryCompareTest(unittest.TestCase):
         code, stdout, stderr = self.run_main()
         self.assertEqual(code, 1)
         self.assertNotIn('memory comparison passed', stdout)
-        self.assertIn('exceeds limit', stderr)
+        self.assertIn('exceeds allowance', stderr)
         stored = self.output.read_text(encoding='utf-8')
         self.assertFalse(stored.startswith('garbage'))
         parsed = json.loads(stored)
@@ -676,7 +738,7 @@ class MemoryCompareTest(unittest.TestCase):
         self.write_pair(uniform(20_000_000, anon=10_000_000))
         old_argv = sys.argv
         sys.argv = [
-            str(SCRIPT), '--baseline', str(self.baseline),
+            str(SCRIPT), '--pairs', str(self.pairs), '--baseline', str(self.baseline),
             '--candidate', str(self.candidate), '--output', str(self.output),
         ]
         try:
@@ -708,7 +770,7 @@ class MemoryCompareTest(unittest.TestCase):
         self.assertEqual(code, 1)
         self.assertNotIn('memory comparison passed', stdout)
         self.assertIn('cannot write report', stderr)
-        self.assertIn('exceeds limit', stderr)
+        self.assertIn('exceeds allowance', stderr)
 
 
 if __name__ == '__main__':
