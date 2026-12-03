@@ -426,6 +426,7 @@ if [ "$MODE" = compare ]; then
         printf 'baseline=%s\ncandidate=%s\n' "$BASELINE" "$(git -C "$ROOT" rev-parse HEAD)"
         printf 'toolchain=%s\nGOOS=linux\nGOARCH=%s\n' "$TOOLCHAIN" "$GOARCH"
         printf 'baseline_tags=%s\ncandidate_tags=%s\n' "$BASE_TAGS" "$CANDIDATE_TAGS"
+        # gate() rewrites repetitions to 14 when the second stage runs.
         printf 'ui_assets=excluded\nrepetitions=7\n'
     } >"$OUT/manifest.txt"
     binary_names="baseline candidate sbserver"
@@ -617,17 +618,18 @@ if [ "$MODE" != compare ]; then
 fi
 
 # Alternate pair order so warm caches cannot consistently favor the candidate.
+# Own counter name: scenario() assigns the global run.
 pairs() {
-    run=$1
-    while [ "$run" -le "$2" ]; do
-        if [ $((run % 2)) = 0 ]; then
-            scenario candidate wireguard "$run"
-            scenario baseline wireguard "$run"
+    pair=$1
+    while [ "$pair" -le "$2" ]; do
+        if [ $((pair % 2)) = 0 ]; then
+            scenario candidate wireguard "$pair"
+            scenario baseline wireguard "$pair"
         else
-            scenario baseline wireguard "$run"
-            scenario candidate wireguard "$run"
+            scenario baseline wireguard "$pair"
+            scenario candidate wireguard "$pair"
         fi
-        run=$((run + 1))
+        pair=$((pair + 1))
     done
 }
 
@@ -643,12 +645,14 @@ compare_pairs() {
 gate() {
     pairs 1 7
     scenario candidate amneziawg 1
-    status=0
-    compare_pairs 7 || status=$?
-    if [ "$status" != 3 ]; then
-        return "$status"
+    stage_status=0
+    compare_pairs 7 || stage_status=$?
+    if [ "$stage_status" != 3 ]; then
+        return "$stage_status"
     fi
     mv "$OUT/results/report.json" "$OUT/results/report-first-stage.json"
+    sed 's/^repetitions=7$/repetitions=14/' "$OUT/manifest.txt" >"$OUT/manifest.txt.new"
+    mv "$OUT/manifest.txt.new" "$OUT/manifest.txt"
     pairs 8 14
     compare_pairs 14
 }

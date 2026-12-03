@@ -343,6 +343,7 @@ class FixedExtensionTests(unittest.TestCase):
         (out / "writer.py").write_text(RESULT_WRITER)
         for variant in ("baseline", "candidate"):
             (out / "results" / variant).mkdir(parents=True)
+        (out / "manifest.txt").write_text("baseline=b\nrepetitions=7\nui_assets=excluded\n")
         if stray:
             (out / "results/candidate/notes.json").write_text("{}")
         body = f"""
@@ -372,6 +373,7 @@ gate
             self.assertEqual(scenarios[-1], "candidate amneziawg 1")
             self.assertEqual((self.report(out)["status"], self.report(out)["pairs"]), ("pass", 7))
             self.assertFalse(Path(out, "results/report-first-stage.json").exists())
+            self.assertIn("repetitions=7\n", Path(out, "manifest.txt").read_text())
 
     def test_borderline_first_stage_runs_seven_more_pairs_once(self):
         cases = ((10, 8, 0, "pass"), (10, 14, 1, "regression"), (40, 40, 1, "regression"))
@@ -386,6 +388,8 @@ gate
                     first_stage = self.report(out, "report-first-stage.json")
                     self.assertEqual((first_stage["status"], first_stage["pairs"]), ("extend", 7))
                     self.assertEqual((self.report(out)["status"], self.report(out)["pairs"]), (status, 14))
+                    manifest = Path(out, "manifest.txt").read_text()
+                    self.assertEqual(manifest, "baseline=b\nrepetitions=14\nui_assets=excluded\n")
 
     def test_malformed_first_stage_stops_without_extension(self):
         with tempfile.TemporaryDirectory(prefix="keenproxy-gate-") as out:

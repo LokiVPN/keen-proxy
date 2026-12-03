@@ -310,10 +310,50 @@ class MemoryCompareTest(unittest.TestCase):
                 self.assertIn('run pairs 8 to 14', stderr)
                 self.assertEqual(self.run_cli().returncode, 3)
 
+        # An unrecorded first stage must not start the second one.
+        self.clear()
+        self.write_pair(uniform(base), uniform(base + ABSOLUTE))
+        blocked = self.root / 'blocked-output'
+        blocked.mkdir()
+        code, stdout, stderr = self.run_main(blocked)
+        self.assertEqual(code, compare.EXIT_MALFORMED)
+        self.assertIn('cannot write report', stderr)
+
         self.clear()
         self.write_pair(uniform(base))
         self.write_run(self.baseline, 'baseline', 'wireguard', 8, uniform(base))
         self.assert_malformed('unexpected JSON input')
+
+    def test_shift_is_hodges_lehmann_not_a_difference_of_medians(self):
+        """Uneven run sets where the two estimates land on opposite sides of 12 MiB."""
+        base, mib = 90_000_000, 1024 * 1024
+
+        def levels(low_count, low, high):
+            return lambda run: uniform(base + (low if run <= low_count else high) * mib)
+
+        # Medians differ by 22 MiB, but the median pairwise difference is 12: pass.
+        self.write_pair(levels(10, 0, 10), levels(5, 10, 22))
+        report = self.evaluate()
+        row = self.row(report, 'reapplied', 'rss_bytes')
+        self.assertEqual(row['candidate_median'] - row['baseline_median'], 22 * mib)
+        self.assertEqual(row['shift_bytes'], 12 * mib)
+        self.assertEqual(report['status'], 'pass')
+
+        # Medians differ by -6 MiB, but the median pairwise difference is 14: regression.
+        self.clear()
+        self.write_pair(levels(5, 0, 20), levels(10, 14, 34))
+        report = self.evaluate()
+        row = self.row(report, 'reapplied', 'rss_bytes')
+        self.assertEqual(row['candidate_median'] - row['baseline_median'], -6 * mib)
+        self.assertEqual(row['shift_bytes'], 14 * mib)
+        self.assertEqual(report['status'], 'regression')
+
+    def test_even_baseline_uses_the_lower_median_for_the_allowance(self):
+        """Fourteen baseline runs: the lower middle value sets the 10% allowance."""
+        self.write_pair(lambda run: uniform(200_000_000 if run <= 7 else 210_000_000))
+        row = self.row(self.evaluate(), 'idle', 'rss_bytes')
+        self.assertEqual(row['baseline_median'], 200_000_000)
+        self.assertEqual(row['relative_allowance_bytes'], 20_000_000)
 
     def test_final_stage_decides_on_all_fourteen_pairs(self):
         """First-stage pairs stay in the decision: high late pairs cannot hide behind them."""

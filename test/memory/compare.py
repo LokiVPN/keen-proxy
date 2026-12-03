@@ -444,8 +444,20 @@ def read_variant(directory, role, names, variant, errors):
 
 
 def median(values):
-    """Return the middle value; the upper one for an even count, which errs toward failing."""
+    """Return the middle value; for an even count, the upper one.
+
+    The upper value errs toward failing for the shift and the candidate.
+    The baseline uses baseline_median() instead.
+    """
     return sorted(values)[len(values) // 2]
+
+
+def baseline_median(values):
+    """Return the middle value; for an even count, the lower one.
+
+    It sets the relative allowance, so the lower value errs toward failing.
+    """
+    return sorted(values)[(len(values) - 1) // 2]
 
 
 def hodges_lehmann(baseline_values, candidate_values):
@@ -459,14 +471,14 @@ def metric_row(phase, metric, baseline_values, candidate_values, margin):
     margin is EXTENSION_MARGIN_BYTES for the first stage and 0 for the final
     decision, so a first-stage pass leaves that much room under the allowance.
     """
-    baseline_median = median(baseline_values)
-    relative = baseline_median // RELATIVE_DIVISOR
+    base = baseline_median(baseline_values)
+    relative = base // RELATIVE_DIVISOR
     allowance = max(relative, ABSOLUTE_ALLOWANCE_BYTES)
     shift = hodges_lehmann(baseline_values, candidate_values)
     return {
         'phase': phase,
         'metric': metric,
-        'baseline_median': baseline_median,
+        'baseline_median': base,
         'candidate_median': median(candidate_values),
         'shift_bytes': shift,
         'relative_allowance_bytes': relative,
