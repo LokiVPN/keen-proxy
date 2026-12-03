@@ -2,18 +2,25 @@
 """Compare WireGuard memory runs and report candidate-only AmneziaWG metrics.
 
 Usage:
-    python3 test/memory/compare.py --baseline DIR --candidate DIR --output FILE
+    python3 test/memory/compare.py --pairs {7,14} --baseline DIR --candidate DIR --output FILE
 
-Reads baseline/wireguard-{1..7}.json, candidate/wireguard-{1..7}.json, and
-the required candidate/amneziawg-1.json. Identity fields must match the
-directory role and filename. Any other JSON input fails closed. Non-JSON
-files are ignored so a runner can keep logs beside the results.
+Reads baseline/wireguard-{1..N}.json, candidate/wireguard-{1..N}.json for the
+N given by --pairs, and the required candidate/amneziawg-1.json. Identity
+fields must match the directory role and filename. Any other JSON input fails
+closed. Non-JSON files are ignored so a runner can keep logs beside the
+results.
+
+The gate has one fixed extension. The first seven pairs pass only when every
+shift is at most allowance - 4 MiB. Otherwise the runner adds seven more
+pairs and the decision uses all fourteen; the first seven are never
+discarded. A first-stage result never fails on its own and never repeats.
 
 Exit codes:
-    0  every candidate median is within the limit
-    1  at least one WireGuard metric regressed
+    0  every shift is within the allowance (first stage: with the margin)
+    1  at least one WireGuard metric regressed (fourteen pairs only)
     2  missing, unexpected, or malformed input, or a passing report could not
        be written
+    3  first stage is inconclusive; run pairs 8 to 14 and compare again
 
 The report is replaced atomically for pass, regression, and malformed input.
 Malformed results set passed to false, list errors, and omit comparison rows
@@ -21,9 +28,12 @@ so a partial set cannot look successful. A regression still writes the report.
 
 Threshold, for each of idle, loaded, drained, and reapplied, and for
 rss_bytes, anon_bytes, and peak_rss_bytes:
-    candidate_median <= baseline_median + max(baseline_median // 10, 12 MiB)
-Equality passes. Integer medians make the floor division the same bound as
-baseline + baseline/10.
+    shift <= max(baseline_median // 10, 12 MiB)
+shift is the two-sample Hodges-Lehmann estimate: the median of every
+candidate-minus-baseline difference across runs. Baseline and candidate
+processes are independent, so all N*N differences estimate the same shift
+with less noise than a difference of two medians. Equality passes. Integer
+bytes make the floor division the same bound as baseline/10.
 
 Each run object accepts schema_version, variant, scenario, run, phases,
 evidence, and optional samples. phases has exactly those four names, each
@@ -52,16 +62,23 @@ import tempfile
 
 PHASES = ('idle', 'loaded', 'drained', 'reapplied')
 METRICS = ('rss_bytes', 'anon_bytes', 'peak_rss_bytes')
-WG_RUNS = (1, 2, 3, 4, 5, 6, 7)
-WG_NAMES = tuple('wireguard-%d.json' % run for run in WG_RUNS)
+FIRST_PAIRS = 7
+FINAL_PAIRS = 14
 AWG_NAME = 'amneziawg-1.json'
-CANDIDATE_NAMES = WG_NAMES + (AWG_NAME,)
 TOP_KEYS = {'schema_version', 'variant', 'scenario', 'run', 'phases', 'evidence', 'samples'}
 ABSOLUTE_ALLOWANCE_BYTES = 12 * 1024 * 1024
 RELATIVE_DIVISOR = 10
+# First-stage shifts above allowance - margin need the fixed second stage.
+EXTENSION_MARGIN_BYTES = 4 * 1024 * 1024
 EXIT_PASS = 0
 EXIT_REGRESSION = 1
 EXIT_MALFORMED = 2
+EXIT_EXTEND = 3
+
+
+def wg_names(pairs):
+    """Return the WireGuard result filenames for runs 1..pairs."""
+    return tuple('wireguard-%d.json' % run for run in range(1, pairs + 1))
 
 
 def problem(file, path, message):
@@ -427,45 +444,64 @@ def read_variant(directory, role, names, variant, errors):
 
 
 def median(values):
-    """Return the middle value. Callers pass the seven paired runs."""
+    """Return the middle value; for an even count, the upper one.
+
+    The upper value errs toward failing for the shift and the candidate.
+    The baseline uses baseline_median() instead.
+    """
     return sorted(values)[len(values) // 2]
 
 
-def metric_row(phase, metric, baseline_values, candidate_values):
+def baseline_median(values):
+    """Return the middle value; for an even count, the lower one.
+
+    It sets the relative allowance, so the lower value errs toward failing.
+    """
+    return sorted(values)[(len(values) - 1) // 2]
+
+
+def hodges_lehmann(baseline_values, candidate_values):
+    """Return the median of every candidate-minus-baseline difference."""
+    return median([c - b for c in candidate_values for b in baseline_values])
+
+
+def metric_row(phase, metric, baseline_values, candidate_values, margin):
     """Apply the fixed gate. Equality passes.
 
-    For an integer candidate median, baseline + baseline/10 is the same bound
-    as baseline + baseline//10, so the byte comparison stays exact.
+    margin is EXTENSION_MARGIN_BYTES for the first stage and 0 for the final
+    decision, so a first-stage pass leaves that much room under the allowance.
     """
-    baseline_median = median(baseline_values)
-    candidate_median = median(candidate_values)
-    relative = baseline_median // RELATIVE_DIVISOR
+    base = baseline_median(baseline_values)
+    relative = base // RELATIVE_DIVISOR
     allowance = max(relative, ABSOLUTE_ALLOWANCE_BYTES)
-    limit = baseline_median + allowance
+    shift = hodges_lehmann(baseline_values, candidate_values)
     return {
         'phase': phase,
         'metric': metric,
-        'baseline_median': baseline_median,
-        'candidate_median': candidate_median,
-        'delta_bytes': candidate_median - baseline_median,
+        'baseline_median': base,
+        'candidate_median': median(candidate_values),
+        'shift_bytes': shift,
         'relative_allowance_bytes': relative,
         'absolute_allowance_bytes': ABSOLUTE_ALLOWANCE_BYTES,
         'allowance_bytes': allowance,
-        'limit_bytes': limit,
-        'passed': candidate_median <= limit,
+        'margin_bytes': margin,
+        'passed': shift <= allowance - margin,
     }
 
 
-def build_rows(baseline, candidate):
-    """Compare WireGuard medians only. AmneziaWG is not a fourth sample."""
+def build_rows(baseline, candidate, pairs):
+    """Compare WireGuard runs only. AmneziaWG is not an extra sample."""
+    names = wg_names(pairs)
+    margin = EXTENSION_MARGIN_BYTES if pairs == FIRST_PAIRS else 0
     rows = []
     for phase in PHASES:
         for metric in METRICS:
             rows.append(metric_row(
                 phase,
                 metric,
-                [baseline[name]['phases'][phase][metric] for name in WG_NAMES],
-                [candidate[name]['phases'][phase][metric] for name in WG_NAMES],
+                [baseline[name]['phases'][phase][metric] for name in names],
+                [candidate[name]['phases'][phase][metric] for name in names],
+                margin,
             ))
     return rows
 
@@ -475,7 +511,11 @@ def threshold_info():
     return {
         'absolute_bytes': ABSOLUTE_ALLOWANCE_BYTES,
         'relative_divisor': RELATIVE_DIVISOR,
-        'rule': 'candidate_median <= baseline_median + max(baseline_median // 10, absolute_bytes)',
+        'extension_margin_bytes': EXTENSION_MARGIN_BYTES,
+        'first_pairs': FIRST_PAIRS,
+        'final_pairs': FINAL_PAIRS,
+        'rule': 'hodges_lehmann_shift <= max(baseline_median // 10, absolute_bytes)'
+                ' - (extension_margin_bytes at first_pairs, else 0)',
     }
 
 
@@ -493,36 +533,40 @@ def awg_section(doc):
     }
 
 
-def wireguard_ready(baseline, candidate):
-    """Return whether all fourteen WireGuard runs survived validation."""
-    return all(name in baseline and name in candidate for name in WG_NAMES)
+def wireguard_ready(baseline, candidate, pairs):
+    """Return whether every WireGuard run of both variants survived validation."""
+    return all(name in baseline and name in candidate for name in wg_names(pairs))
 
 
-def status_for(errors, failures):
+def status_for(errors, failures, pairs):
     """Map validation and comparison results to the report status."""
     if errors:
         return 'malformed', False
     if failures:
-        return 'regression', False
+        return ('extend' if pairs == FIRST_PAIRS else 'regression'), False
     return 'pass', True
 
 
-def evaluate(baseline_dir, candidate_dir):
-    """Validate both directories and compare WireGuard medians.
+def evaluate(baseline_dir, candidate_dir, pairs):
+    """Validate both directories and compare the first or all WireGuard pairs.
 
     Comparison rows are omitted when any input is invalid. A validated
     AmneziaWG run is still reported so its cost and UDP residual remain visible.
     """
+    if pairs not in (FIRST_PAIRS, FINAL_PAIRS):
+        raise ValueError('pairs must be %d or %d' % (FIRST_PAIRS, FINAL_PAIRS))
     errors = []
-    baseline = read_variant(baseline_dir, 'baseline', WG_NAMES, 'baseline', errors)
-    candidate = read_variant(candidate_dir, 'candidate', CANDIDATE_NAMES, 'candidate', errors)
+    names = wg_names(pairs)
+    baseline = read_variant(baseline_dir, 'baseline', names, 'baseline', errors)
+    candidate = read_variant(candidate_dir, 'candidate', names + (AWG_NAME,), 'candidate', errors)
     rows = []
-    if not errors and wireguard_ready(baseline, candidate):
-        rows = build_rows(baseline, candidate)
+    if not errors and wireguard_ready(baseline, candidate, pairs):
+        rows = build_rows(baseline, candidate, pairs)
     failures = [row for row in rows if not row['passed']]
-    status, passed = status_for(errors, failures)
+    status, passed = status_for(errors, failures, pairs)
     return {
-        'schema_version': 1,
+        'schema_version': 2,
+        'pairs': pairs,
         'status': status,
         'passed': passed,
         'threshold': threshold_info(),
@@ -562,21 +606,24 @@ def format_error(error):
 def format_failure(failure):
     """Render one over-limit metric for the CLI."""
     return (
-        '%s %s: candidate median %s exceeds limit %s '
-        '(baseline median %s, delta %s)'
+        '%s %s: shift %s exceeds allowance %s minus margin %s '
+        '(baseline median %s, candidate median %s)'
     ) % (
-        failure['phase'], failure['metric'], failure['candidate_median'],
-        failure['limit_bytes'], failure['baseline_median'], failure['delta_bytes'],
+        failure['phase'], failure['metric'], failure['shift_bytes'],
+        failure['allowance_bytes'], failure['margin_bytes'],
+        failure['baseline_median'], failure['candidate_median'],
     )
 
 
 def write_diagnostics(report, stream):
-    """Print regression or malformed details without claiming success."""
-    if report['status'] == 'regression':
-        print(
-            'memory comparison failed: %d metric(s) above the limit' % len(report['failures']),
-            file=stream,
-        )
+    """Print regression, extension, or malformed details without claiming success."""
+    if report['status'] in ('regression', 'extend'):
+        heading = {
+            'regression': 'memory comparison failed: %d metric(s) above the limit',
+            'extend': 'memory comparison inconclusive after %d pairs: %%d metric(s) '
+                      'near the limit; run pairs %d to %d' % (FIRST_PAIRS, FIRST_PAIRS + 1, FINAL_PAIRS),
+        }[report['status']]
+        print(heading % len(report['failures']), file=stream)
         for failure in report['failures']:
             print(format_failure(failure), file=stream)
         return
@@ -600,12 +647,15 @@ def exit_code(report):
         return EXIT_PASS
     if report['status'] == 'regression':
         return EXIT_REGRESSION
+    if report['status'] == 'extend':
+        return EXIT_EXTEND
     return EXIT_MALFORMED
 
 
 def parse_args(argv):
     """Parse the comparator CLI. Missing arguments exit 2."""
     parser = argparse.ArgumentParser(description='Compare memory regression measurements.')
+    parser.add_argument('--pairs', required=True, type=int, choices=(FIRST_PAIRS, FINAL_PAIRS))
     parser.add_argument('--baseline', required=True, type=Path)
     parser.add_argument('--candidate', required=True, type=Path)
     parser.add_argument('--output', required=True, type=Path)
@@ -615,7 +665,7 @@ def parse_args(argv):
 def main(argv=None):
     """Compare the directories and write the report. Never exits 0 unreadably."""
     args = parse_args(argv)
-    report = evaluate(args.baseline, args.candidate)
+    report = evaluate(args.baseline, args.candidate, args.pairs)
     try:
         write_report(args.output, report)
     except OSError as exc:
@@ -624,6 +674,7 @@ def main(argv=None):
             write_diagnostics(report, sys.stderr)
         if report['status'] == 'regression':
             return EXIT_REGRESSION
+        # An unrecorded first stage must not start the second one.
         return EXIT_MALFORMED
     emit(report, args.output)
     return exit_code(report)

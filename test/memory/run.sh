@@ -426,6 +426,7 @@ if [ "$MODE" = compare ]; then
         printf 'baseline=%s\ncandidate=%s\n' "$BASELINE" "$(git -C "$ROOT" rev-parse HEAD)"
         printf 'toolchain=%s\nGOOS=linux\nGOARCH=%s\n' "$TOOLCHAIN" "$GOARCH"
         printf 'baseline_tags=%s\ncandidate_tags=%s\n' "$BASE_TAGS" "$CANDIDATE_TAGS"
+        # gate() rewrites repetitions to 14 when the second stage runs.
         printf 'ui_assets=excluded\nrepetitions=7\n'
     } >"$OUT/manifest.txt"
     binary_names="baseline candidate sbserver"
@@ -617,16 +618,43 @@ if [ "$MODE" != compare ]; then
 fi
 
 # Alternate pair order so warm caches cannot consistently favor the candidate.
-# Seven pairs: one process's post-Apply RSS varies by about 6 MiB (GC timing).
-for run in 1 2 3 4 5 6 7; do
-    if [ $((run % 2)) = 0 ]; then
-        scenario candidate wireguard "$run"
-        scenario baseline wireguard "$run"
-    else
-        scenario baseline wireguard "$run"
-        scenario candidate wireguard "$run"
+# Own counter name: scenario() assigns the global run.
+pairs() {
+    pair=$1
+    while [ "$pair" -le "$2" ]; do
+        if [ $((pair % 2)) = 0 ]; then
+            scenario candidate wireguard "$pair"
+            scenario baseline wireguard "$pair"
+        else
+            scenario baseline wireguard "$pair"
+            scenario candidate wireguard "$pair"
+        fi
+        pair=$((pair + 1))
+    done
+}
+
+compare_pairs() {
+    python3 -B "$OUT/fixture/compare.py" --pairs "$1" --baseline "$OUT/results/baseline" \
+        --candidate "$OUT/results/candidate" --output "$OUT/results/report.json"
+}
+
+# One process's post-Apply RSS varies by about 5 MiB (GC timing), independently
+# per process. Seven pairs decide only a clear pass. Exit 3 means a shift within
+# 4 MiB of the allowance, or above it: run the fixed second stage once and
+# decide on all fourteen pairs. The first-stage report is kept, never replaced.
+gate() {
+    pairs 1 7
+    scenario candidate amneziawg 1
+    stage_status=0
+    compare_pairs 7 || stage_status=$?
+    if [ "$stage_status" != 3 ]; then
+        return "$stage_status"
     fi
-done
-scenario candidate amneziawg 1
-python3 -B "$OUT/fixture/compare.py" --baseline "$OUT/results/baseline" \
-    --candidate "$OUT/results/candidate" --output "$OUT/results/report.json"
+    mv "$OUT/results/report.json" "$OUT/results/report-first-stage.json"
+    sed 's/^repetitions=7$/repetitions=14/' "$OUT/manifest.txt" >"$OUT/manifest.txt.new"
+    mv "$OUT/manifest.txt.new" "$OUT/manifest.txt"
+    pairs 8 14
+    compare_pairs 14
+}
+
+gate

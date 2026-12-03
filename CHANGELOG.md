@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Make the memory comparison less noisy without loosening it: compare the Hodges–Lehmann shift instead of a difference of medians, and when the first seven pairs come within 4 MiB of the allowance, add pairs 8 to 14 once and decide on all fourteen. Resampling 658 runs of the reference binary lowers false failures on the current code from about 2.1% to 0.05%, and detection of a +14 MiB regression rises from 80% to 88%. Thresholds, reference and workload are unchanged; the first-stage report is kept. [Memory regression gate](docs/en/development.md#memory-regression-gate)
+
 ## 0.15.2
 
 This release blocks IPv6 for devices and networks that use the VPN while IPv6 is not intercepted, as on Keenetic by default, so their IPv6 no longer bypasses the VPN; `intercept.ipv6_block: off` turns the block off. It writes configuration schema 5. [0.15.2 release notes](docs/en/releases/0.15.2.md)

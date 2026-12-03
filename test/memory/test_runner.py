@@ -1,4 +1,5 @@
 """Executable ownership and lifecycle regressions; Docker integration runs separately."""
+import json
 import os
 from pathlib import Path
 import shutil
@@ -309,6 +310,94 @@ exit {original}
                             self.assertIn("rm -f", calls)
                             self.assertTrue(Path(out, "rescue-attempted").exists())
 
+
+
+# Writes one valid run result; the candidate adds the shift configured for its stage.
+RESULT_WRITER = r"""
+import json, sys
+variant, scenario, run, directory, first, second = sys.argv[1:7]
+run = int(run)
+size = 90_000_000
+if variant == "candidate":
+    size += int(first if run <= 7 else second) * 1024 * 1024
+phase = {"rss_bytes": size, "anon_bytes": size // 2, "peak_rss_bytes": size}
+tunnels = {"wg1": 1, "wg2": 1}
+doc = {"schema_version": 1, "variant": variant, "scenario": scenario, "run": run,
+       "phases": dict((name, dict(phase)) for name in ("idle", "loaded", "drained", "reapplied")),
+       "evidence": {"tcp_bytes": tunnels, "udp_bytes": tunnels, "apply_count": 3,
+                    "loaded_connections": 32, "drained_connections": 0,
+                    "drained_udp_connections": 2, "udp_during_load": True,
+                    "udp_drain_verified": True}}
+with open("%s/%s-%d.json" % (directory, scenario, run), "w") as handle:
+    json.dump(doc, handle)
+"""
+
+
+class FixedExtensionTests(unittest.TestCase):
+    """Drive the runner's gate with stub containers and the real comparator."""
+
+    def gate(self, out, first, second, stray=False):
+        out = Path(out)
+        (out / "fixture").mkdir()
+        shutil.copy(Path(__file__).with_name("compare.py"), out / "fixture/compare.py")
+        (out / "writer.py").write_text(RESULT_WRITER)
+        for variant in ("baseline", "candidate"):
+            (out / "results" / variant).mkdir(parents=True)
+        (out / "manifest.txt").write_text("baseline=b\nrepetitions=7\nui_assets=excluded\n")
+        if stray:
+            (out / "results/candidate/notes.json").write_text("{}")
+        body = f"""
+set -eu
+OUT={out}
+scenario() {{
+    echo "$1 $2 $3" >>"$OUT/scenarios"
+    python3 -B "$OUT/writer.py" "$1" "$2" "$3" "$OUT/results/$1" {first} {second}
+}}
+{function("pairs")}{function("compare_pairs")}{function("gate")}
+gate
+"""
+        result = subprocess.run(["sh", "-c", body], capture_output=True, text=True)
+        scenarios = (out / "scenarios").read_text().splitlines()
+        return result, scenarios
+
+    def report(self, out, name="report.json"):
+        return json.loads(Path(out, "results", name).read_text())
+
+    def test_clear_first_stage_passes_without_extension(self):
+        with tempfile.TemporaryDirectory(prefix="keenproxy-gate-") as out:
+            result, scenarios = self.gate(out, 4, 99)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(len(scenarios), 15)
+            self.assertEqual(scenarios[:4], ["baseline wireguard 1", "candidate wireguard 1",
+                                             "candidate wireguard 2", "baseline wireguard 2"])
+            self.assertEqual(scenarios[-1], "candidate amneziawg 1")
+            self.assertEqual((self.report(out)["status"], self.report(out)["pairs"]), ("pass", 7))
+            self.assertFalse(Path(out, "results/report-first-stage.json").exists())
+            self.assertIn("repetitions=7\n", Path(out, "manifest.txt").read_text())
+
+    def test_borderline_first_stage_runs_seven_more_pairs_once(self):
+        cases = ((10, 8, 0, "pass"), (10, 14, 1, "regression"), (40, 40, 1, "regression"))
+        for first, second, code, status in cases:
+            with self.subTest(first=first, second=second):
+                with tempfile.TemporaryDirectory(prefix="keenproxy-gate-") as out:
+                    result, scenarios = self.gate(out, first, second)
+                    self.assertEqual(result.returncode, code, result.stderr)
+                    self.assertEqual(len(scenarios), 29)
+                    self.assertEqual(scenarios[15:17], ["candidate wireguard 8", "baseline wireguard 8"])
+                    self.assertEqual(scenarios[-1], "baseline wireguard 14")
+                    first_stage = self.report(out, "report-first-stage.json")
+                    self.assertEqual((first_stage["status"], first_stage["pairs"]), ("extend", 7))
+                    self.assertEqual((self.report(out)["status"], self.report(out)["pairs"]), (status, 14))
+                    manifest = Path(out, "manifest.txt").read_text()
+                    self.assertEqual(manifest, "baseline=b\nrepetitions=14\nui_assets=excluded\n")
+
+    def test_malformed_first_stage_stops_without_extension(self):
+        with tempfile.TemporaryDirectory(prefix="keenproxy-gate-") as out:
+            result, scenarios = self.gate(out, 10, 10, stray=True)
+            self.assertEqual(result.returncode, 2, result.stderr)
+            self.assertEqual(len(scenarios), 15)
+            self.assertEqual(self.report(out)["status"], "malformed")
+            self.assertFalse(Path(out, "results/report-first-stage.json").exists())
 
 if __name__ == "__main__":
     unittest.main()

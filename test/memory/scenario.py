@@ -710,7 +710,7 @@ def main():
     parser.add_argument("--output", required=True)
     parser.add_argument("--scenario", choices=("wireguard", "amneziawg"), required=True)
     parser.add_argument("--variant", choices=("baseline", "candidate"), required=True)
-    parser.add_argument("--run", type=int, choices=(1, 2, 3, 4, 5, 6, 7), required=True)
+    parser.add_argument("--run", type=int, choices=range(1, 15), required=True)
     args = parser.parse_args()
     if args.scenario == "amneziawg" and args.variant != "candidate":
         parser.error("AmneziaWG evidence is current-only")
