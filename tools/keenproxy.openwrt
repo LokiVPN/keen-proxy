@@ -115,7 +115,7 @@ start_service() {
 # rc.common invokes this after submitting the instance to procd. Never invoke
 # rc.common recursively here: its per-service procd flock is still held.
 service_started() {
-    local remaining=20
+    local remaining=90
     # rc.common does not propagate a start_service error to its caller.
     [ -n "${keenproxy_startup_protocol:-}" ] || return 1
     while [ "$remaining" -gt 0 ]; do

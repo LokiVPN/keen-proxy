@@ -100,6 +100,9 @@ type Daemon struct {
 
 	// startupBlocked is protected by mu and closed on first successful activation.
 	startupBlocked chan struct{}
+	// startingInterception is protected by mu; it journals apply phases
+	// during the first interception start only.
+	startingInterception bool
 
 	mu           sync.Mutex // serializes apply and protects runtime state below, except atomic live
 	runCtx       context.Context
@@ -274,15 +277,21 @@ func (d *Daemon) Run(ctx context.Context) error {
 
 // startupTiming journals phase boundaries so a slow or interrupted start
 // shows which phase it reached, even when readiness is never reported.
+// Its zero value leaves routine Apply calls uninstrumented.
 type startupTiming struct{ log *slog.Logger }
 
 func (s startupTiming) begin(phase string) time.Time {
+	if s.log == nil {
+		return time.Time{}
+	}
 	s.log.Info("startup phase started", "phase", phase)
 	return time.Now()
 }
 
 func (s startupTiming) end(phase string, started time.Time, ok bool) {
-	s.log.Info("startup phase finished", "phase", phase, "elapsed_ms", time.Since(started).Milliseconds(), "ok", ok)
+	if s.log != nil {
+		s.log.Info("startup phase finished", "phase", phase, "elapsed_ms", time.Since(started).Milliseconds(), "ok", ok)
+	}
 }
 
 func (d *Daemon) startLocked(ctx context.Context) (<-chan struct{}, error) {
@@ -345,12 +354,12 @@ func (d *Daemon) startLocked(ctx context.Context) (<-chan struct{}, error) {
 		return d.startupBlocked, nil
 	}
 	before := maps.Clone(d.subscriptions.states)
-	phase = timing.begin("apply configuration")
-	if err := d.applyLocked(ctx, cfg); err != nil {
-		timing.end("apply configuration", phase, false)
+	d.startingInterception = true
+	err := d.applyLocked(ctx, cfg)
+	d.startingInterception = false
+	if err != nil {
 		return nil, err
 	}
-	timing.end("apply configuration", phase, true)
 	d.appliedAt = time.Now()
 	d.commitDomainCacheLocked()
 	d.stats.RetainSubscriptionNodes(d.subscriptions.members)
@@ -839,6 +848,10 @@ func syncDir(dir string, log *slog.Logger) error {
 func (d *Daemon) applyLocked(ctx context.Context, cfg *model.Config) error {
 	prev := d.cfg
 	hadPlan := d.planOn || d.planPending || d.planGuard != nil
+	var timing startupTiming
+	if d.startingInterception {
+		timing.log = d.log
+	}
 	if d.startupBlocked != nil {
 		d.neighbors = d.readNeighbors(cfg)
 	}
@@ -866,12 +879,22 @@ func (d *Daemon) applyLocked(ctx context.Context, cfg *model.Config) error {
 		d.live.Store(cfg)
 	}
 	d.coreRestarted = false
-	out, err := d.compileLocked()
+	phase := timing.begin("compile configuration")
+	out, err := d.compileRuntimeLocked()
+	timing.end("compile configuration", phase, err == nil)
+	if err != nil {
+		return err
+	}
+	phase = timing.begin("publish rule sets")
+	err = d.publishCompiledLocked(out)
+	timing.end("publish rule sets", phase, err == nil)
 	if err != nil {
 		return err
 	}
 	d.warnDroppedProviderEntries(out)
+	phase = timing.begin("sing-box apply")
 	restarted, err := d.applyCoreLocked(out)
+	timing.end("sing-box apply", phase, err == nil)
 	if err != nil {
 		return err
 	}
@@ -884,7 +907,10 @@ func (d *Daemon) applyLocked(ctx context.Context, cfg *model.Config) error {
 			d.dns.Close()
 			d.dns = nil
 		}
-		if err := d.startDNS(); err != nil {
+		phase = timing.begin("DNS listener")
+		err := d.startDNS()
+		timing.end("DNS listener", phase, err == nil)
+		if err != nil {
 			return fmt.Errorf("DNS: %w", err)
 		}
 	}
@@ -897,11 +923,13 @@ func (d *Daemon) applyLocked(ctx context.Context, cfg *model.Config) error {
 	}
 	if wantRoute && !d.routeOn {
 		var err error
+		phase = timing.begin("TPROXY policy route")
 		if d.startupBlocked != nil {
 			d.routeRelease, err = newRoute.Acquire()
 		} else {
 			err = applyTProxyRoute(newRoute)
 		}
+		timing.end("TPROXY policy route", phase, err == nil)
 		if err != nil {
 			return err
 		}
@@ -915,7 +943,10 @@ func (d *Daemon) applyLocked(ctx context.Context, cfg *model.Config) error {
 		d.removeFirewall(d.planGuard != nil)
 	}
 	d.setFirewallPlan(out.Plan)
-	if err := d.installFirewall(ctx); err != nil {
+	phase = timing.begin("firewall")
+	err = d.installFirewall(ctx)
+	timing.end("firewall", phase, err == nil)
+	if err != nil {
 		// Keep residual jumps while the caller attempts rollback. Detaching
 		// them here would return protected traffic straight to the router.
 		d.planOn = false
@@ -1170,32 +1201,38 @@ func (d *Daemon) compileLocked() (compile.Output, error) {
 	if err != nil {
 		return out, err
 	}
+	return out, d.publishCompiledLocked(out)
+}
+
+// publishCompiledLocked writes the rule-set files the engine and DNS
+// frontend read, then stores the compiled runtime lookups.
+func (d *Daemon) publishCompiledLocked(out compile.Output) error {
 	d.noteIPv6Locked(d.ipv6StatusLocked(d.cfg))
 	if err := os.MkdirAll(d.opt.RuleSetDir, 0o755); err != nil {
-		return out, err
+		return err
 	}
 	for name, raw := range out.RuleSets {
 		if strings.HasPrefix(name, "dns-") {
 			continue
 		}
 		if err := writeFile(filepath.Join(d.opt.RuleSetDir, name), raw, 0o644); err != nil {
-			return out, err
+			return err
 		}
 	}
 	if err := d.writeCountrySetsLocked(out.Countries); err != nil {
-		return out, err
+		return err
 	}
 	if err := d.writeCategorySetsLocked(out.Categories); err != nil {
-		return out, err
+		return err
 	}
 	d.writeDNSLocked(d.dnsNamesLocked())
 	if d.domainError != "" {
-		return out, fmt.Errorf("DNS rule-sets: %s", d.domainError)
+		return fmt.Errorf("DNS rule-sets: %s", d.domainError)
 	}
 	d.serverHosts = out.ServerHosts
 	d.chains = out.Failover
 	d.split.Store(&out.Split)
-	return out, nil
+	return nil
 }
 
 // writeFile atomically replaces a file through a temporary file and rename.

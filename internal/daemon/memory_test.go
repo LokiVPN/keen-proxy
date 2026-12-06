@@ -308,7 +308,10 @@ func TestMemoryLimitStartFailureRestoresBaseline(t *testing.T) {
 		{"configuration", "true"},
 		{`"interception preflight"`, "true"},
 		{`"geo databases"`, "true"},
-		{`"apply configuration"`, "false"},
+		{`"compile configuration"`, "true"},
+		{`"publish rule sets"`, "true"},
+		{`"sing-box apply"`, "true"},
+		{"firewall", "false"},
 	} {
 		_, after, found := strings.Cut(remaining, `"startup phase finished" phase=`+phase.name+` elapsed_ms=`)
 		result, rest, _ := strings.Cut(after, "\n")
