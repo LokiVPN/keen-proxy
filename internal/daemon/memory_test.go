@@ -1,6 +1,7 @@
 package daemon
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"io"
@@ -292,11 +293,35 @@ func TestMemoryLimitStartFailureRestoresBaseline(t *testing.T) {
 	cfg := quietConfig(t)
 	cfg.System.MemoryLimitMiB = new(model.MemoryLimitMiB(400))
 	d := newMemoryDaemon(t, writeSavedConfig(t, cfg), &gateRunner{fail: true})
+	var logs bytes.Buffer
+	d.log = slog.New(slog.NewTextHandler(&logs, nil))
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	err := d.Run(ctx)
 	if err == nil || !strings.Contains(err.Error(), "interception rules") {
 		t.Fatalf("start failure: %v", err)
+	}
+	// The journal names each finished startup phase in order; the failed
+	// one is recorded and readiness is never reported.
+	remaining := logs.String()
+	for _, phase := range []struct{ name, ok string }{
+		{"configuration", "true"},
+		{`"interception preflight"`, "true"},
+		{`"geo databases"`, "true"},
+		{`"compile configuration"`, "true"},
+		{`"publish rule sets"`, "true"},
+		{`"sing-box apply"`, "true"},
+		{"firewall", "false"},
+	} {
+		_, after, found := strings.Cut(remaining, `"startup phase finished" phase=`+phase.name+` elapsed_ms=`)
+		result, rest, _ := strings.Cut(after, "\n")
+		if !found || !strings.HasSuffix(result, " ok="+phase.ok) {
+			t.Fatalf("wrong startup result for phase %s in:\n%s", phase.name, &logs)
+		}
+		remaining = rest
+	}
+	if strings.Contains(logs.String(), `msg="keenProxy started"`) {
+		t.Fatalf("a failed start reported readiness:\n%s", &logs)
 	}
 	requireLimit(t, baseline)
 }

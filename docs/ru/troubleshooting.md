@@ -270,6 +270,12 @@ UDP-трафик одного из этих клиентов. Ручная за�
 `mode: redirect` в разделе `intercept:` файла YAML. Перед отправкой вывода скройте приватные адреса и
 указатели ядра.
 
+## KeenProxy долго запускается или не стартует { #entware-startup }
+
+Службы Entware и OpenWrt ждут готовности около 90 секунд. Если веб-порт уже отвечает, это не значит, что перехват готов. Если демон завершился до подтверждения готовности, служба сообщает об этом; если он не уложился в отведённое время, служба сообщает о таймауте. На Entware при остановке служба ждёт около 30 секунд после SIGTERM и сообщает об этом таймауте отдельно.
+
+Ищите в системном журнале `startup phase started` и `startup phase finished`. Этапы: `configuration`, `interception preflight`, `subscription snapshots`, `geo databases` и `LAN neighbors`, затем первая активация: `compile configuration`, `publish rule sets`, `sing-box apply`, `DNS listener`, `TPROXY policy route` (только TPROXY) и `firewall`. Для завершившегося этапа указаны `elapsed_ms` и `ok`; если есть только начало этапа, запуск прервался на нём. Сообщение `keenProxy started` содержит `startup_elapsed_ms` — время запуска демона целиком. Если панель недоступна, посмотрите локальный файл `/opt/var/lib/keenproxy/journal/system.jsonl` на Entware или `/var/lib/keenproxy/journal/system.jsonl` на OpenWrt. Публикуйте только нужный фрагмент без секретов.
+
 ## Как скачать диагностический ZIP { #download-the-diagnostic-zip }
 
 1. Воспроизведите проблему и запишите примерное время и часовой пояс. Откройте **Диагностику** в веб-панели на роутере.

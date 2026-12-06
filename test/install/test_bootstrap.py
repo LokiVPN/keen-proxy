@@ -165,6 +165,43 @@ esac''')
         self.assertEqual(recorded, [f'queried -config {self.config}'] * count)
 
 
+class BootstrapPrivilegeTest(unittest.TestCase):
+    def test_system_prefix_requires_verified_root(self):
+        # Run the real preflight without touching host /opt or starting installation.
+        preamble = r'''
+function [ {
+    if [[ "$*" == '-x /opt/etc/init.d/rc.unslung ]' ]]; then return 0; fi
+    builtin [ "$@"
+}
+command() {
+    if [[ "$*" == '-v pidof' ]]; then return 1; fi
+    builtin command "$@"
+}
+'''
+        script = preamble + (ROOT / 'tools/bootstrap.sh').read_text()
+        env = dict(os.environ, KEENPROXY_PLATFORM='entware', KEENPROXY_PREFIX='/opt')
+        root_required = 'run this script as root'
+        uid_unknown = 'cannot determine effective UID'
+        for name, id_command, busybox_command, expected in (
+            ('standalone root', 'echo 0', 'echo 1000', 'missing dependency: pidof'),
+            ('BusyBox root', 'return 127', 'echo 0', 'missing dependency: pidof'),
+            ('standalone nonroot', 'echo 1000', 'echo 0', root_required),
+            ('BusyBox nonroot', 'return 127', 'echo 1000', root_required),
+            ('both unavailable', 'return 127', 'return 127', uid_unknown),
+            ('invalid output', 'echo unknown', 'echo 0', f'{uid_unknown}: invalid id output'),
+        ):
+            with self.subTest(name=name):
+                functions = (
+                    f'id() {{ [[ "$*" == "-u" ]] || return 2; {id_command}; }}\n'
+                    f'busybox() {{ [[ "$*" == "id -u" ]] || return 2; {busybox_command}; }}\n'
+                )
+                result = subprocess.run(['bash', '-s', '--'], input=functions + script,
+                                        env=env, capture_output=True, text=True, timeout=5)
+                self.assertEqual(result.returncode, 1, result.stderr)
+                self.assertTrue(result.stderr.strip().startswith(f'KeenProxy: {expected}'),
+                                result.stderr)
+
+
 class BootstrapTest(BootstrapFixture):
     def test_entware_requires_curl_even_with_wget(self):
         self.without_curl()
@@ -424,6 +461,59 @@ done
         self.assertIn('SHA256', result.stderr)
         self.assertEqual(self.binary.read_bytes(), first.read_bytes())
         self.assertTrue((self.prefix / 'running').exists())
+
+    def test_entware_update_waits_for_xtables_before_switching(self):
+        first = self.release('v1.2.3', stop='''
+cp "$REQUESTS" "$KEENPROXY_PREFIX/requests-before-stop"
+touch "$KEENPROXY_PREFIX/stopped"
+rm -f "$state"
+''')
+        self.assert_panel_access(self.install())
+        second = self.release('v1.2.4')
+        self.executable(self.prefix / 'sbin/iptables', '''
+if [ "$*" != "-t nat -S" ]; then exit 0; fi
+[ -f "$KEENPROXY_PREFIX/running" ] && [ ! -e "$KEENPROXY_PREFIX/stopped" ] || exit 1
+case "$NAT_PROBE" in
+    missing) echo 'Table does not exist' >&2; exit 3 ;;
+    transient)
+        if [ -e "$KEENPROXY_PREFIX/waited" ]; then
+            echo 'NAT probe warning from iptables' >&2
+            exit 0
+        fi
+        ;;
+esac
+echo 'Another app is currently holding the xtables lock. Perhaps you want to use the -w option?' >&2
+exit 4
+''')
+        self.command('sleep', 'echo "$1" >> "$KEENPROXY_PREFIX/waited"')
+        waited = self.prefix / 'waited'
+        for state, error, delays in (
+            ('busy', 'xtables lock remained busy', ['1', '1', '1']),
+            ('missing', 'IPv4 NAT unavailable', []),
+            ('transient', None, ['1']),
+        ):
+            with self.subTest(state=state):
+                waited.unlink(missing_ok=True)
+                self.env['NAT_PROBE'] = state
+                result = self.install('--version', 'v1.2.4')
+                if error is None:
+                    self.assert_panel_access(result)
+                    self.assertIn('NAT probe warning from iptables', result.stderr)
+                    self.assertEqual(self.binary.read_bytes(), second.read_bytes())
+                    self.assertTrue((self.prefix / 'stopped').exists())
+                    before_stop = (self.prefix / 'requests-before-stop').read_text()
+                    self.assertEqual(self.requests.read_text(), before_stop)
+                    for asset in ('SHA256SUMS', 'keenproxy-linux-arm64', 'S99keenproxy', 'install.sh'):
+                        self.assertIn(f'/releases/download/v1.2.4/{asset}',
+                                      [url.removeprefix('https://github.com/LokiVPN/keen-proxy')
+                                       for url in before_stop.splitlines()])
+                else:
+                    self.assertNotEqual(result.returncode, 0)
+                    self.assertIn(error, result.stderr)
+                    self.assertFalse((self.prefix / 'stopped').exists())
+                    self.assertEqual(self.binary.read_bytes(), first.read_bytes())
+                self.assertTrue((self.prefix / 'running').exists())
+                self.assertEqual(waited.read_text().splitlines() if waited.exists() else [], delays)
 
     def test_failed_start_restores_previous_release(self):
         first = self.release('v1.2.3')
