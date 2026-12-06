@@ -22,6 +22,14 @@ the check fails ([preset catalog](docs/en/development.md#preset-catalog)). The b
 reads the version from the latest published LokiVPN release's `BUILD_INFO.txt`.
 The panel also fetches published releases from LokiVPN.
 
+The asset job builds with read-only permissions and hands its payload to a
+separate publish job. That job runs no build code: it checks `SHA256SUMS`,
+compares files already attached to the release byte for byte, and for a draft
+then attests build provenance for every file in `SHA256SUMS`, including the
+SPDX SBOM `keenproxy.spdx.json`, before it attaches the missing files. A repair
+of a published release attaches missing files without new attestations
+([verify release provenance](docs/en/getting-started.md#verify-release-provenance)).
+
 ## Upstream Release Please process
 
 The following `main` branch procedure describes the Ordo Systems release

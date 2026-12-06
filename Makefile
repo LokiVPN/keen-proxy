@@ -12,7 +12,7 @@ endif
 # Use the compiler pinned by go.mod, not whichever Go is on PATH.
 GO ?= env GOTOOLCHAIN=go$(shell awk '$$1 == "go" {print $$2}' go.mod) go
 
-.PHONY: openwrt-packages test vet build build-router build-router-lite build-router-ci build-router-lite-ci clean integration test-install check-language check-secrets test-secrets docs docs-preview memory-regression memory-regression-unit memory-stress memory-build-settings
+.PHONY: openwrt-packages test test-race vulncheck sbom vet build build-router build-router-lite build-router-ci build-router-lite-ci clean integration test-install check-language check-secrets test-secrets docs docs-preview memory-regression memory-regression-unit memory-stress memory-build-settings
 
 check-language:
 	python3 -B -m unittest discover -s test/language -v
@@ -31,6 +31,20 @@ check-secrets:
 test: check-language test-install memory-regression-unit test-secrets
 	$(GO) test -tags $(TAGS) ./internal/... ./cmd/...
 	$(GO) test -tags keenproxy_lite,$(PROTO_TAGS) ./internal/engine/ ./internal/links/
+
+# The race detector needs cgo and a C toolchain on Linux, whatever CGO_ENABLED says.
+test-race:
+	CGO_ENABLED=1 $(GO) test -race -tags $(TAGS) ./internal/... ./cmd/...
+	CGO_ENABLED=1 $(GO) test -race -tags keenproxy_lite,$(PROTO_TAGS) ./internal/engine/ ./internal/links/
+
+# Known vulnerabilities in reachable Go code and the pinned toolchain's standard
+# library. Needs network access.
+vulncheck:
+	tools/vulncheck.sh .
+
+# SPDX SBOM of the router binaries already built in dist/.
+sbom:
+	tools/generate-sbom.sh dist dist/keenproxy.spdx.json "$(or $(RELEASE_VERSION),dev)"
 
 vet:
 	$(GO) vet -tags $(TAGS) ./...
