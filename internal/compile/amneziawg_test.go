@@ -81,3 +81,27 @@ func TestAmneziaWGCompilerCollectsHostnameAndIPv4(t *testing.T) {
 		}
 	}
 }
+
+// WireGuard and AWG endpoints share one engine receive budget; the engine
+// must accept the bounded batch for both profile kinds.
+func TestTunnelRuntimeLimitsWireGuardReceiveBatch(t *testing.T) {
+	for _, c := range []model.Connection{
+		{ID: "awg", Type: model.ConnAmneziaWG, AmneziaWG: compileAWGProfile},
+		{ID: "wg", Type: model.ConnSingBox, Endpoint: map[string]any{"type": "wireguard"}},
+	} {
+		cfg := &model.Config{Connections: []model.Connection{c}}
+		cfg.Defaults()
+		out, err := Compile(Input{Config: cfg, RuleSetDir: t.TempDir()})
+		if err != nil {
+			t.Fatal(err)
+		}
+		options, err := sjson.UnmarshalExtendedContext[option.Options](engine.Context(context.Background()), out.SingBox)
+		if err != nil {
+			t.Fatalf("%s: engine rejected configuration: %v", c.ID, err)
+		}
+		if options.LX == nil || options.LX.WG == nil || options.LX.WG.Buffers == nil ||
+			options.LX.WG.Buffers.ReadDatagramCount == nil || *options.LX.WG.Buffers.ReadDatagramCount != 32 {
+			t.Fatalf("%s: engine did not receive the 32-datagram limit", c.ID)
+		}
+	}
+}
