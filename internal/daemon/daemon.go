@@ -272,20 +272,40 @@ func (d *Daemon) Run(ctx context.Context) error {
 	return nil
 }
 
+// startupTiming journals phase boundaries so a slow or interrupted start
+// shows which phase it reached, even when readiness is never reported.
+type startupTiming struct{ log *slog.Logger }
+
+func (s startupTiming) begin(phase string) time.Time {
+	s.log.Info("startup phase started", "phase", phase)
+	return time.Now()
+}
+
+func (s startupTiming) end(phase string, started time.Time, ok bool) {
+	s.log.Info("startup phase finished", "phase", phase, "elapsed_ms", time.Since(started).Milliseconds(), "ok", ok)
+}
+
 func (d *Daemon) startLocked(ctx context.Context) (<-chan struct{}, error) {
 	if ctx.Err() != nil {
 		return nil, nil
 	}
+	started := time.Now()
+	timing := startupTiming{log: d.log}
+	phase := timing.begin("configuration")
 	cfg := d.opt.Config
 	if cfg == nil {
 		var err error
 		if cfg, err = model.Load(d.opt.ConfigPath); err != nil {
+			timing.end("configuration", phase, false)
 			return nil, err
 		}
 	}
+	timing.end("configuration", phase, true)
 	d.started = time.Now()
+	phase = timing.begin("interception preflight")
 	d.autoloadTProxyLocked()
 	blocked := d.tproxyPreflight(ctx, cfg)
+	timing.end("interception preflight", phase, blocked == nil)
 	if ctx.Err() != nil {
 		return nil, nil
 	}
@@ -295,11 +315,17 @@ func (d *Daemon) startLocked(ctx context.Context) (<-chan struct{}, error) {
 			return nil, err
 		}
 	}
+	phase = timing.begin("subscription snapshots")
 	d.loadSubscriptionSnapshotsLocked(ctx, cfg)
+	timing.end("subscription snapshots", phase, true)
+	phase = timing.begin("geo databases")
 	d.adoptLegacyGeo(cfg)
 	d.reloadGeoLocked(cfg)
+	timing.end("geo databases", phase, len(d.geo.errs) == 0)
+	phase = timing.begin("LAN neighbors")
 	d.neighbors = d.readNeighbors(cfg)
 	d.addrs6 = d.readAddresses6(cfg)
+	timing.end("LAN neighbors", phase, true)
 	if blocked != nil {
 		d.stopInterceptionLocked()
 		if err := d.detachStartupJumps(); err != nil {
@@ -311,7 +337,7 @@ func (d *Daemon) startLocked(ctx context.Context) (<-chan struct{}, error) {
 		d.startupBlocked = make(chan struct{})
 		d.cfg = cfg
 		d.live.Store(cfg)
-		d.log.Warn("keenProxy started without interception", "err", blocked)
+		d.log.Warn("keenProxy started without interception", "startup_elapsed_ms", time.Since(started).Milliseconds(), "err", blocked)
 		d.audit("system", "Start keenProxy without interception", "core", "warn", blocked.Error())
 		if d.opt.OnStartupBlocked != nil {
 			d.opt.OnStartupBlocked()
@@ -319,9 +345,12 @@ func (d *Daemon) startLocked(ctx context.Context) (<-chan struct{}, error) {
 		return d.startupBlocked, nil
 	}
 	before := maps.Clone(d.subscriptions.states)
+	phase = timing.begin("apply configuration")
 	if err := d.applyLocked(ctx, cfg); err != nil {
+		timing.end("apply configuration", phase, false)
 		return nil, err
 	}
+	timing.end("apply configuration", phase, true)
 	d.appliedAt = time.Now()
 	d.commitDomainCacheLocked()
 	d.stats.RetainSubscriptionNodes(d.subscriptions.members)
@@ -329,7 +358,7 @@ func (d *Daemon) startLocked(ctx context.Context) (<-chan struct{}, error) {
 		d.audit("system", "Subscription selection not saved", "subscriptions", "warn", err.Error())
 	}
 	d.auditSubscriptionSelectionsLocked(before)
-	d.log.Info("keenProxy started", "mode", cfg.Intercept.Mode, "sources", len(d.plan.Sources), "dns", d.dns.Addr())
+	d.log.Info("keenProxy started", "mode", cfg.Intercept.Mode, "sources", len(d.plan.Sources), "dns", d.dns.Addr(), "startup_elapsed_ms", time.Since(started).Milliseconds())
 	d.audit("system", "Start keenProxy", "core", "ok",
 		fmt.Sprintf("interception %s, sources %d, DNS %s", cfg.Intercept.Mode, len(d.plan.Sources), d.dns.Addr()))
 	if ctx.Err() == nil && d.opt.OnStartupActive != nil {

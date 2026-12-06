@@ -269,6 +269,12 @@ work without transparent UDP interception, set `mode: redirect` under
 `intercept:` in YAML while investigating. Redact private addresses and kernel pointers before
 sharing command output.
 
+## KeenProxy starts slowly or fails to start on Entware { #entware-startup }
+
+The Entware service waits about 90 seconds for startup readiness. A web port that already responds does not mean interception is ready. If the daemon exits before reporting readiness, the service says so; if it misses the readiness window, the service reports the timeout. Stopping waits about 30 seconds after SIGTERM and reports that timeout separately.
+
+Look for `startup phase started` and `startup phase finished` in the System journal. Phases are `configuration`, `interception preflight`, `subscription snapshots`, `geo databases`, `LAN neighbors` and `apply configuration`. A finished phase records `elapsed_ms` and `ok`; a start with no matching finish identifies where startup was interrupted. `keenProxy started` records `startup_elapsed_ms` for the whole daemon startup. If the panel is unavailable, inspect `/opt/var/lib/keenproxy/journal/system.jsonl` locally. Share only the relevant excerpt and remove secrets before posting it.
+
 ## Download the diagnostic ZIP
 
 1. Reproduce the problem and note the approximate time and time zone. Open **Diagnostics** in the web panel on your router.
