@@ -142,7 +142,12 @@ for i in $(seq 1 50); do
 done
 iptables -t nat -C PREROUTING -j KEENPROXY_TCP 2>/dev/null || { cat /tmp/keenproxy.log; fail "interception rules were not installed"; }
 ok "keenProxy started with interception rules installed"
+# IPv6 rules follow the IPv4 family within the same Apply.
 for table in nat:KEENPROXY_TCP nat:KEENPROXY_DNS; do
+	for i in $(seq 1 25); do
+		ip6tables -t "${table%%:*}" -C PREROUTING -j "${table#*:}" 2>/dev/null && break
+		sleep 0.2
+	done
 	ip6tables -t "${table%%:*}" -C PREROUTING -j "${table#*:}" 2>/dev/null || { cat /tmp/keenproxy.log; fail "IPv6 jump $table missing"; }
 done
 ok "IPv6 interception rules installed next to IPv4"

@@ -43,20 +43,26 @@ func (f *Firewall) checkJumps(ctx context.Context, fam family, jumps []Jump) *Ch
 }
 
 func failedCheck(ctx context.Context, j Jump, err error) *CheckFailure {
-	failure := &CheckFailure{Table: j.Table, Chain: j.From, Target: j.To, ExitCode: -1, Reason: "execution_failed", Error: err.Error()}
+	code, reason := jumpCommandStatus(ctx, err)
+	if reason == "command_failed" && code == 1 {
+		reason = "check_failed"
+	}
+	return &CheckFailure{Table: j.Table, Chain: j.From, Target: j.To, ExitCode: code, Reason: reason, Error: err.Error()}
+}
+
+// jumpCommandStatus classifies a failed iptables jump command. ExitCode is -1
+// when the command did not exit normally.
+func jumpCommandStatus(ctx context.Context, err error) (exitCode int, reason string) {
+	exitCode, reason = -1, "execution_failed"
 	var exit interface{ ExitCode() int }
 	if errors.As(err, &exit) && exit.ExitCode() >= 0 {
-		failure.ExitCode = exit.ExitCode()
-		failure.Reason = "command_failed"
-		if failure.ExitCode == 1 {
-			failure.Reason = "check_failed"
-		}
+		exitCode, reason = exit.ExitCode(), "command_failed"
 	}
 	switch {
 	case errors.Is(ctx.Err(), context.DeadlineExceeded), errors.Is(err, context.DeadlineExceeded):
-		failure.Reason = "timeout"
+		reason = "timeout"
 	case errors.Is(ctx.Err(), context.Canceled), errors.Is(err, context.Canceled):
-		failure.Reason = "canceled"
+		reason = "canceled"
 	}
-	return failure
+	return exitCode, reason
 }
