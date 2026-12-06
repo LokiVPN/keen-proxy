@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Update dependencies with security fixes: Go 1.27.4 (GO-2026-6859, `net/http`), `andybalholm/brotli` v1.3.0 (GO-2026-6888), `klauspost/compress` v1.20.5 (GO-2026-6865), `golang.org/x/crypto` v0.59.0, `go-chi/chi/v5` v5.5.0 and the patched `insomniacslk/dhcp` revision used by the sing-box DHCP DNS transport. Ported from upstream [#105](https://github.com/ordo-systems/keen-proxy/pull/105) and [#140](https://github.com/ordo-systems/keen-proxy/pull/140).
 - Make the memory comparison less noisy without loosening it: compare the Hodges–Lehmann shift instead of a difference of medians, and when the first seven pairs come within 4 MiB of the allowance, add pairs 8 to 14 once and decide on all fourteen. Resampling 658 runs of the reference binary lowers false failures on the current code from about 2.1% to 0.05%, and detection of a +14 MiB regression rises from 80% to 88%. Thresholds, reference and workload are unchanged; the first-stage report is kept. [Memory regression gate](docs/en/development.md#memory-regression-gate)
 
 ## 0.15.2
