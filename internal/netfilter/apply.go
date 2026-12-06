@@ -128,12 +128,21 @@ func (f *Firewall) kernelIPv6() bool {
 	return err == nil
 }
 
-// each runs op for every family. An IPv4 error is returned; an IPv6 error
+// jumpRetryDelay lets firmware finish replacing tables before a family's
+// rules are loaded again after an owned chain vanished during insertion.
+var jumpRetryDelay = 250 * time.Millisecond
+
+// each runs op for every family. A jump whose owned target disappeared
+// between restore and insert (NDM rebuilt the table) reruns that family's op
+// once after jumpRetryDelay. Then an IPv4 error is returned; an IPv6 error
 // turns IPv6 off for good, removes what IPv6 had installed, and lets the
 // IPv4 result stand.
 func (f *Firewall) each(ctx context.Context, p Plan, op func(family) error) error {
 	for _, fam := range f.families(p) {
 		err := op(fam)
+		if missingTarget(err) && sleep(ctx, jumpRetryDelay) {
+			err = op(fam)
+		}
 		if err == nil {
 			continue
 		}
@@ -248,10 +257,60 @@ func (f *Firewall) installJumps(ctx context.Context, fam family, jumps []Jump) e
 			continue
 		}
 		if err := f.Run.Run(ctx, "", fam.iptables, "-w", "-t", j.Table, "-I", j.From, "1", "-j", j.To); err != nil {
-			return err
+			return describeJumpInsertFailure(ctx, fam, j, err)
 		}
 	}
 	return nil
+}
+
+// MissingJumpTarget is the reason for an insertion whose owned target chain
+// no longer exists, which legacy iptables reports as "Couldn't load target".
+const MissingJumpTarget = "missing_target"
+
+// JumpInsertFailure describes the failing insertion, not the preceding probe.
+type JumpInsertFailure struct {
+	Jump
+	Family   string // "ipv6" for ip6tables; empty for IPv4
+	ExitCode int
+	Reason   string
+	Err      error
+}
+
+func (f *JumpInsertFailure) Error() string { return f.Err.Error() }
+func (f *JumpInsertFailure) Unwrap() error { return f.Err }
+
+func describeJumpInsertFailure(ctx context.Context, fam family, j Jump, err error) *JumpInsertFailure {
+	code, reason := jumpCommandStatus(ctx, err)
+	var exit *exec.ExitError
+	if reason == "command_failed" && errors.As(err, &exit) && missingJumpTarget(exit.Stderr, j.To) {
+		reason = MissingJumpTarget
+	}
+	failure := &JumpInsertFailure{Jump: j, ExitCode: code, Reason: reason, Err: err}
+	if fam.plan.v6 {
+		failure.Family = "ipv6"
+	}
+	return failure
+}
+
+func missingTarget(err error) bool {
+	var insert *JumpInsertFailure
+	return errors.As(err, &insert) && insert.Reason == MissingJumpTarget
+}
+
+// sleep waits for d and reports whether ctx is still live.
+func sleep(ctx context.Context, d time.Duration) bool {
+	t := time.NewTimer(d)
+	defer t.Stop()
+	select {
+	case <-ctx.Done():
+		return false
+	case <-t.C:
+		return true
+	}
+}
+
+func missingJumpTarget(stderr []byte, target string) bool {
+	return bytes.Contains(stderr, []byte("Couldn't load target `"+target+"':No such file or directory"))
 }
 
 func restoreRejectsWait(err error) bool {
@@ -304,7 +363,7 @@ func jumpAbsent(err error, j Jump) bool {
 	}
 	return bytes.Contains(exit.Stderr, []byte("Bad rule (does a matching rule exist in that chain?)")) ||
 		bytes.Contains(exit.Stderr, []byte("No chain/target/match by that name.")) ||
-		bytes.Contains(exit.Stderr, []byte("Couldn't load target `"+j.To+"':No such file or directory")) ||
+		missingJumpTarget(exit.Stderr, j.To) ||
 		// iptables and ip6tables name themselves before "table `nat'".
 		bytes.Contains(exit.Stderr, []byte("table `"+j.Table+"': Table does not exist")) ||
 		// ip6tables on a kernel without IPv6 has nothing to detach.

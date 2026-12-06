@@ -188,11 +188,12 @@ func (d *Daemon) repairFirewall(ctx context.Context, event *journal.FirewallEven
 
 func (d *Daemon) applyAndVerifyFirewall(ctx context.Context, event *journal.FirewallEvent) {
 	after, err := d.applyFirewallOrBlock6(ctx, true)
-	event.After, event.ApplyError, event.Restore = journalFirewallCheck(after), "", nil
+	event.After, event.ApplyError, event.Restore, event.Insert = journalFirewallCheck(after), "", nil, nil
 	event.Outcome = "restored"
 	if err != nil {
 		event.Outcome, event.ApplyError = "apply_failed", err.Error()
 		event.Restore = journalRestoreFailure(err)
+		event.Insert = journalInsertFailure(err)
 	}
 	if after != nil {
 		event.Outcome = "verify_failed"
@@ -205,6 +206,19 @@ func journalFirewallCheck(failure *netfilter.CheckFailure) *journal.FirewallChec
 	}
 	check := journal.FirewallCheck(*failure)
 	return &check
+}
+
+// journalInsertFailure keeps the failed jump insertion apart from the probe
+// in Before; the raw command error stays in ApplyError.
+func journalInsertFailure(err error) *journal.FirewallCheck {
+	var f *netfilter.JumpInsertFailure
+	if !errors.As(err, &f) {
+		return nil
+	}
+	return &journal.FirewallCheck{
+		Family: f.Family, Table: f.Table, Chain: f.From, Target: f.To,
+		ExitCode: f.ExitCode, Reason: f.Reason,
+	}
 }
 
 func journalRestoreFailure(err error) *journal.RestoreDiagnostic {
