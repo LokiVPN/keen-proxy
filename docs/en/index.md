@@ -14,6 +14,8 @@ hide:
 
 # Your network, your routes
 
+Fork of [ordo-systems/keen-proxy](https://github.com/ordo-systems/keen-proxy).
+
 Selective traffic routing for Keenetic and Netcraze routers running Entware. Manage connections, device access, and site rules in the browser. Configure advanced policies such as country rules in YAML.
 
 <div class="kp-actions" markdown>

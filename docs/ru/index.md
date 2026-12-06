@@ -14,6 +14,8 @@ hide:
 
 # Ваша сеть — ваши маршруты
 
+Форк [ordo-systems/keen-proxy](https://github.com/ordo-systems/keen-proxy).
+
 Выборочная маршрутизация трафика для роутеров Keenetic и Netcraze с Entware. Управляйте подключениями, доступом устройств и правилами для сайтов в браузере. Расширенные политики, например правила по странам, задавайте в YAML.
 
 <div class="kp-actions" markdown>
