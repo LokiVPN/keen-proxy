@@ -41,14 +41,14 @@ func TestSchemaAndDNSPolicy(t *testing.T) {
 
 // Files written by older releases keep loading as versions 1 and 2; this
 // release writes version 3 and rejects versions it does not know.
-func TestSchemaVersionsOneToFiveLoad(t *testing.T) {
-	for raw, want := range map[string]int{"schema_version: 1": 1, "schema_version: 2": 2, "schema_version: 3": 3, "schema_version: 4": 4, "schema_version: 5": 5} {
+func TestSchemaVersionsOneToSixLoad(t *testing.T) {
+	for raw, want := range map[string]int{"schema_version: 1": 1, "schema_version: 2": 2, "schema_version: 3": 3, "schema_version: 4": 4, "schema_version: 5": 5, "schema_version: 6": 6} {
 		c, err := Parse([]byte(raw))
 		if err != nil || c.SchemaVersion != want {
 			t.Fatalf("Parse(%q) = %v, %v; want version %d", raw, c, err, want)
 		}
 	}
-	for _, raw := range []string{"schema_version: 6", "schema_version: -1"} {
+	for _, raw := range []string{"schema_version: 7", "schema_version: -1"} {
 		if _, err := Parse([]byte(raw)); err == nil || !strings.Contains(err.Error(), "schema_version") {
 			t.Fatalf("Parse(%q) error = %v", raw, err)
 		}

@@ -15,7 +15,10 @@ gh workflow run release.yml --repo LokiVPN/keen-proxy --ref vX.Y.Z -f tag=vX.Y.Z
 
 The workflow runs CI on the tagged source and then runs both memory gates in
 the asset job before the full and lite builds. Verify the finished run and the
-complete checksummed assets before publishing the draft as latest. The bootstrap
+complete checksummed assets before publishing the draft as latest. The version PR and
+the asset job for a draft check that the bundled preset catalog is the latest
+stable release; merge the catalog import from `tools/update-presets.py` first if
+the check fails ([preset catalog](docs/en/development.md#preset-catalog)). The bootstrap
 reads the version from the latest published LokiVPN release's `BUILD_INFO.txt`.
 The panel also fetches published releases from LokiVPN.
 

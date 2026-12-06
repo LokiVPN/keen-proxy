@@ -78,6 +78,30 @@ func TestApplyBacksUpV2BeforeFirstWrite(t *testing.T) {
 	}
 }
 
+// Releases 0.15.2 and earlier read schema 5 but reject top-level suffixes
+// such as "ru". The first save over a schema 5 file keeps it byte for byte as
+// config.v5.yaml, so a bootstrap rollback to 0.15.2 restores a file it reads.
+func TestApplyBacksUpV5BeforeFirstWrite(t *testing.T) {
+	cfg := withConnection(t)
+	cfg.SchemaVersion = 5
+	raw, err := cfg.Marshal()
+	if err != nil {
+		t.Fatal(err)
+	}
+	original := append([]byte("# saved by 0.15.2\n"), raw...)
+	d, path := startDaemonOn(t, original, nil)
+	next := d.Config()
+	next.Groups = append(next.Groups, model.Group{Name: "Zone", Target: model.TargetDirect, Entries: []string{"ru"}})
+	if err := d.Apply(context.Background(), next); err != nil {
+		t.Fatal(err)
+	}
+	assertSavedBytes(t, filepath.Join(filepath.Dir(path), "config.v5.yaml"), original)
+	saved, err := model.Load(path)
+	if err != nil || saved.SchemaVersion != 6 {
+		t.Fatalf("saved config = %+v, %v; want schema_version 6", saved, err)
+	}
+}
+
 // Installer starter files hold only schema_version, lan and, from older
 // OpenWrt installers, api. A rollback needs nothing from them, so no backup is
 // kept. The daemon runs on test settings in memory, as main passes them.

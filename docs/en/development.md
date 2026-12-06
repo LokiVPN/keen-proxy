@@ -463,15 +463,29 @@ signed-in KeeneticOS accounts. Page refusals show the sign-in screen with
 errors. The journal is available on loopback and in redacted form in the
 diagnostic ZIP.
 
+## Preset catalog { #preset-catalog }
+
+The bundled presets come from the stable releases of
+[keenproxy-presets](https://github.com/ordo-systems/keenproxy-presets).
+`python3 tools/update-presets.py` imports a newer stable release into the
+checkout after checking its published digests, `SHA256SUMS` and source lock;
+review and merge the import as a normal PR. `--check` changes nothing and fails
+when the pin in `internal/catalog/presets.version` is not the highest published
+stable release or the vendored catalog, source notes or licenses differ from it.
+**Tests and builds** runs the check on PRs that change `version.txt`, and the
+release asset job repeats it on the tagged source of a draft release. A repair of
+a published release keeps its original pin.
+
 ## Configuration schemas and rollback { #config-schema }
 
-New configurations are written with `schema_version: 5`, which adds
-`intercept.ipv6_block`. Schema 4 added `intercept.ipv6`. A schema 3 or 4 file
-loads unchanged; before the first write it is copied byte for byte to
-`config.v3.yaml` or `config.v4.yaml`, so installing an older release with the
-bootstrap restores a file that release reads, including after
-`intercept.ipv6: off` or `intercept.ipv6_block: off`. Releases 0.15.x read
-schema 4.
+New configurations are written with `schema_version: 6`, which allows
+top-level domain suffixes such as `ru` in group entries. Schema 5 added
+`intercept.ipv6_block` and schema 4 added `intercept.ipv6`. A schema 3, 4 or 5
+file loads unchanged; before the first write it is copied byte for byte to
+`config.v3.yaml`, `config.v4.yaml` or `config.v5.yaml`, so installing an older
+release with the bootstrap restores a file that release reads, including after
+adding a `ru` entry, `intercept.ipv6: off` or `intercept.ipv6_block: off`.
+Releases 0.15.0 and 0.15.1 read schema 4, and 0.15.2 reads schema 5.
 
 - A schema 1 or 2 file loads; its groups move to the schema 3 layout in memory. A group
   that holds every entry of the catalog preset with its name or ID references

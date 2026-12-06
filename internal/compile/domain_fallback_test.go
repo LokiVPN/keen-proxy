@@ -77,3 +77,40 @@ func TestDomainMatcherTreatsEscapedDotAsLabelText(t *testing.T) {
 		t.Fatal("escaped dot inside a DNS label matched the routed suffix")
 	}
 }
+
+func TestDNSFallbackMatchesTopLevelSuffixAtLabelBoundary(t *testing.T) {
+	group := model.Group{Name: "tld", Target: "direct", Entries: []string{"*.ru"}}
+	cfg := &model.Config{Groups: []model.Group{group}}
+	matcher := NewDomainMatcher(cfg)
+	records := map[string][]string{
+		"ru":             {"203.0.113.1"},
+		"www.example.ru": {"203.0.113.2"},
+		"guru":           {"203.0.113.3"},
+		"example.ru.com": {"203.0.113.4"},
+	}
+	for name := range records {
+		want := name == "ru" || name == "www.example.ru"
+		if got := matcher.Match(name); got != want {
+			t.Errorf("Match(%q) = %t, want %t", name, got, want)
+		}
+	}
+	got := NewDNSNames(cfg, nil).RuleSets(records)[DomainTag(group)+".json"]
+	want := `{"rules":[{"ip_cidr":["203.0.113.1/32","203.0.113.2/32"]}],"version":3}`
+	if string(got) != want {
+		t.Fatalf("fallback rule-set = %s, want %s", got, want)
+	}
+}
+
+// The compiled group rule passes "ru" as domain_suffix; the engine must keep
+// the label boundary that the DNS matcher above enforces.
+func TestEngineTopLevelSuffixAtLabelBoundary(t *testing.T) {
+	item, err := rule.NewDomainItem(nil, []string{"ru"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, want := range map[string]bool{"ru": true, "www.example.ru": true, "guru": false, "example.ru.com": false} {
+		if got := item.Match(&adapter.InboundContext{Domain: name}); got != want {
+			t.Errorf("Match(%q) = %t, want %t", name, got, want)
+		}
+	}
+}

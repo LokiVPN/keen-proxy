@@ -100,3 +100,10 @@ func TestDomainIndexLookupsDoNotAllocate(t *testing.T) {
 		}
 	}
 }
+
+func TestParseSkipsSingleLabelLines(t *testing.T) {
+	p, err := Parse(strings.NewReader("OK\nads.test\n"))
+	if err != nil || len(p.Domains) != 1 || p.Skipped != 1 {
+		t.Fatal(p, err)
+	}
+}
