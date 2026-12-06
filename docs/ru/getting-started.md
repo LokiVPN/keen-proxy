@@ -170,6 +170,23 @@ curl -fsSL https://raw.githubusercontent.com/LokiVPN/keen-proxy/master/tools/boo
 
 В Entware при запуске служба пытается поднять лимит открытых файлов процесса до 8192, не снижая более высокие лимиты. Если система не разрешает повышение, служба выдаёт предупреждение и всё равно запускается. Фактический лимит указан в строке `Max open files` файла `/proc/<PID>/limits` процесса KeenProxy.
 
+### Проверка происхождения релиза { #verify-release-provenance }
+
+Релизы, собранные из черновика после появления аттестаций сборки, содержат GitHub [artifact attestation](https://docs.github.com/en/actions/security-for-github-actions/using-artifact-attestations/using-artifact-attestations-to-establish-provenance-for-builds) для каждого файла из `SHA256SUMS`, включая SBOM `keenproxy.spdx.json`. Подпись выполняется без ключей: GitHub Actions получает короткоживущий сертификат Sigstore, привязанный к workflow релиза и тегу, на котором он запущен, а подпись записывается в публичный журнал прозрачности Rekor. Установщик на роутере аттестации не проверяет и полагается на `SHA256SUMS`.
+
+Чтобы проверить скачанный файл на рабочем компьютере с GitHub CLI, получите коммит тега и потребуйте именно этот workflow, тег и коммит:
+
+```sh
+tag=vX.Y.Z url=https://github.com/LokiVPN/keen-proxy && repo=${url#https://github.com/} &&
+commit=$(gh api "repos/$repo/commits/refs/tags/$tag" --jq .sha) &&
+printf '%s\n' "$commit" | grep -Eqx '[0-9a-f]{40}' &&
+gh attestation verify keenproxy-linux-arm64 --repo "$repo" \
+  --cert-identity "$url/.github/workflows/release.yml@refs/tags/$tag" \
+  --source-ref "refs/tags/$tag" --source-digest "$commit"
+```
+
+Подставьте нужные тег и имя файла. Цепочка останавливается, если поиск тега не удался или вернул не полный SHA коммита, потому что пустой `--source-digest` пропустил бы проверку коммита. При восстановлении уже опубликованного релиза недостающие файлы добавляются без новых аттестаций; такой файл лишь совпадает со списком контрольных сумм релиза.
+
 ## Обновление из панели { #update-from-the-panel }
 
 В установке под управлением Entware или нативного OpenWrt раздел **Диагностика → Обновления** показывает текущую версию, доступный стабильный релиз и предыдущую установленную версию, если она записана. Если текущая сборка ещё не умеет обновляться из панели, один раз обновите её установщиком из командной строки. Чтобы иметь возможность откатиться к старому релизу, перед обновлением запустите новый установщик с точным тегом и вариантом уже установленной сборки. Для нативного OpenWrt в целевом релизе также должен быть файл службы procd.

@@ -5,6 +5,7 @@ import (
 	"runtime"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestValidateSchemaWithoutStartingEngine(t *testing.T) {
@@ -34,6 +35,12 @@ func TestValidateReleasesEndpointsOnConstructorError(t *testing.T) {
 		if err == nil || !strings.Contains(err.Error(), "initialize outbound") {
 			t.Fatalf("expected a failure constructing the outbound after the endpoint, got %v", err)
 		}
+	}
+	// Endpoint goroutines exit asynchronously after Close; under the race
+	// detector that can outlast the return. A real leak still fails here.
+	deadline := time.Now().Add(2 * time.Second)
+	for runtime.NumGoroutine() > before && time.Now().Before(deadline) {
+		time.Sleep(10 * time.Millisecond)
 	}
 	if after := runtime.NumGoroutine(); after > before {
 		t.Errorf("failed validation retained %d endpoint goroutines", after-before)

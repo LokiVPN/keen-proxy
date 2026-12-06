@@ -170,6 +170,23 @@ The tag must have installer assets and checksums attached. If publication is sti
 
 On Entware, the service tries to raise the daemon's open-file limit to at least 8192 at startup, keeping any higher limits. If the system does not allow the increase, the service warns and still starts. To confirm the effective limit, check `Max open files` in `/proc/<PID>/limits` for the KeenProxy process.
 
+### Verify release provenance { #verify-release-provenance }
+
+Releases built from a draft after build provenance was introduced carry a GitHub [artifact attestation](https://docs.github.com/en/actions/security-for-github-actions/using-artifact-attestations/using-artifact-attestations-to-establish-provenance-for-builds) for each file listed in `SHA256SUMS`, including the SBOM `keenproxy.spdx.json`. Signing is keyless: GitHub Actions obtains a short-lived Sigstore certificate bound to the release workflow and the tag it ran on, and the signature is recorded in the public Rekor transparency log. The router installer does not check attestations; it relies on `SHA256SUMS`.
+
+To verify a downloaded file on a workstation with the GitHub CLI, resolve the tag to its commit and require that exact workflow, tag and commit:
+
+```sh
+tag=vX.Y.Z url=https://github.com/LokiVPN/keen-proxy && repo=${url#https://github.com/} &&
+commit=$(gh api "repos/$repo/commits/refs/tags/$tag" --jq .sha) &&
+printf '%s\n' "$commit" | grep -Eqx '[0-9a-f]{40}' &&
+gh attestation verify keenproxy-linux-arm64 --repo "$repo" \
+  --cert-identity "$url/.github/workflows/release.yml@refs/tags/$tag" \
+  --source-ref "refs/tags/$tag" --source-digest "$commit"
+```
+
+Replace the tag and the file name as needed. The chain stops if the tag lookup fails or returns anything other than a full commit SHA, because an empty `--source-digest` would skip the commit check. Repairs of an already published release attach missing files without new attestations; such a file only matches the release's checksum list.
+
 ## Update from the panel
 
 On a managed Entware or native OpenWrt installation, **Diagnostics → Updates** shows the installed version, the latest available stable release, and the previous installed version when recorded. Upgrade once with the command-line bootstrap if the current build predates panel updates. To make that older release a rollback target, first rerun the current bootstrap with the exact tag and build variant already installed, then upgrade. Native OpenWrt additionally requires that target release's procd asset.

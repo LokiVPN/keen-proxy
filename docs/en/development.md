@@ -142,6 +142,24 @@ The Release workflow in this repository checks the exact version tag. The indepe
 
 Historical release-asset recovery from `main` is explicitly limited by Git ancestry to commits at or before the fixed pre-AWG boundary `9d398fb3754036cbe35df1cf07098164ff62a9d5`, including `v0.8.0`. Current workflow CI is still required, and the tagged version is checked before expensive work. Recovery leaves tagged source unchanged and runs its original Makefile/protocol flags for Go tests, vet, network integration, frontend tests, and full/lite router builds with the requested release identity. A visible notice and uploaded `.agents-work/release-legacy/<run>-<attempt>/` manifest, command log, and exit code record this separate verification contract, including failures; they are not memory measurements or AWG certification, because that source does not support AWG. Commits outside this ancestry must pass both memory gates; missing targets fail rather than selecting recovery. Existing assets must remain byte-identical before missing assets are published. See [RELEASING](https://github.com/ordo-systems/keen-proxy/blob/main/RELEASING.md#github-setup-and-recovery).
 
+## Security scanning { #security-scanning }
+
+`make vulncheck` runs `tools/vulncheck.sh`. It builds a pinned govulncheck and scans `./cmd/keenproxy` for linux/amd64 with cgo disabled, the `go.mod` toolchain, and both the full and lite Makefile tags, so standard-library advisories match the compiler and build configuration of the router binaries. Other architectures share the module set, but architecture-specific code is analyzed only for amd64; test tooling is outside the scan. Govulncheck fails only on vulnerabilities reachable from KeenProxy code; module-only findings are informational. The scan needs network access to the Go vulnerability database.
+
+The **Security scans** workflow runs the same check on pull requests, on `master`, and daily. Scheduled and manual runs also rescan the source of the latest published release with that release's toolchain and tags. A new advisory can fail an unrelated pull request: update the dependency or the `go` directive instead of skipping the scan. A failed release rescan calls for a patch release.
+
+The **CodeQL** workflow analyzes Go (compiled with the full protocol tags) and the workflow files on pull requests, on `master`, and weekly. Findings appear in the repository's code scanning alerts.
+
+`make test-race` repeats the full-build and lite Go tests of `make test` with `-race`. The race detector requires cgo, so the target sets `CGO_ENABLED=1` and needs a C compiler on Linux; the tests run several times slower. The **Race detector** workflow runs it on pull requests and `master`. It is a separate workflow, so Release, which calls CI, does not depend on it. It finds only races that the tests execute and does not cover router builds, which use `CGO_ENABLED=0`.
+
+These checks are advisory until repository rules make them required. They find known issues; they do not prove the absence of vulnerabilities.
+
+### Software bill of materials
+
+New releases publish `keenproxy.spdx.json`, an SPDX 2.3 JSON SBOM listed in `SHA256SUMS` and covered by the [release provenance](getting-started.md#verify-release-provenance) attestation like every other listed file. `tools/generate-sbom.sh` runs a pinned Syft over every router binary. Go modules, replacements, and the standard library version come from each binary's embedded build information, so the SBOM reflects the actual build tags and toolchain.
+
+The document uses the commit time as its creation time and a namespace derived from the version, the commit, and a digest of the normalized document. Rebuilding the same payload yields identical bytes, so a release repair can verify an already published SBOM. Tags without the generator publish no SBOM, and their repairs keep the original layout. To produce one locally after `make build-router build-router-lite`, run `make sbom`; it writes `dist/keenproxy.spdx.json` and uses `RELEASE_VERSION` when set.
+
 ## Edit and translate
 
 Maintain matching Markdown filenames under `docs/en/` and `docs/ru/`. Navigation is configured in `mkdocs.yml`; the i18n plugin creates language switching and localized search/navigation. Add screenshots under `docs/assets/screenshots/` in both UI languages. Capture only synthetic sessions and update related captions when screens change.

@@ -228,19 +228,28 @@ func TestLocalNamesNeverLeakToUpstreams(t *testing.T) {
 // the VPN server would ask its own loopback resolver.
 func TestLocalNamesBypassTheDNSTunnel(t *testing.T) {
 	local := fakeUpstream(t, "192.168.1.77")
+	// The server dials from its own goroutines; UDP replies are no happens-before edge.
+	var mu sync.Mutex
 	var tunneled []string
 	tunnel := func(_ context.Context, network, address string) (net.Conn, error) {
+		mu.Lock()
 		tunneled = append(tunneled, network+" "+address)
+		mu.Unlock()
 		return nil, errors.New("tunnel down")
+	}
+	dials := func() []string {
+		mu.Lock()
+		defer mu.Unlock()
+		return slices.Clone(tunneled)
 	}
 	s := startServer(t, Config{Upstreams: []model.Upstream{fakeUpstream(t, "1.2.3.4")}, DialContext: tunnel, Local: local.Addr()})
 	if got := firstA(query(t, s.Addr(), "udp", "nas.lan", dns.TypeA)); got != "192.168.1.77" {
 		t.Errorf("nas.lan: answer %q, want the system resolver's 192.168.1.77", got)
 	}
-	if len(tunneled) != 0 {
-		t.Errorf("local name went through the tunnel: %v", tunneled)
+	if got := dials(); len(got) != 0 {
+		t.Errorf("local name went through the tunnel: %v", got)
 	}
-	if rc := query(t, s.Addr(), "udp", "example.com", dns.TypeA).Rcode; rc != dns.RcodeServerFailure || len(tunneled) == 0 {
-		t.Errorf("public names must still use the tunnel: rcode %s, dials %v", dns.RcodeToString[rc], tunneled)
+	if rc := query(t, s.Addr(), "udp", "example.com", dns.TypeA).Rcode; rc != dns.RcodeServerFailure || len(dials()) == 0 {
+		t.Errorf("public names must still use the tunnel: rcode %s, dials %v", dns.RcodeToString[rc], dials())
 	}
 }

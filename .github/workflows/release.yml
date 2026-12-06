@@ -46,36 +46,61 @@ jobs:
       - name: Propose or publish release
         if: inputs.tag == ''
         id: release
-        uses: googleapis/release-please-action@5c625bfb5d1ff62eadeeb3772007f7f66fdcf071 # v4
+        uses: googleapis/release-please-action@45996ed1f6d02564a971a2fa1b5860e934307cf7 # v5.0.0
         with:
           token: ${{ steps.release-token.outputs.token }}
           config-file: release-please-config.json
           manifest-file: .release-please-manifest.json
 
-  assets:
-    needs: [checks, version]
+  # Checks the tag and the release before expensive work. Only this job and
+  # publish hold Contents write: listing a draft release needs push access.
+  release:
+    name: Resolve release
+    needs: version
     if: >-
-      ${{ !cancelled() && needs.checks.result == 'success' &&
+      ${{ !cancelled() &&
           (needs.version.outputs.tag != '' ||
            (github.repository == 'LokiVPN/keen-proxy' && github.event_name == 'workflow_dispatch' && inputs.tag != '')) }}
     runs-on: ubuntu-24.04
-    # Covers separate stress and comparison steps, cross-builds, and packaging.
-    timeout-minutes: 60
+    timeout-minutes: 5
     permissions:
       contents: write
+    outputs:
+      tag: ${{ steps.validate.outputs.tag }}
+      draft: ${{ steps.validate.outputs.draft }}
     env:
       RELEASE_TAG: ${{ inputs.tag || needs.version.outputs.tag }}
       GH_TOKEN: ${{ github.token }}
       GH_REPO: ${{ github.repository }}
     steps:
       - name: Validate tag and existing release
+        id: validate
         run: |
           [[ "$RELEASE_TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]]
           if [[ "$GH_REPO" == LokiVPN/keen-proxy && "$GITHUB_REF" != "refs/tags/$RELEASE_TAG" ]]; then
             echo "Dispatch Release from the requested tag so CI checks the tagged source." >&2
             exit 1
           fi
-          gh release view "$RELEASE_TAG" --repo "$GH_REPO"
+          # A separate assignment lets a failed lookup stop the step under errexit.
+          draft=$(gh release view "$RELEASE_TAG" --repo "$GH_REPO" --json isDraft --jq .isDraft)
+          [[ "$draft" == true || "$draft" == false ]] || { echo "unexpected isDraft value: $draft" >&2; exit 1; }
+          printf 'tag=%s\ndraft=%s\n' "$RELEASE_TAG" "$draft" >> "$GITHUB_OUTPUT"
+
+  assets:
+    needs: [checks, version, release]
+    if: >-
+      ${{ !cancelled() && needs.checks.result == 'success' && needs.release.result == 'success' }}
+    runs-on: ubuntu-24.04
+    # Covers separate stress and comparison steps, cross-builds, and packaging.
+    timeout-minutes: 60
+    # The build runs third-party code (modules, Docker images, Syft), so it
+    # can neither change the release nor sign provenance.
+    permissions:
+      contents: read
+    env:
+      RELEASE_TAG: ${{ needs.release.outputs.tag }}
+      GH_REPO: ${{ github.repository }}
+    steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           ref: ${{ env.RELEASE_TAG }}
@@ -111,14 +136,16 @@ jobs:
           fi
       - name: Check latest stable preset catalog for a new release
         if: steps.contract.outputs.historical == 'false'
+        env:
+          # Read-only token for the public catalog releases.
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_DRAFT: ${{ needs.release.outputs.draft }}
         run: |
           # Repairs of a published release keep its original catalog pin.
-          # A separate assignment lets a failed lookup stop the step under errexit.
-          draft=$(gh release view "$RELEASE_TAG" --repo "$GH_REPO" --json isDraft --jq .isDraft)
-          case "$draft" in
+          case "$RELEASE_DRAFT" in
             true) python3 -I tools/update-presets.py --check ;;
             false) ;;
-            *) echo "unexpected isDraft value: $draft" >&2; exit 1 ;;
+            *) echo "unexpected draft state: $RELEASE_DRAFT" >&2; exit 1 ;;
           esac
       - name: Read pinned Go version
         id: go-version
@@ -194,7 +221,7 @@ jobs:
           make -o memory-stress -o memory-regression build-router build-router-lite RELEASE_VERSION="$RELEASE_TAG" RELEASE_REVISION="$(git rev-parse HEAD)"
       - name: Preserve release verification evidence
         if: always()
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: release-memory-regression-${{ github.run_id }}-${{ github.run_attempt }}
           include-hidden-files: true
@@ -234,6 +261,12 @@ jobs:
             sh tools/openwrt/package.sh "$RELEASE_TAG"
             for package in dist/*.ipk dist/*.apk; do packages+=("${package#dist/}"); done
           fi
+          # Tags whose source has the generator publish an SBOM; older tags stay unchanged.
+          sbom_assets=()
+          if [ -f tools/generate-sbom.sh ]; then
+            bash tools/generate-sbom.sh dist dist/keenproxy.spdx.json "$RELEASE_TAG"
+            sbom_assets+=(keenproxy.spdx.json)
+          fi
           cp LICENSE THIRD_PARTY_NOTICES.md dist/
           cp -R LICENSES dist/
           {
@@ -250,9 +283,46 @@ jobs:
             | gzip -n > dist/keenproxy-notices.tar.gz
           cd dist
           sha256sum keenproxy-linux-* keenproxy-lite-linux-* keenproxy-source.tar.gz \
-            keenproxy-notices.tar.gz "${service_assets[@]}" "${packages[@]}" BUILD_INFO.txt > SHA256SUMS
-      - name: Attach missing assets without overwriting published files
+            keenproxy-notices.tar.gz "${service_assets[@]}" "${packages[@]}" "${sbom_assets[@]}" \
+            BUILD_INFO.txt > SHA256SUMS
+      - name: Retain the exact release payload
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release-payload-${{ github.run_id }}
+          if-no-files-found: error
+          retention-days: 1
+          path: dist/
+
+  # Signs and attaches only bytes that passed checksum and published-asset
+  # checks; it runs no code from the build.
+  publish:
+    needs: [release, assets]
+    if: ${{ !cancelled() && needs.assets.result == 'success' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    permissions:
+      contents: write
+      # Sigstore-signed build provenance for new release payloads.
+      id-token: write
+      attestations: write
+    env:
+      RELEASE_TAG: ${{ needs.release.outputs.tag }}
+      RELEASE_DRAFT: ${{ needs.release.outputs.draft }}
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      # Only file presence decides the asset layout; no tagged tool runs here.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          ref: ${{ env.RELEASE_TAG }}
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: release-payload-${{ github.run_id }}
+          path: dist
+      - name: Select release assets
         run: |
+          (cd dist && sha256sum --check --strict --quiet SHA256SUMS)
           assets=(dist/keenproxy-linux-* dist/keenproxy-lite-linux-* \
             dist/keenproxy-source.tar.gz dist/keenproxy-notices.tar.gz \
             dist/install.sh dist/S99keenproxy dist/BUILD_INFO.txt dist/SHA256SUMS)
@@ -262,17 +332,42 @@ jobs:
           if [ -f tools/openwrt/package.sh ]; then
             assets+=(dist/*.ipk dist/*.apk)
           fi
+          if [ -f tools/generate-sbom.sh ]; then
+            assets+=(dist/keenproxy.spdx.json)
+          fi
+          printf '%s\n' "${assets[@]}" > release-assets.txt
+      - name: Check already published assets
+        run: |
+          gh release view "$RELEASE_TAG" --repo "$GH_REPO" --json assets --jq '.assets[].name' > published-names.txt
           existing=$(mktemp -d)
-          gh release view "$RELEASE_TAG" --repo "$GH_REPO" --json assets --jq '.assets[].name' > "$existing/names"
-          for asset in "${assets[@]}"; do
+          while IFS= read -r asset; do
             name=$(basename "$asset")
-            if grep -Fxq "$name" "$existing/names"; then
-              gh release download "$RELEASE_TAG" --repo "$GH_REPO" --pattern "$name" --dir "$existing"
+            if grep -Fxq "$name" published-names.txt; then
+              gh release download "$RELEASE_TAG" --repo "$GH_REPO" --pattern "$name" --dir "$existing" < /dev/null
               cmp "$asset" "$existing/$name"
             fi
-          done
-          for asset in "${assets[@]}"; do
-            if ! grep -Fxq "$(basename "$asset")" "$existing/names"; then
-              gh release upload "$RELEASE_TAG" "$asset" --repo "$GH_REPO"
+          done < release-assets.txt
+      - name: Select build provenance attestation
+        id: provenance
+        run: |
+          case "$RELEASE_DRAFT" in
+            # Repairs of a published release never attest a rebuild of its bytes.
+            false) echo 'attest=false' >> "$GITHUB_OUTPUT" ;;
+            true)
+              # The signing certificate records the run commit, which must be the tag.
+              test "$(git rev-parse HEAD)" = "$(git rev-parse "$GITHUB_SHA^{commit}")"
+              echo 'attest=true' >> "$GITHUB_OUTPUT" ;;
+            *) echo "unexpected draft state: $RELEASE_DRAFT" >&2; exit 1 ;;
+          esac
+      - name: Attest build provenance of checksummed release files
+        if: steps.provenance.outputs.attest == 'true'
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-checksums: dist/SHA256SUMS
+      - name: Attach missing assets without overwriting published files
+        run: |
+          while IFS= read -r asset; do
+            if ! grep -Fxq "$(basename "$asset")" published-names.txt; then
+              gh release upload "$RELEASE_TAG" "$asset" --repo "$GH_REPO" < /dev/null
             fi
-          done
+          done < release-assets.txt

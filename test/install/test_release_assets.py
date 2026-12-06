@@ -15,7 +15,7 @@ WORKFLOW = ROOT / '.github/workflows/release.yml'
 def release_step(name):
     """Run the workflow's shell payload, not a separate packaging implementation."""
     lines = WORKFLOW.read_text().splitlines()
-    start = lines.index('      - name: ' + name) + 2
+    start = lines.index('        run: |', lines.index('      - name: ' + name)) + 1
     end = start
     while end < len(lines) and (lines[end].startswith('          ') or not lines[end]):
         end += 1
@@ -24,22 +24,33 @@ def release_step(name):
 
 class ReleaseDispatchTest(unittest.TestCase):
     def test_lokivpn_release_requires_the_requested_tag_as_dispatch_ref(self):
-        script = 'set -eu\ngh() { test "$2" = view; }\n' + release_step('Validate tag and existing release')
-        for ref, expected in (('refs/tags/v0.10.0', True), ('refs/heads/master', False),
-                              ('refs/tags/v0.9.2', False)):
-            with self.subTest(ref=ref):
-                env = dict(os.environ, GH_REPO='LokiVPN/keen-proxy',
-                           RELEASE_TAG='v0.10.0', GITHUB_REF=ref)
+        step = release_step('Validate tag and existing release')
+        for ref, lookup, expected in (('refs/tags/v0.10.0', 'echo true', 'true'),
+                                      ('refs/tags/v0.10.0', 'echo false', 'false'),
+                                      ('refs/heads/master', 'echo true', None),
+                                      ('refs/tags/v0.9.2', 'echo true', None),
+                                      # A failed or odd lookup must not pass as a published release.
+                                      ('refs/tags/v0.10.0', 'return 1', None),
+                                      ('refs/tags/v0.10.0', 'echo', None)):
+            with self.subTest(ref=ref, lookup=lookup), tempfile.TemporaryDirectory() as tmp:
+                output = Path(tmp) / 'output'
+                script = f'set -eu\ngh() {{ test "$2" = view || return 2; {lookup}; }}\n' + step
+                env = dict(os.environ, GH_REPO='LokiVPN/keen-proxy', RELEASE_TAG='v0.10.0',
+                           GITHUB_REF=ref, GITHUB_OUTPUT=str(output))
                 result = subprocess.run(['bash', '-c', script], env=env,
                                         capture_output=True, text=True, timeout=5)
-                self.assertEqual(result.returncode == 0, expected, result.stderr)
+                self.assertEqual(result.returncode == 0, expected is not None, result.stderr)
+                if expected:
+                    self.assertEqual(output.read_text(), f'tag=v0.10.0\ndraft={expected}\n')
 
 
 @unittest.skipUnless(sys.platform == 'linux', 'release packaging requires GNU tar')
 class ReleaseAssetsTest(unittest.TestCase):
     def test_existing_release_retry_preserves_platform_asset_boundary(self):
-        for native, packaged in ((False, False), (True, False), (True, True)):
-            with self.subTest(native=native, packaged=packaged), tempfile.TemporaryDirectory() as tmp:
+        for native, packaged, sbom in ((False, False, False), (True, False, False),
+                                       (True, True, False), (True, True, True)):
+            with self.subTest(native=native, packaged=packaged, sbom=sbom), \
+                    tempfile.TemporaryDirectory() as tmp:
                 root = Path(tmp)
                 tools = root / 'tools'
                 dist = root / 'dist'
@@ -52,6 +63,9 @@ class ReleaseAssetsTest(unittest.TestCase):
                     (tools / name).write_text('fixture controller\n')
                 if native:
                     (tools / 'keenproxy.openwrt').write_text('native controller\n')
+                if sbom:
+                    # Syft is an external boundary; the payload selection is real.
+                    (tools / 'generate-sbom.sh').write_text('[ "$3" = v1.2.3 ]\nprintf sbom > "$2"\n')
                 packages = set()
                 if packaged:
                     # The Docker package builder is an external boundary here.
@@ -96,8 +110,10 @@ gh() {
 }
 '''
                 package = release_step('Package source, notices, and build identity')
-                upload = release_step('Attach missing assets without overwriting published files')
-                script = boundary + '\n(\n' + package + '\n)\n' + upload
+                publish = '\n'.join(release_step(name) for name in (
+                    'Select release assets', 'Check already published assets',
+                    'Attach missing assets without overwriting published files'))
+                script = boundary + '\n(\n' + package + '\n)\n' + publish
                 result = subprocess.run(['bash', '-c', script], cwd=root,
                                         capture_output=True, text=True, timeout=20)
                 self.assertEqual(result.returncode, 0, result.stderr)
@@ -111,6 +127,8 @@ gh() {
                 if native:
                     expected.add('keenproxy.openwrt')
                 expected |= packages
+                if sbom:
+                    expected.add('keenproxy.spdx.json')
                 self.assertEqual(set(checksums), expected)
                 uploaded = {Path(line).name for line in (root / 'uploaded').read_text().splitlines()}
                 self.assertEqual(uploaded, expected | {'SHA256SUMS'})
