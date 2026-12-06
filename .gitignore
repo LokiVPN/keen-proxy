@@ -35,3 +35,6 @@ coverage.out
 # Local binary build artifacts
 keenproxy
 !cmd/keenproxy
+
+# Python bytecode from local test runs
+__pycache__/
