@@ -9,6 +9,8 @@ import (
 	"sort"
 	"strings"
 
+	"github.com/miekg/dns"
+
 	"github.com/ordo-systems/keen-proxy/internal/lists"
 	"github.com/ordo-systems/keen-proxy/internal/model"
 )
@@ -64,11 +66,12 @@ func (m *DomainMatcher) Match(name string) bool {
 		if m.names[name] {
 			return true
 		}
-		_, rest, ok := strings.Cut(name, ".")
-		if !ok {
+		// An escaped dot belongs to its label and is not a suffix boundary.
+		next, end := dns.NextLabel(name, 0)
+		if end {
 			return false
 		}
-		name = rest
+		name = name[next:]
 	}
 }
 

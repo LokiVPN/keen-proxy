@@ -57,6 +57,10 @@ type Config struct {
 	// DropAAAA returns empty AAAA answers when IPv6 tunneling is unsupported.
 	// This DNS policy alone is not a complete IPv6 traffic guard.
 	DropAAAA bool
+	// StripECH identifies names whose ordinary TLS name is needed for routing.
+	// Listener replies for them lose ECH, and complete CNAME chains crossing
+	// the policy boundary are replaced by records owned by the question.
+	StripECH func(name string) bool
 	Log      *slog.Logger
 }
 
@@ -170,6 +174,12 @@ func WithClient(ctx context.Context, client string) context.Context {
 func (s *Server) serve(w dns.ResponseWriter, req *dns.Msg) {
 	ctx := WithClient(context.Background(), w.RemoteAddr().String())
 	resp := s.Resolve(ctx, req)
+	// Only device replies follow the routing policy; internal lookups through
+	// Resolve and ResolveRaw keep the upstream answer. Observe has already seen
+	// the original chain. A decoded request can lack its question.
+	if match := s.cfg.StripECH; match != nil && len(req.Question) == 1 {
+		resp = scopeRoutingReply(req, resp, match)
+	}
 	resp.Id = req.Id
 	if _, isUDP := w.LocalAddr().(*net.UDPAddr); isUDP {
 		size := int(dns.MinMsgSize)
@@ -180,6 +190,13 @@ func (s *Server) serve(w dns.ResponseWriter, req *dns.Msg) {
 			size = min(size, limit.maxUDPSize())
 		}
 		resp.Truncate(size)
+	} else if resp.Len() > dns.MaxMsgSize {
+		// A rewritten binding can be larger than the upstream response.
+		// Try compression before deciding it cannot fit a TCP length prefix.
+		resp.Compress = true
+		if resp.Len() > dns.MaxMsgSize {
+			resp = reply(req, dns.RcodeServerFailure)
+		}
 	}
 	_ = w.WriteMsg(resp)
 }

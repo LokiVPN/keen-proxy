@@ -3,6 +3,7 @@
 ## Unreleased
 
 - Make the memory comparison less noisy without loosening it: compare the Hodges–Lehmann shift instead of a difference of medians, and when the first seven pairs come within 4 MiB of the allowance, add pairs 8 to 14 once and decide on all fourteen. Resampling 658 runs of the reference binary lowers false failures on the current code from about 2.1% to 0.05%, and detection of a +14 MiB regression rises from 80% to 88%. Thresholds, reference and workload are unchanged; the first-stage report is kept. [Memory regression gate](docs/en/development.md#memory-regression-gate)
+- Keep domain routing for browsers that use ECH: for names in enabled routing rules, the DNS listener removes `ech` from HTTPS records, so the client sends an ordinary TLS SNI that the rule can match. Names outside the rules, signed replies and DNSSEC queries keep ECH. A CNAME chain that crosses the rule boundary, such as an alias of a shared ECH CDN, is answered with records owned by the queried name. Ported from upstream ordo-systems/keen-proxy #138, #148 and #150. [ECH and domain rules](docs/en/network-flow.md#how-the-routing-engine-chooses-the-exit)
 
 ## 0.15.2
 
