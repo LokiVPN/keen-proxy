@@ -2,6 +2,8 @@
 
 # KeenProxy
 
+> Fork of [ordo-systems/keen-proxy](https://github.com/ordo-systems/keen-proxy).
+
 LokiVPN publishes KeenProxy source on `master` and checksummed binaries in GitHub Releases. The original project is maintained by Ordo Systems. [LokiVPN releases](https://github.com/LokiVPN/keen-proxy/releases) · [Ordo Systems upstream](https://github.com/ordo-systems/keen-proxy)
 
 Selective traffic routing for Keenetic and Netcraze routers running Entware, with an embedded [sing-box-lx](https://github.com/Leadaxe/sing-box-lx) engine and a web interface. This experimental branch pins lx.35 on the sing-box 1.14.4 base.
