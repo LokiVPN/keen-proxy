@@ -91,6 +91,27 @@ func (d *Daemon) publishedDNSNames() *compile.DNSNames {
 	return nil
 }
 
+// echPolicy reports the names whose ECH the DNS listener strips so that
+// routing sees their TLS SNI: names of enabled groups, fixed when the listener
+// starts (group changes restart it), and the names of enabled provider domain
+// rules, read from the published state because subscription refreshes change
+// them without a DNS restart. Provider names apply to every device, like group
+// names: hiding ECH from devices outside split networks only exposes the SNI.
+func (d *Daemon) echPolicy(groups *compile.DomainMatcher) func(string) bool {
+	return func(name string) bool {
+		if groups.Match(name) {
+			return true
+		}
+		// The provider index splits labels at every dot; an escaped dot is
+		// label text, so such a name is not a subdomain of a rule.
+		if strings.Contains(name, `\`) {
+			return false
+		}
+		names := d.publishedDNSNames()
+		return names != nil && names.Observed(name)
+	}
+}
+
 // providerBlocked reports whether a provider block rule answers name locally
 // for the device at client. Provider rules route only split policies, so
 // other devices get the real answer. It runs on DNS goroutines and reads

@@ -12,6 +12,7 @@ import (
 	"net"
 	"net/http"
 	"net/netip"
+	"slices"
 	"strings"
 	"sync"
 	"syscall"
@@ -54,9 +55,14 @@ type Config struct {
 	BlockReason func(name string, client netip.Addr) string
 	// Blocked reports whether a domain should receive a local block response.
 	Blocked func(name string) bool
-	// DropAAAA returns empty AAAA answers when IPv6 tunneling is unsupported.
-	// This DNS policy alone is not a complete IPv6 traffic guard.
+	// DropAAAA returns empty AAAA answers when IPv6 tunneling is unsupported
+	// and removes ipv6hint from HTTPS records, which clients may connect to
+	// in place of AAAA. This DNS policy alone is not a complete IPv6 traffic guard.
 	DropAAAA bool
+	// StripECH identifies names whose ordinary TLS name is needed for routing.
+	// Listener replies for them lose ECH, and complete CNAME chains crossing
+	// the policy boundary are replaced by records owned by the question.
+	StripECH func(name string) bool
 	Log      *slog.Logger
 }
 
@@ -170,6 +176,12 @@ func WithClient(ctx context.Context, client string) context.Context {
 func (s *Server) serve(w dns.ResponseWriter, req *dns.Msg) {
 	ctx := WithClient(context.Background(), w.RemoteAddr().String())
 	resp := s.Resolve(ctx, req)
+	// Only device replies follow the routing policy; internal lookups through
+	// Resolve and ResolveRaw keep the upstream answer. Observe has already seen
+	// the original chain. A decoded request can lack its question.
+	if match := s.cfg.StripECH; match != nil && len(req.Question) == 1 {
+		resp = scopeRoutingReply(req, resp, match)
+	}
 	resp.Id = req.Id
 	if _, isUDP := w.LocalAddr().(*net.UDPAddr); isUDP {
 		size := int(dns.MinMsgSize)
@@ -180,6 +192,13 @@ func (s *Server) serve(w dns.ResponseWriter, req *dns.Msg) {
 			size = min(size, limit.maxUDPSize())
 		}
 		resp.Truncate(size)
+	} else if resp.Len() > dns.MaxMsgSize {
+		// A rewritten binding can be larger than the upstream response.
+		// Try compression before deciding it cannot fit a TCP length prefix.
+		resp.Compress = true
+		if resp.Len() > dns.MaxMsgSize {
+			resp = reply(req, dns.RcodeServerFailure)
+		}
 	}
 	_ = w.WriteMsg(resp)
 }
@@ -215,6 +234,9 @@ func (s *Server) Resolve(ctx context.Context, req *dns.Msg) *dns.Msg {
 	}
 
 	resp := s.ResolveRaw(ctx, req)
+	if s.cfg.DropAAAA && q.Qtype == dns.TypeHTTPS {
+		dropIPv6Hints(req, resp)
+	}
 	if s.cfg.Observe != nil && q.Qtype == dns.TypeA && resp.Rcode == dns.RcodeSuccess && !resp.Truncated {
 		s.cfg.Observe(q.Name, resp)
 	}
@@ -359,6 +381,30 @@ func (s *Server) CloseIdle() {
 func clientAddr(client string) netip.Addr {
 	addr, _ := netip.ParseAddrPort(client)
 	return addr.Addr()
+}
+
+// dropIPv6Hints removes ipv6hint from the HTTPS records of an unsigned reply,
+// so a client that suppressed AAAA does not connect over IPv6 from a hint.
+// DNSSEC requests keep the signed data unchanged, as in scopeRoutingReply.
+func dropIPv6Hints(req, resp *dns.Msg) {
+	if opt := req.IsEdns0(); opt != nil && opt.Do() {
+		return
+	}
+	for _, section := range [2][]dns.RR{resp.Answer, resp.Extra} {
+		for _, rr := range section {
+			record, ok := rr.(*dns.HTTPS)
+			if !ok {
+				continue
+			}
+			before := len(record.Value)
+			record.Value = slices.DeleteFunc(record.Value, func(value dns.SVCBKeyValue) bool {
+				return value.Key() == dns.SVCB_IPV6HINT
+			})
+			if len(record.Value) != before {
+				resp.AuthenticatedData = false
+			}
+		}
+	}
 }
 
 func reply(req *dns.Msg, rcode int) *dns.Msg {

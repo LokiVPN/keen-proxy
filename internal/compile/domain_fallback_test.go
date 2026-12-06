@@ -66,3 +66,14 @@ func TestFallbackGroupsReordered(t *testing.T) {
 		t.Fatal("changed group reused identity")
 	}
 }
+
+func TestDomainMatcherTreatsEscapedDotAsLabelText(t *testing.T) {
+	cfg := &model.Config{Groups: []model.Group{{Name: "routed", Target: "direct", Entries: []string{"routed.example"}}}}
+	matcher := NewDomainMatcher(cfg)
+	if !matcher.Match("a.routed.example.") {
+		t.Fatal("subdomain did not match")
+	}
+	if matcher.Match(`a\.routed.example.`) {
+		t.Fatal("escaped dot inside a DNS label matched the routed suffix")
+	}
+}

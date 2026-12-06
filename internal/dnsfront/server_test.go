@@ -23,27 +23,12 @@ import (
 // fakeUpstream serves the specified A record over UDP and TCP.
 func fakeUpstream(t *testing.T, ip string) model.Upstream {
 	t.Helper()
-	h := dns.HandlerFunc(func(w dns.ResponseWriter, r *dns.Msg) {
+	return upstreamWithResponse(t, func(r *dns.Msg) *dns.Msg {
 		m := new(dns.Msg)
 		m.SetReply(r)
 		m.Answer = []dns.RR{&dns.A{Hdr: dns.RR_Header{Name: r.Question[0].Name, Rrtype: dns.TypeA, Class: dns.ClassINET, Ttl: 300}, A: net.ParseIP(ip)}}
-		w.WriteMsg(m)
+		return m
 	})
-	pc, err := net.ListenPacket("udp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
-	ln, err := net.Listen("tcp", pc.LocalAddr().String())
-	if err != nil {
-		t.Fatal(err)
-	}
-	udp := &dns.Server{PacketConn: pc, Handler: h}
-	tcp := &dns.Server{Listener: ln, Handler: h}
-	go udp.ActivateAndServe()
-	go tcp.ActivateAndServe()
-	t.Cleanup(func() { udp.Shutdown(); tcp.Shutdown() })
-	addr := pc.LocalAddr().(*net.UDPAddr)
-	return model.Upstream{Kind: model.UpstreamUDP, Host: "127.0.0.1", Port: uint16(addr.Port)}
 }
 
 // deadUpstream returns an address with no listener.
