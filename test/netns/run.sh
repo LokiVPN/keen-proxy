@@ -299,6 +299,8 @@ for transport in +notcp +tcp; do
 	other=$(ech_dns unrelated.test HTTPS "$transport")
 	[ "$target" = '1 .' ] || fail "routed domain did not keep its HTTPS record without ECH ($transport): $target"
 	[ "$other" = "$before" ] || fail "unrelated domain lost ECH ($transport): $other"
+	target=$(ip netns exec client dig -6 "$transport" +short +time=2 +tries=1 @fd77::1 fallback.test HTTPS)
+	[ "$target" = '1 .' ] || fail "routed domain kept ECH over IPv6 DNS ($transport): $target"
 done
 for name in fallback.test unrelated.test; do
 	address=$(ech_dns "$name" A +notcp)
@@ -322,6 +324,17 @@ expired_direct() {
 for i in $(seq 1 15); do expired_direct && break; sleep 0.2; done
 expired_direct || fail "expired DNS still routes"
 ok "DNS reserve: no-SNI via VLESS, readable Host direct, TTL expiry removed route"
+dns_reserve() {
+	api_get config | python3 -c 'import json,sys; c=json.load(sys.stdin); [g.update(disabled=sys.argv[1]=="off") for g in c["groups"] if g["name"]=="DNS reserve"]; print(json.dumps(c))' "$1" >/tmp/dns-config-toggle.json
+	curl -fsS -m 10 -X PUT -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' --data-binary @/tmp/dns-config-toggle.json http://127.0.0.1:8086/api/config >/dev/null || fail "DNS group $1"
+}
+dns_reserve off
+for transport in +notcp +tcp; do
+	target=$(ech_dns fallback.test HTTPS "$transport")
+	[ "$target" = "$before" ] || fail "disabling the rule through Apply did not restore ECH ($transport): $target"
+done
+dns_reserve on
+ok "DNS HTTPS: disabling the domain rule through Apply restores ECH"
 
 # --- Simulate firmware removing an interception jump; the watchdog repairs it
 iptables -t nat -D PREROUTING -j KEENPROXY_TCP

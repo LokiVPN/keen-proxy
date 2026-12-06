@@ -722,14 +722,20 @@ func upstreamWithResponse(t *testing.T, build func(*dns.Msg) *dns.Msg) model.Ups
 	h := dns.HandlerFunc(func(w dns.ResponseWriter, r *dns.Msg) {
 		_ = w.WriteMsg(build(r))
 	})
-	pc, err := net.ListenPacket("udp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
-	ln, err := net.Listen("tcp", pc.LocalAddr().String())
-	if err != nil {
-		pc.Close()
-		t.Fatal(err)
+	// Another socket may already hold the TCP side of the automatic UDP port.
+	var pc net.PacketConn
+	var ln net.Listener
+	for attempt := 1; ln == nil; attempt++ {
+		var err error
+		if pc, err = net.ListenPacket("udp", "127.0.0.1:0"); err != nil {
+			t.Fatal(err)
+		}
+		if ln, err = net.Listen("tcp", pc.LocalAddr().String()); err != nil {
+			pc.Close()
+			if attempt == 10 {
+				t.Fatal(err)
+			}
+		}
 	}
 	udp := &dns.Server{PacketConn: pc, Handler: h}
 	tcp := &dns.Server{Listener: ln, Handler: h}
@@ -737,4 +743,51 @@ func upstreamWithResponse(t *testing.T, build func(*dns.Msg) *dns.Msg) model.Ups
 	go tcp.ActivateAndServe()
 	t.Cleanup(func() { udp.Shutdown(); tcp.Shutdown() })
 	return model.Upstream{Kind: model.UpstreamUDP, Host: "127.0.0.1", Port: uint16(pc.LocalAddr().(*net.UDPAddr).Port)}
+}
+
+// With AAAA suppressed, HTTPS records lose ipv6hint too, so a client cannot
+// connect over IPv6 from the hint. DNSSEC requests keep the record intact.
+func TestDropAAAARemovesIPv6Hints(t *testing.T) {
+	upstream := upstreamWithResponse(t, func(req *dns.Msg) *dns.Msg {
+		m := new(dns.Msg).SetReply(req)
+		rr, err := dns.NewRR(req.Question[0].Name + " 60 IN HTTPS 1 . alpn=h2 ipv4hint=192.0.2.1 ipv6hint=2001:db8::1")
+		if err != nil {
+			panic(err)
+		}
+		m.Answer = []dns.RR{rr}
+		return m
+	})
+	for _, tc := range []struct {
+		name     string
+		dropAAAA bool
+		dnssec   bool
+		wantHint bool
+	}{
+		{"suppressed", true, false, false},
+		{"DNSSEC request", true, true, true},
+		{"AAAA allowed", false, false, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s := startServer(t, Config{Upstreams: []model.Upstream{upstream}, DropAAAA: tc.dropAAAA})
+			q := new(dns.Msg).SetQuestion("example.com.", dns.TypeHTTPS)
+			if tc.dnssec {
+				q.SetEdns0(1232, true)
+			}
+			r, _, err := (&dns.Client{Net: "udp", Timeout: time.Second}).Exchange(q, s.Addr())
+			if err != nil {
+				t.Fatal(err)
+			}
+			https, ok := r.Answer[0].(*dns.HTTPS)
+			if !ok {
+				t.Fatalf("HTTPS response: %v", r)
+			}
+			have := map[dns.SVCBKey]bool{}
+			for _, kv := range https.Value {
+				have[kv.Key()] = true
+			}
+			if have[dns.SVCB_IPV6HINT] != tc.wantHint || !have[dns.SVCB_IPV4HINT] || !have[dns.SVCB_ALPN] {
+				t.Fatalf("service parameters: %v", https.Value)
+			}
+		})
+	}
 }

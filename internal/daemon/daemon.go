@@ -1009,7 +1009,7 @@ func (d *Daemon) startDNS() error {
 	m := lists.New(blocks)
 	cfg := d.dnsConfig(d.cfg.DNS)
 	cfg.Observe = d.observeDomain
-	cfg.StripECH = compile.NewDomainMatcher(d.cfg).Match
+	cfg.StripECH = d.echPolicy(compile.NewDomainMatcher(d.cfg))
 	cfg.DropAAAA = true
 	cfg.Blocked = func(name string) bool { return m.Domain(name) != lists.NoMatch }
 	canary := d.cfg.DNS.FirefoxCanary
