@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -338,6 +339,9 @@ type applyCancellationFirewall struct {
 }
 
 func (r *applyCancellationFirewall) Run(ctx context.Context, input, name string, args ...string) error {
+	if slices.Contains(args, "--test") {
+		return nil // the conntrack preflight changes nothing
+	}
 	if r.observe != nil {
 		defer r.observe(input, name, args...)
 	}

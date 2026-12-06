@@ -159,7 +159,15 @@ func (f *Firewall) each(ctx context.Context, p Plan, op func(family) error) erro
 // after an NDM firewall rebuild when needed.
 func (f *Firewall) Apply(ctx context.Context, p Plan) error {
 	err := f.each(ctx, p, func(fam family) error {
-		if err := f.restore(ctx, fam, fam.plan.Render()); err != nil {
+		rules := fam.plan.Render()
+		if strings.Contains(rules, " --ctstate DNAT ") {
+			// Check the conntrack match before committing any table: legacy
+			// restore can commit earlier tables before rejecting a later one.
+			if err := f.restore(ctx, fam, rules, "--test"); err != nil {
+				return fmt.Errorf("firewall rule preflight: %w", err)
+			}
+		}
+		if err := f.restore(ctx, fam, rules); err != nil {
 			return err
 		}
 		return f.installJumps(ctx, fam, fam.plan.Jumps())
@@ -237,13 +245,13 @@ func (f *Firewall) Protect(ctx context.Context, p Plan) error {
 	})
 }
 
-func (f *Firewall) restore(ctx context.Context, fam family, rules string) error {
+func (f *Firewall) restore(ctx context.Context, fam family, rules string, options ...string) error {
 	wait := true
-	err := f.Run.Run(ctx, rules, fam.restore, "-w", "--noflush")
+	err := f.Run.Run(ctx, rules, fam.restore, append([]string{"-w", "--noflush"}, options...)...)
 	if restoreRejectsWait(err) {
 		wait = false
 		// Legacy restore rejects the option before reading or applying the plan.
-		err = f.Run.Run(ctx, rules, fam.restore, "--noflush")
+		err = f.Run.Run(ctx, rules, fam.restore, append([]string{"--noflush"}, options...)...)
 	}
 	if err != nil {
 		return describeRestoreFailure(err, rules, wait)

@@ -50,8 +50,9 @@ func TestApplyInsertsOnlyMissingJumps(t *testing.T) {
 	if err := f.Apply(context.Background(), testPlan(model.InterceptRedirect)); err != nil {
 		t.Fatal(err)
 	}
-	if r.calls[0] != "iptables-restore -w --noflush <stdin>" {
-		t.Errorf("restore must run first, got %q", r.calls[0])
+	if r.calls[0] != "iptables-restore -w --noflush --test <stdin>" ||
+		r.calls[1] != "iptables-restore -w --noflush <stdin>" {
+		t.Fatalf("restore must preflight before committing, got %v", r.calls)
 	}
 	var inserts []string
 	for _, c := range r.calls {
@@ -61,6 +62,34 @@ func TestApplyInsertsOnlyMissingJumps(t *testing.T) {
 	}
 	if len(inserts) != 1 || inserts[0] != "iptables -w -t nat -I PREROUTING 1 -j KEENPROXY_DNS" {
 		t.Errorf("expected insertion of only the DNS jump, got %v", inserts)
+	}
+}
+
+func TestApplyDoesNotCommitWhenConntrackPreflightFails(t *testing.T) {
+	dir := t.TempDir()
+	restore := filepath.Join(dir, "iptables-restore")
+	mutation := filepath.Join(dir, "mutated")
+	t.Setenv("FIREWALL_MUTATION", mutation)
+	const script = `#!/bin/sh
+case "$*" in
+  '-w --noflush --test') printf "Couldn't load match conntrack\n" >&2; exit 1 ;;
+  *) touch "$FIREWALL_MUTATION" ;;
+esac
+`
+	if err := os.WriteFile(restore, []byte(script), 0700); err != nil {
+		t.Fatal(err)
+	}
+	f := &Firewall{Run: ExecRunner{}, IPTables: restore, Restore: restore}
+	for _, mode := range []model.InterceptMode{model.InterceptRedirect, model.InterceptTProxy} {
+		t.Run(string(mode), func(t *testing.T) {
+			err := f.Apply(t.Context(), testPlan(mode))
+			if err == nil || !strings.Contains(err.Error(), "Couldn't load match conntrack") {
+				t.Fatalf("Apply error = %v, want the conntrack preflight failure", err)
+			}
+			if _, err := os.Stat(mutation); !errors.Is(err, os.ErrNotExist) {
+				t.Fatalf("Apply modified the firewall after the preflight failed: %v", err)
+			}
+		})
 	}
 }
 
@@ -104,6 +133,8 @@ func TestApplyLegacyRestoreCompatibility(t *testing.T) {
 			restore := filepath.Join(dir, "iptables-restore")
 			script := `#!/bin/sh
 case "$*" in
+  '-w --noflush --test') printf "%s: invalid option -- 'w'\n" "$0" >&2; exit 1 ;;
+  '--noflush --test') cat >/dev/null ;;
   '-w --noflush') ` + tc.restoreWithWait + ` ;;
   '--noflush') ` + tc.restoreWithoutWait + ` ;;
   *) exit 99 ;;

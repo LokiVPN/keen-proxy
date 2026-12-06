@@ -226,6 +226,11 @@ func (p Plan) renderPrerouting(b *strings.Builder) {
 			for _, e := range p.Excluded {
 				w("-A %s -s %s -j RETURN", ChainUDP, host(e))
 			}
+			if !p.v6 {
+				// A reply from a LAN server to an IPv4 port forward must
+				// reach the router's reverse NAT, not the proxy.
+				w("-A %s -p udp -m conntrack --ctstate DNAT --ctdir REPLY -j RETURN", ChainUDP)
+			}
 			for _, s := range p.Sources {
 				w("-A %s %s -s %s -p udp -j TPROXY --on-port %d --on-ip %s --tproxy-mark %s",
 					ChainUDP, in, s, p.UDPPort, p.loopback(), mark)
@@ -294,6 +299,11 @@ func (p Plan) renderFilter(b *strings.Builder, recovery bool) {
 	}
 	for _, e := range p.Excluded {
 		w("-A %s -s %s -j RETURN", ChainQUIC, host(e))
+	}
+	if !p.v6 && len(p.Sources) > 0 {
+		// FORWARD sees the translated destination. Leave both directions of
+		// IPv4 port forwards, including hairpin NAT, to the router firewall.
+		w("-A %s -p udp --dport 443 -m conntrack --ctstate DNAT -j RETURN", ChainQUIC)
 	}
 	for _, s := range p.Sources {
 		w("-A %s %s -s %s -p udp -m udp --dport 443 -j REJECT --reject-with %s", ChainQUIC, in, s, p.portUnreachable())

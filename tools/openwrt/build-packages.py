@@ -22,7 +22,8 @@ import tempfile
 from pathlib import Path
 
 # iptables-mod-extra supplies addrtype (IPv6 router-address bypass) and
-# kmod-ipt-conntrack the conntrack match of the guards; stock OpenWrt has
+# kmod-ipt-conntrack the conntrack match of the guards and IPv4 port-forward
+# exemptions; stock OpenWrt has
 # neither.
 DEPENDS = ['ca-bundle', 'iptables-nft', 'ip6tables-nft', 'iptables-mod-tproxy', 'iptables-mod-nat-extra',
            'iptables-mod-extra', 'kmod-ipt-conntrack']

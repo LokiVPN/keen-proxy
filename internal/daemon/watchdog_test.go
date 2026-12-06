@@ -6,12 +6,14 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/ordo-systems/keen-proxy/internal/devices"
 	"log/slog"
 	"net"
 	"net/netip"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -34,6 +36,9 @@ type watchdogRunner struct {
 }
 
 func (r *watchdogRunner) Run(_ context.Context, input string, name string, args ...string) error {
+	if slices.Contains(args, "--test") {
+		return nil // the conntrack preflight changes nothing
+	}
 	if name == "iptables-restore" {
 		r.applyCalls++
 		r.restoreInput = input
@@ -440,5 +445,31 @@ func TestWatchdogRetriesClientRuleSetWrite(t *testing.T) {
 	d.watch(ctx)
 	if runner.applyCalls != 1 {
 		t.Fatal("reapplied firewall for unchanged neighbors")
+	}
+}
+
+// A new public router address must bypass interception, so hairpin NAT to a
+// port forward reaches the router's DNAT instead of the proxy.
+func TestWatchdogBypassesNewRouterAddress(t *testing.T) {
+	ctx := context.Background()
+	d, runner := eventDaemon(t, time.Hour)
+	d.opt.RuleSetDir = t.TempDir()
+	d.cfg.LAN.Interface = "lan0"
+	d.cfg.Networks = []model.Network{{Name: "LAN", CIDR: "192.168.7.0/24", Mode: model.ModeSplit}}
+	addrs := []devices.InterfaceAddrs{{netip.MustParsePrefix("192.168.7.1/24")}}
+	d.opt.Interfaces = func() []devices.InterfaceAddrs { return addrs }
+	runner.missing = false
+	d.watch(ctx)
+	if runner.applyCalls != 0 {
+		t.Fatalf("a LAN address alone changed the plan: %+v", runner)
+	}
+	addrs = append(addrs, devices.InterfaceAddrs{netip.MustParsePrefix("203.0.113.7/24")})
+	d.watch(ctx)
+	if runner.applyCalls != 1 || !strings.Contains(runner.restoreInput, "-A KEENPROXY_TCP -d 203.0.113.7/32 -j RETURN") {
+		t.Fatalf("new WAN address was not bypassed: %s", runner.restoreInput)
+	}
+	d.watch(ctx)
+	if runner.applyCalls != 1 {
+		t.Fatal("reapplied firewall for unchanged router addresses")
 	}
 }

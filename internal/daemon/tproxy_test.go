@@ -8,6 +8,7 @@ import (
 	"os"
 	"os/exec"
 	"runtime/debug"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -28,6 +29,9 @@ type recoveryFirewall struct {
 }
 
 func (r *recoveryFirewall) Run(_ context.Context, input, name string, args ...string) error {
+	if slices.Contains(args, "--test") {
+		return nil // the conntrack preflight changes nothing
+	}
 	if name == "iptables-restore" {
 		if r.onRestore != nil {
 			r.onRestore()

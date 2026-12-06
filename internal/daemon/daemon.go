@@ -115,7 +115,8 @@ type Daemon struct {
 	planPending  bool            // installation failed after the plan and its dependencies were prepared
 	planGuard    *netfilter.Plan // desired protection until a replacement plan is verified
 	neighbors    map[string]netip.Addr
-	addrs6       addresses6 // IPv6 neighbors and LAN prefixes while IPv6 is intercepted
+	local4       []netip.Addr // router-owned IPv4 addresses bypassed by interception
+	addrs6       addresses6   // IPv6 neighbors and LAN prefixes while IPv6 is intercepted
 	ipv6Probe    map[model.InterceptMode]netfilter.IPv6Probe
 	ipv6Noted    *journal.IPv6Status // last journaled IPv6 status
 	ipv6Failed   bool                // the IPv6 rule failure was logged
@@ -296,6 +297,7 @@ func (d *Daemon) startLocked(ctx context.Context) (<-chan struct{}, error) {
 	d.adoptLegacyGeo(cfg)
 	d.reloadGeoLocked(cfg)
 	d.neighbors = d.readNeighbors(cfg)
+	d.local4 = d.readLocal4()
 	d.addrs6 = d.readAddresses6(cfg)
 	if blocked != nil {
 		d.stopInterceptionLocked()
@@ -810,6 +812,7 @@ func (d *Daemon) applyLocked(ctx context.Context, cfg *model.Config) error {
 	if d.startupBlocked != nil {
 		d.neighbors = d.readNeighbors(cfg)
 	}
+	d.local4 = d.readLocal4()
 	if d.startupBlocked != nil || prev == nil || prev.Intercept != cfg.Intercept || !slices.EqualFunc(prev.Networks, cfg.Networks, func(a, b model.Network) bool { return a.CIDR == b.CIDR }) {
 		d.addrs6 = d.readAddresses6(cfg)
 	}
@@ -1045,13 +1048,13 @@ func (d *Daemon) watch(ctx context.Context) {
 	if ctx.Err() != nil || (!d.planOn && !d.planPending) {
 		return
 	}
-	n, a6 := d.readNeighbors(d.cfg), d.readAddresses6(d.cfg)
-	if d.neighborUpdatePending || !maps.Equal(n, d.neighbors) || !a6.equal(d.addrs6) {
-		previous, previous6 := d.neighbors, d.addrs6
-		d.neighbors, d.addrs6 = n, a6
+	n, a6, l4 := d.readNeighbors(d.cfg), d.readAddresses6(d.cfg), d.readLocal4()
+	if d.neighborUpdatePending || !maps.Equal(n, d.neighbors) || !a6.equal(d.addrs6) || !slices.Equal(l4, d.local4) {
+		previous, previous6, previous4 := d.neighbors, d.addrs6, d.local4
+		d.neighbors, d.addrs6, d.local4 = n, a6, l4
 		out, err := d.compileLocked()
 		if err != nil {
-			d.neighbors, d.addrs6 = previous, previous6
+			d.neighbors, d.addrs6, d.local4 = previous, previous6, previous4
 			d.neighborUpdatePending = true
 			d.log.Error("recompile", "err", err)
 			return
@@ -1104,7 +1107,7 @@ func (d *Daemon) runtimeCompileInputLocked(cfg *model.Config) compile.Input {
 	return compile.Input{
 		Config: cfg, Neighbors: d.neighbors, RuleSetDir: d.opt.RuleSetDir,
 		IPv6: state == IPv6On, IPv6TProxy: d.ipv6TProxy(cfg), BlockIPv6: d.blockIPv6(cfg),
-		Neighbors6: d.addrs6.neighbors, Prefixes6: d.addrs6.prefixes,
+		Neighbors6: d.addrs6.neighbors, Prefixes6: d.addrs6.prefixes, Local4: d.local4,
 		Subscriptions: d.subscriptionCompileInputLocked(),
 		ProviderRules: d.providerRulesLocked(),
 	}
@@ -1171,6 +1174,24 @@ func replaceFile(path string, data []byte, perm os.FileMode) error {
 		return err
 	}
 	return os.Rename(tmp, path)
+}
+
+// readLocal4 lists the router's IPv4 addresses outside the default bypass
+// ranges, such as a public WAN address, in a stable order. The watchdog
+// recompiles the plan when they change; LAN addresses never matter.
+func (d *Daemon) readLocal4() []netip.Addr {
+	var out []netip.Addr
+	bypass := netfilter.DefaultBypass()
+	for _, addrs := range d.opt.Interfaces() {
+		for _, p := range addrs {
+			a := p.Addr()
+			if a.Is4() && !slices.ContainsFunc(bypass, func(b netip.Prefix) bool { return b.Contains(a) }) && !slices.Contains(out, a) {
+				out = append(out, a)
+			}
+		}
+	}
+	slices.SortFunc(out, netip.Addr.Compare)
+	return out
 }
 
 // readNeighbors builds the MAC-to-IP snapshot for the configured LAN interface.

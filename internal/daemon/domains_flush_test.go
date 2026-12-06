@@ -218,6 +218,9 @@ type restoreHookRunner struct {
 }
 
 func (r *restoreHookRunner) Run(ctx context.Context, input, name string, args ...string) error {
+	if slices.Contains(args, "--test") {
+		return nil // the conntrack preflight changes nothing
+	}
 	if name == "iptables-restore" && r.beforeRestore != nil {
 		hook := r.beforeRestore
 		r.beforeRestore = nil
