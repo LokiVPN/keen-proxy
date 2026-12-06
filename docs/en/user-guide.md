@@ -175,7 +175,7 @@ Omit the key to use the inherited Go limit, including `GOMEMLIMIT=off`. With no 
 
 ### AmneziaWG profiles (experimental lx build)
 
-Import a single-peer AmneziaWG `.conf` file or paste its contents in the connection wizard. AWG fields select **AmneziaWG** automatically. KeenProxy stores the original profile when you save the connection. Keep the file private because it contains the tunnel's private key and may contain a preshared key.
+Import a single-peer AmneziaWG `.conf` file or paste its contents in the connection wizard. AWG fields select **AmneziaWG** automatically. KeenProxy stores the original profile when you save the connection. Unlike a plain WireGuard export, an AmneziaWG profile is kept as written, so its `Address` must include a prefix such as `/32` or `/128`; a bare address is rejected. Keep the file private because it contains the tunnel's private key and may contain a preshared key.
 
 `RandomTrailers` and `DisableCookies` accept `on`/`off`, `true`/`false`, or `1`/`0`. You do not need to rewrite boolean values in an exported profile.
 

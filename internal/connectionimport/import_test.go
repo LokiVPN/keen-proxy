@@ -80,8 +80,13 @@ func TestWireGuardCommonExports(t *testing.T) {
 	if want := []string{"10.1.0.2/32", "2001:db8:1::2/128", "10.2.0.0/24"}; !reflect.DeepEqual(wg.Address, want) {
 		t.Fatalf("addresses = %v, want %v", wg.Address, want)
 	}
+	for _, port := range []string{"0", "65535"} {
+		if _, err := Parse(strings.Replace(conf, "ListenPort = 51820", "ListenPort = "+port, 1), "client.conf"); err != nil {
+			t.Errorf("ListenPort %s rejected: %v", port, err)
+		}
+	}
 	for _, bad := range []string{
-		strings.Replace(conf, "ListenPort = 51820", "ListenPort = 0", 1),
+		strings.Replace(conf, "ListenPort = 51820", "ListenPort = -1", 1),
 		strings.Replace(conf, "ListenPort = 51820", "ListenPort = 65536", 1),
 		strings.Replace(conf, "10.1.0.2,", "10.1.0.300,", 1),
 		strings.Replace(conf, "10.1.0.2,", "fe80::1%eth0,", 1),

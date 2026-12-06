@@ -135,9 +135,10 @@ func setWGField(wg *model.WireGuard, section, key, value string) error {
 		}
 		wg.Address = append(wg.Address, addresses...)
 	case "[interface]listenport":
-		// A client export may name its local port. The userspace endpoint
-		// picks its own port, so the value is checked and not stored.
-		if n, err := strconv.ParseUint(value, 10, 16); err != nil || n == 0 {
+		// A client export may name its local port; 0 means any port, as in
+		// wg-quick. The userspace endpoint picks its own port, so the value
+		// is checked and not stored.
+		if _, err := strconv.ParseUint(value, 10, 16); err != nil {
 			return ErrInvalid
 		}
 	case "[interface]dns":
