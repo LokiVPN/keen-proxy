@@ -71,6 +71,10 @@ type Firewall struct {
 	// KernelIPv6 is a file present only with kernel IPv6; empty means
 	// /proc/net/if_inet6.
 	KernelIPv6 string
+	// portForwardErr is the failure that made the last IPv4 operation
+	// fall back to rules without the port-forward exemptions, typically a
+	// missing conntrack match; nil once they install again.
+	portForwardErr error
 	// ipv6Err records the first IPv6 rule installation failure. From then
 	// on every operation covers IPv4 only, so one missing IPv6 module never
 	// takes IPv4 interception down with it. Callers serialize operations.
@@ -97,11 +101,22 @@ type family struct {
 // families returns IPv4 first, then IPv6 when the plan asks for it and the
 // commands exist. Every operation applies to the families in this order.
 func (f *Firewall) families(p Plan) []family {
-	out := []family{{f.IPTables, f.Restore, p.only(false)}}
+	v4 := p.only(false)
+	v4.noPortForward = f.portForwardErr != nil
+	out := []family{{f.IPTables, f.Restore, v4}}
 	if p.IPv6 && f.ipv6Ready() {
 		out = append(out, family{f.IP6Tables, f.Restore6, p.only(true)})
 	}
 	return out
+}
+
+// PortForwardFailure is the fixed failure class that keeps the IPv4
+// port-forward exemptions off, or "" while they are installed.
+func (f *Firewall) PortForwardFailure() string {
+	if f == nil || f.portForwardErr == nil {
+		return ""
+	}
+	return FailureClass(f.portForwardErr)
 }
 
 // IPv6 reports whether IPv6 commands are configured.
@@ -157,25 +172,59 @@ func (f *Firewall) each(ctx context.Context, p Plan, op func(family) error) erro
 
 // Apply loads owned chains and installs jumps idempotently, restoring rules
 // after an NDM firewall rebuild when needed.
+//
+// IPv4 interception never depends on the conntrack match: when the rules
+// fail in a way the match can cause, they load again without the
+// port-forward exemptions; the first failure keeps them off for later
+// operations and PortForwardFailure reports it. Every Apply tries the
+// exemptions again. The rollback guard (ApplyProtected) needs conntrack on
+// its own and has no such fallback.
 func (f *Firewall) Apply(ctx context.Context, p Plan) error {
+	f.portForwardErr = nil
 	err := f.each(ctx, p, func(fam family) error {
-		rules := fam.plan.Render()
-		if strings.Contains(rules, " --ctstate DNAT ") {
-			// Check the conntrack match before committing any table: legacy
-			// restore can commit earlier tables before rejecting a later one.
-			if err := f.restore(ctx, fam, rules, "--test"); err != nil {
-				return fmt.Errorf("firewall rule preflight: %w", err)
+		err := f.load(ctx, fam)
+		if err != nil && fam.plan.portForwardRules() && ctx.Err() == nil && conntrackSuspect(err) {
+			fam.plan.noPortForward = true
+			if f.load(ctx, fam) == nil {
+				f.portForwardErr, err = err, nil
 			}
 		}
-		if err := f.restore(ctx, fam, rules); err != nil {
-			return err
-		}
-		return f.installJumps(ctx, fam, fam.plan.Jumps())
+		return err
 	})
 	if err == nil {
 		f.applyBlock6(ctx, p.Block6)
 	}
 	return err
+}
+
+// conntrackSuspect reports a rule-loading failure that a missing conntrack
+// match can cause: the extension itself, a rule in a chain holding an
+// exemption, or the commit of a table holding one (legacy restore without
+// the kernel module).
+func conntrackSuspect(err error) bool {
+	switch FailureClass(err) {
+	case "no_conntrack_match", "rule_failed:mangle/" + ChainUDP, "rule_failed:filter/" + ChainQUIC:
+		return true
+	}
+	var restore *RestoreFailure
+	return errors.As(err, &restore) && restore.Operation == "commit" &&
+		(restore.Table == "mangle" || restore.Table == "filter")
+}
+
+// load restores one family's rules and installs its jumps.
+func (f *Firewall) load(ctx context.Context, fam family) error {
+	rules := fam.plan.Render()
+	if strings.Contains(rules, " --ctstate DNAT ") {
+		// Check the conntrack match before committing any table: legacy
+		// restore can commit earlier tables before rejecting a later one.
+		if err := f.restore(ctx, fam, rules, "--test"); err != nil {
+			return fmt.Errorf("firewall rule preflight: %w", err)
+		}
+	}
+	if err := f.restore(ctx, fam, rules); err != nil {
+		return err
+	}
+	return f.installJumps(ctx, fam, fam.plan.Jumps())
 }
 
 // ApplyProtected assumes Protect has installed the rollback guard. It loads
@@ -317,8 +366,11 @@ func sleep(ctx context.Context, d time.Duration) bool {
 	}
 }
 
+// missingJumpTarget matches the legacy and the nf_tables diagnostic for an
+// absent target chain.
 func missingJumpTarget(stderr []byte, target string) bool {
-	return bytes.Contains(stderr, []byte("Couldn't load target `"+target+"':No such file or directory"))
+	return bytes.Contains(stderr, []byte("Couldn't load target `"+target+"':No such file or directory")) ||
+		bytes.Contains(stderr, []byte("Chain '"+target+"' does not exist"))
 }
 
 func restoreRejectsWait(err error) bool {

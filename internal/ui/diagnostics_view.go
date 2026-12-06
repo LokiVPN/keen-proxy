@@ -73,6 +73,12 @@ func diagnosticStateRows(status DiagnosticStatus, lang string, text map[string]s
 		{Label: text["diag_router"], Value: fmt.Sprintf(text["diag_resources"], routerCPU, routerRAM)},
 		{Label: "KeenProxy", Value: fmt.Sprintf(text["diag_resources"], processCPU, processRAM)},
 	}
+	if status.PortForwardFailure != "" {
+		rows = slices.Insert(rows, 3, diagnosticRow{
+			Label: text["diag_port_forwards"], Chip: overviewChip{Label: text["diag_port_forwards_off"], Class: "warn"},
+			Value: fmt.Sprintf(text["diag_port_forwards_hint"], status.PortForwardFailure),
+		})
+	}
 	if len(status.Conflicts) > 0 {
 		rows = slices.Insert(rows, 2, diagnosticRow{
 			Label: text["diag_conflicts"], Chip: overviewChip{Label: strings.Join(status.Conflicts, ", "), Class: "warn"},

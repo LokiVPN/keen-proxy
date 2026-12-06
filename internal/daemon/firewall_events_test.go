@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/ordo-systems/keen-proxy/internal/devices"
 	"github.com/ordo-systems/keen-proxy/internal/journal"
 	"github.com/ordo-systems/keen-proxy/internal/model"
 	"github.com/ordo-systems/keen-proxy/internal/netfilter"
@@ -22,7 +23,9 @@ func eventDaemon(t *testing.T, interval time.Duration) (*Daemon, *watchdogRunner
 		t.Fatal(err)
 	}
 	runner := &watchdogRunner{missing: true, applyDelay: 5 * time.Millisecond}
-	d := New(Options{ARPPath: arp, WatchInterval: interval, Firewall: &netfilter.Firewall{Run: runner, IPTables: "iptables", Restore: "iptables-restore"}})
+	// No host interfaces: router addresses must not depend on the test machine.
+	d := New(Options{ARPPath: arp, WatchInterval: interval, Interfaces: func() []devices.InterfaceAddrs { return nil },
+		Firewall: &netfilter.Firewall{Run: runner, IPTables: "iptables", Restore: "iptables-restore"}})
 	d.cfg = &model.Config{}
 	d.cfg.Defaults()
 	d.plan = netfilter.Plan{Mode: model.InterceptTProxy}

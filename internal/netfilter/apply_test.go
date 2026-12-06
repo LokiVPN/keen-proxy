@@ -65,6 +65,8 @@ func TestApplyInsertsOnlyMissingJumps(t *testing.T) {
 	}
 }
 
+// A failed preflight must not commit the rejected rules; the fallback
+// commits only rules without the DNAT match.
 func TestApplyDoesNotCommitWhenConntrackPreflightFails(t *testing.T) {
 	dir := t.TempDir()
 	restore := filepath.Join(dir, "iptables-restore")
@@ -72,8 +74,8 @@ func TestApplyDoesNotCommitWhenConntrackPreflightFails(t *testing.T) {
 	t.Setenv("FIREWALL_MUTATION", mutation)
 	const script = `#!/bin/sh
 case "$*" in
-  '-w --noflush --test') printf "Couldn't load match conntrack\n" >&2; exit 1 ;;
-  *) touch "$FIREWALL_MUTATION" ;;
+  '-w --noflush --test') if grep -q -- '--ctstate DNAT'; then printf "Couldn't load match conntrack\n" >&2; exit 1; fi ;;
+  *) if grep -q -- '--ctstate DNAT'; then touch "$FIREWALL_MUTATION"; fi ;;
 esac
 `
 	if err := os.WriteFile(restore, []byte(script), 0700); err != nil {
@@ -82,14 +84,90 @@ esac
 	f := &Firewall{Run: ExecRunner{}, IPTables: restore, Restore: restore}
 	for _, mode := range []model.InterceptMode{model.InterceptRedirect, model.InterceptTProxy} {
 		t.Run(string(mode), func(t *testing.T) {
-			err := f.Apply(t.Context(), testPlan(mode))
-			if err == nil || !strings.Contains(err.Error(), "Couldn't load match conntrack") {
-				t.Fatalf("Apply error = %v, want the conntrack preflight failure", err)
+			if err := f.Apply(t.Context(), testPlan(mode)); err != nil {
+				t.Fatalf("Apply error = %v, want the fallback without the DNAT match", err)
 			}
 			if _, err := os.Stat(mutation); !errors.Is(err, os.ErrNotExist) {
-				t.Fatalf("Apply modified the firewall after the preflight failed: %v", err)
+				t.Fatalf("Apply committed rules rejected by the preflight: %v", err)
 			}
 		})
+	}
+}
+
+// Without the conntrack match, interception must install as before, only
+// without the port-forward exemptions, and report why; they return once the
+// match loads. The match can fail in the preflight (missing extension) or
+// only at commit (legacy restore without the kernel module).
+func TestApplyWithoutConntrackKeepsInterception(t *testing.T) {
+	for _, tc := range []struct{ name, reject, class string }{
+		{"preflight", "-w --noflush --test", "no_conntrack_match"},
+		{"commit", "-w --noflush", "restore_failed"},
+	} {
+		for _, mode := range []model.InterceptMode{model.InterceptRedirect, model.InterceptTProxy} {
+			t.Run(tc.name+"/"+string(mode), func(t *testing.T) {
+				dir := t.TempDir()
+				committed := filepath.Join(dir, "committed")
+				t.Setenv("COMMITTED", committed)
+				t.Setenv("REJECT", tc.reject)
+				t.Setenv("CONNTRACK", filepath.Join(dir, "conntrack"))
+				restore := filepath.Join(dir, "iptables-restore")
+				script := `#!/bin/sh
+input=$(cat)
+if [ "$*" = "$REJECT" ] && [ ! -e "$CONNTRACK" ] && printf '%s' "$input" | grep -q -- '--ctstate DNAT'; then
+  if [ "$*" = '-w --noflush --test' ]; then
+    printf "iptables-restore v1.8.9 (legacy): Couldn't load match \140conntrack':No such file or directory\n" >&2
+  else
+    line=$(printf '%s\n' "$input" | awk '/--ctstate DNAT/ { found = 1 } found && $0 == "COMMIT" { print NR; exit }')
+    printf "iptables-restore: line %s failed\n" "$line" >&2
+  fi
+  exit 1
+fi
+[ "$*" = '-w --noflush' ] && printf '%s\n' "$input" > "$COMMITTED"
+exit 0
+`
+				if err := os.WriteFile(restore, []byte(script), 0700); err != nil {
+					t.Fatal(err)
+				}
+				iptables := filepath.Join(dir, "iptables")
+				if err := os.WriteFile(iptables, []byte("#!/bin/sh\nexit 0\n"), 0700); err != nil {
+					t.Fatal(err)
+				}
+				f := &Firewall{Run: ExecRunner{}, IPTables: iptables, Restore: restore}
+				if err := f.Apply(t.Context(), testPlan(mode)); err != nil {
+					t.Fatalf("interception failed without conntrack: %v", err)
+				}
+				rules, _ := os.ReadFile(committed)
+				if strings.Contains(string(rules), "--ctstate DNAT") || !strings.Contains(string(rules), "REDIRECT --to-ports 7901") {
+					t.Fatalf("committed rules = %s", rules)
+				}
+				if got := f.PortForwardFailure(); got != tc.class {
+					t.Fatalf("PortForwardFailure = %q, want %q", got, tc.class)
+				}
+				if err := os.WriteFile(filepath.Join(dir, "conntrack"), nil, 0600); err != nil {
+					t.Fatal(err)
+				}
+				if err := f.Apply(t.Context(), testPlan(mode)); err != nil {
+					t.Fatal(err)
+				}
+				rules, _ = os.ReadFile(committed)
+				if !strings.Contains(string(rules), "--ctstate DNAT") || f.PortForwardFailure() != "" {
+					t.Fatalf("exemptions did not return with conntrack: %q, %s", f.PortForwardFailure(), rules)
+				}
+			})
+		}
+	}
+}
+
+// A failure unrelated to conntrack is still reported and not hidden by the
+// fallback.
+func TestApplyFallbackDoesNotHideOtherFailures(t *testing.T) {
+	restore := filepath.Join(t.TempDir(), "iptables-restore")
+	if err := os.WriteFile(restore, []byte("#!/bin/sh\ncat >/dev/null\nprintf \"iptables-restore: line 4 failed\\n\" >&2\nexit 1\n"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	f := &Firewall{Run: ExecRunner{}, IPTables: restore, Restore: restore}
+	if err := f.Apply(t.Context(), testPlan(model.InterceptTProxy)); err == nil || f.PortForwardFailure() != "" {
+		t.Fatalf("Apply error = %v, port-forward failure = %q", err, f.PortForwardFailure())
 	}
 }
 

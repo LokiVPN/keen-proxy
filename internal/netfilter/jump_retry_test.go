@@ -15,14 +15,18 @@ type vanishingTarget struct {
 	*fakeRunner
 	cmd  string
 	left int
+	nft  bool // iptables-nft reports the absent chain differently
 }
 
 func (r *vanishingTarget) Run(ctx context.Context, stdin, name string, args ...string) error {
 	err := r.fakeRunner.Run(ctx, stdin, name, args...)
 	if name == r.cmd && slices.Contains(args, "-I") && args[len(args)-1] == ChainQUIC && r.left > 0 {
 		r.left--
-		return ExecRunner{}.Run(ctx, "", "sh", "-c",
-			"echo \"iptables v1.8.9 (legacy): Couldn't load target \\`KEENPROXY_QUIC':No such file or directory\" >&2; exit 2")
+		message := "echo \"iptables v1.8.9 (legacy): Couldn't load target \\`KEENPROXY_QUIC':No such file or directory\" >&2; exit 2"
+		if r.nft {
+			message = "echo \"iptables v1.8.9 (nf_tables): Chain 'KEENPROXY_QUIC' does not exist\" >&2; exit 2"
+		}
+		return ExecRunner{}.Run(ctx, "", "sh", "-c", message)
 	}
 	return err
 }
@@ -34,14 +38,17 @@ func TestApplyRetriesWhenJumpTargetDisappears(t *testing.T) {
 	for _, tc := range []struct {
 		name, cmd, family string
 		left              int
+		nft               bool
 	}{
-		{"ipv4 transient", "iptables", "", 1},
-		{"ipv4 persistent", "iptables", "", 2},
-		{"ipv6 transient", "ip6tables", "ipv6", 1},
-		{"ipv6 persistent", "ip6tables", "ipv6", 2},
+		{"ipv4 transient", "iptables", "", 1, false},
+		{"ipv4 persistent", "iptables", "", 2, false},
+		{"ipv6 transient", "ip6tables", "ipv6", 1, false},
+		{"ipv6 persistent", "ip6tables", "ipv6", 2, false},
+		{"ipv4 nft transient", "iptables", "", 1, true},
+		{"ipv4 nft persistent", "iptables", "", 2, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			r := &vanishingTarget{cmd: tc.cmd, left: tc.left, fakeRunner: &fakeRunner{
+			r := &vanishingTarget{cmd: tc.cmd, left: tc.left, nft: tc.nft, fakeRunner: &fakeRunner{
 				deleted: map[string]int{},
 				missing: map[string]bool{"filter/FORWARD/" + ChainQUIC: true},
 			}}

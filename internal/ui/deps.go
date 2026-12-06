@@ -87,6 +87,9 @@ type DiagnosticStatus struct {
 	TProxyModule, TProxyLoaded, TProxyAutoload bool
 	// Conflicts names enabled services that also intercept or route traffic.
 	Conflicts []string
+	// PortForwardFailure is the fixed failure class that keeps the IPv4
+	// port-forward and hairpin NAT exemptions off; empty when installed.
+	PortForwardFailure string
 }
 
 // DiagnosticProbe carries only the outcome of an allowlisted probe.

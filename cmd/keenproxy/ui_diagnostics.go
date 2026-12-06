@@ -34,7 +34,8 @@ func (d uiDeps) DiagnosticStatus(ctx context.Context) ui.DiagnosticStatus {
 		IPv6: st.IPv6, IPv6Reason: st.IPv6Reason, IPv6LAN: st.IPv6LAN, Conflicts: st.Conflicts,
 		IPv6Path: st.IPv6Detail.Path, IPv6Failure: st.IPv6Detail.Failure,
 		IPv6Block: st.IPv6Detail.Block, IPv6BlockFailure: st.IPv6Detail.BlockFailure,
-		TProxyModule: st.TProxyModule.Present, TProxyLoaded: st.TProxyModule.Loaded, TProxyAutoload: st.TProxyAutoload,
+		PortForwardFailure: st.PortForwardFailure,
+		TProxyModule:       st.TProxyModule.Present, TProxyLoaded: st.TProxyModule.Loaded, TProxyAutoload: st.TProxyAutoload,
 		Build: strings.Join(slices.DeleteFunc(info, func(part string) bool { return part == "" }), " · "),
 	}
 }
