@@ -2,6 +2,7 @@ package daemon
 
 import (
 	"context"
+	"slices"
 	"time"
 )
 
@@ -31,8 +32,15 @@ func (d *Daemon) runWatchdog(ctx context.Context) {
 	}
 }
 
+// checkFirewallEvent repairs rules after a firmware rebuild. A WAN
+// reconnect also rebuilds the tables, so a changed router address takes the
+// full refresh path instead of waiting for the next watchdog tick.
 func (d *Daemon) checkFirewallEvent(ctx context.Context) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
+	if !slices.Equal(d.readLocal4(), d.local4) {
+		d.watchLocked(ctx, "netfilter_hook")
+		return
+	}
 	d.checkFirewall(ctx, "netfilter_hook")
 }

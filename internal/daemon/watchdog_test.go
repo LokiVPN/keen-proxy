@@ -6,12 +6,14 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/ordo-systems/keen-proxy/internal/devices"
 	"log/slog"
 	"net"
 	"net/netip"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -34,6 +36,9 @@ type watchdogRunner struct {
 }
 
 func (r *watchdogRunner) Run(_ context.Context, input string, name string, args ...string) error {
+	if slices.Contains(args, "--test") {
+		return nil // the conntrack preflight changes nothing
+	}
 	if name == "iptables-restore" {
 		r.applyCalls++
 		r.restoreInput = input
@@ -440,5 +445,88 @@ func TestWatchdogRetriesClientRuleSetWrite(t *testing.T) {
 	d.watch(ctx)
 	if runner.applyCalls != 1 {
 		t.Fatal("reapplied firewall for unchanged neighbors")
+	}
+}
+
+// A new public router address must bypass interception, so hairpin NAT to a
+// port forward reaches the router's DNAT instead of the proxy.
+func TestWatchdogBypassesNewRouterAddress(t *testing.T) {
+	ctx := context.Background()
+	d, runner := eventDaemon(t, time.Hour)
+	d.opt.RuleSetDir = t.TempDir()
+	d.cfg.LAN.Interface = "lan0"
+	d.cfg.Networks = []model.Network{{Name: "LAN", CIDR: "192.168.7.0/24", Mode: model.ModeSplit}}
+	addrs := []devices.InterfaceAddrs{{netip.MustParsePrefix("192.168.7.1/24")}}
+	d.opt.Interfaces = func() []devices.InterfaceAddrs { return addrs }
+	runner.missing = false
+	d.watch(ctx)
+	if runner.applyCalls != 0 {
+		t.Fatalf("a LAN address alone changed the plan: %+v", runner)
+	}
+	addrs = append(addrs, devices.InterfaceAddrs{netip.MustParsePrefix("203.0.113.7/24")})
+	d.watch(ctx)
+	if runner.applyCalls != 1 || !strings.Contains(runner.restoreInput, "-A KEENPROXY_TCP -d 203.0.113.7/32 -j RETURN") {
+		t.Fatalf("new WAN address was not bypassed: %s", runner.restoreInput)
+	}
+	d.watch(ctx)
+	if runner.applyCalls != 1 {
+		t.Fatal("reapplied firewall for unchanged router addresses")
+	}
+}
+
+// A WAN reconnect rebuilds the firmware tables, so the NDM hook event must
+// install the new router address bypass without waiting for the watchdog.
+func TestFirewallEventBypassesNewRouterAddress(t *testing.T) {
+	d, runner := eventDaemon(t, time.Hour)
+	d.opt.RuleSetDir = t.TempDir()
+	d.cfg.LAN.Interface = "lan0"
+	d.cfg.Networks = []model.Network{{Name: "LAN", CIDR: "192.168.7.0/24", Mode: model.ModeSplit}}
+	addrs := []devices.InterfaceAddrs{{netip.MustParsePrefix("192.168.7.1/24")}, {netip.MustParsePrefix("203.0.113.7/32")}}
+	d.opt.Interfaces = func() []devices.InterfaceAddrs { return addrs }
+	runner.missing = false
+	d.checkFirewallEvent(context.Background())
+	if runner.applyCalls != 1 || !strings.Contains(runner.restoreInput, "-A KEENPROXY_TCP -d 203.0.113.7/32 -j RETURN") {
+		t.Fatalf("hook event did not bypass the new WAN address: %s", runner.restoreInput)
+	}
+	addrs = nil // a failed address dump keeps the previous bypass
+	d.checkFirewallEvent(context.Background())
+	if runner.applyCalls != 1 {
+		t.Fatal("a failed address dump changed the rules")
+	}
+}
+
+// noConntrack rejects any restore input that uses the DNAT conntrack match,
+// as legacy iptables does without the conntrack extension.
+type noConntrack struct{ *watchdogRunner }
+
+func (r noConntrack) Run(ctx context.Context, input, name string, args ...string) error {
+	if name == "iptables-restore" && strings.Contains(input, "--ctstate DNAT") {
+		return errors.New("iptables-restore v1.8.9 (legacy): Couldn't load match `conntrack':No such file or directory")
+	}
+	return r.watchdogRunner.Run(ctx, input, name, args...)
+}
+
+// Without the conntrack match interception still installs, and Status names
+// why the port-forward exemptions are off.
+func TestInterceptionWithoutConntrackMatch(t *testing.T) {
+	d, runner := eventDaemon(t, time.Hour)
+	d.opt.Firewall.Run = noConntrack{runner}
+	d.opt.RuleSetDir = t.TempDir()
+	d.cfg.LAN.Interface = "lan0"
+	d.cfg.Networks = []model.Network{{Name: "LAN", CIDR: "192.168.7.0/24", Mode: model.ModeSplit}}
+	out, err := d.compileLocked()
+	if err != nil {
+		t.Fatal(err)
+	}
+	d.setFirewallPlan(out.Plan)
+	runner.missing = false
+	if err := d.installFirewall(context.Background()); err != nil {
+		t.Fatalf("interception depends on conntrack: %v", err)
+	}
+	if !strings.Contains(runner.restoreInput, "REDIRECT --to-ports") || strings.Contains(runner.restoreInput, "--ctstate DNAT") {
+		t.Fatalf("installed rules = %s", runner.restoreInput)
+	}
+	if st := d.Status(context.Background()); !st.Firewall || st.PortForwardFailure != "no_conntrack_match" {
+		t.Fatalf("status firewall=%v port-forward failure=%q", st.Firewall, st.PortForwardFailure)
 	}
 }

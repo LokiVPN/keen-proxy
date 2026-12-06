@@ -45,6 +45,10 @@ type Input struct {
 	// Prefixes6 maps a masked network CIDR to the IPv6 prefixes of the router
 	// interface that holds that IPv4 network.
 	Prefixes6 map[netip.Prefix][]netip.Prefix
+	// Local4 lists the router's own IPv4 addresses outside the default
+	// bypass ranges, such as a public WAN address. Application interception
+	// bypasses them so hairpin NAT and router services keep their native path.
+	Local4 []netip.Addr
 	// RuleSetDir holds local rule-set files referenced by the generated configuration.
 	RuleSetDir string
 	// Subscriptions provides already validated node snapshots, keyed by source ID.
@@ -191,6 +195,9 @@ func Compile(in Input) (Output, error) {
 	}
 	for _, a := range conns.servers {
 		bypass = append(bypass, netip.PrefixFrom(a, a.BitLen()))
+	}
+	for _, a := range in.Local4 {
+		bypass = append(bypass, netip.PrefixFrom(a, 32))
 	}
 	var dnsBypass []netip.Addr
 	if len(c.DNS.BypassSources) > 0 {

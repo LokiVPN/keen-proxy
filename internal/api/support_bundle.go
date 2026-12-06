@@ -18,6 +18,7 @@ import (
 
 	"github.com/ordo-systems/keen-proxy/internal/daemon"
 	"github.com/ordo-systems/keen-proxy/internal/journal"
+	"github.com/ordo-systems/keen-proxy/internal/netfilter"
 )
 
 const bundleReadme = `KeenProxy diagnostic archive, format 1
@@ -170,7 +171,7 @@ func supportStatus(st daemon.Status, alias supportAlias) map[string]any {
 	for id, f := range st.Failover {
 		active[alias("connection", id)] = alias("connection", f.Active)
 	}
-	return map[string]any{
+	out := map[string]any{
 		"os": runtime.GOOS, "arch": runtime.GOARCH, "build": runningBuild,
 		"started": st.Started.UTC().Truncate(time.Second), "mode": known(st.Mode, "redirect", "tproxy"),
 		"firewall": st.Firewall, "firewall_restorations": st.Restored, "dns_listening": st.DNS != "",
@@ -179,4 +180,8 @@ func supportStatus(st daemon.Status, alias supportAlias) map[string]any {
 		"connection_health": health, "active_fallbacks": active,
 		"ipv6": supportIPv6(&st.IPv6Detail),
 	}
+	if netfilter.KnownFailureClass(st.PortForwardFailure) {
+		out["port_forward_failure"] = st.PortForwardFailure
+	}
+	return out
 }

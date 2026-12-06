@@ -54,6 +54,15 @@ type Plan struct {
 	Block6 *Block6
 	// v6 marks a plan narrowed to IPv6 by only.
 	v6 bool
+	// noPortForward omits the IPv4 port-forward exemptions, the only rules
+	// of the ordinary plan that need the conntrack match.
+	noPortForward bool
+}
+
+// portForwardRules reports whether the plan renders the IPv4 port-forward
+// exemptions (DNAT replies and forwarded UDP/443).
+func (p Plan) portForwardRules() bool {
+	return !p.v6 && !p.noPortForward && len(p.Sources) > 0
 }
 
 // only narrows the address lists to one family; IPv4 is the default view.
@@ -226,6 +235,11 @@ func (p Plan) renderPrerouting(b *strings.Builder) {
 			for _, e := range p.Excluded {
 				w("-A %s -s %s -j RETURN", ChainUDP, host(e))
 			}
+			if p.portForwardRules() {
+				// A reply from a LAN server to an IPv4 port forward must
+				// reach the router's reverse NAT, not the proxy.
+				w("-A %s -p udp -m conntrack --ctstate DNAT --ctdir REPLY -j RETURN", ChainUDP)
+			}
 			for _, s := range p.Sources {
 				w("-A %s %s -s %s -p udp -j TPROXY --on-port %d --on-ip %s --tproxy-mark %s",
 					ChainUDP, in, s, p.UDPPort, p.loopback(), mark)
@@ -294,6 +308,11 @@ func (p Plan) renderFilter(b *strings.Builder, recovery bool) {
 	}
 	for _, e := range p.Excluded {
 		w("-A %s -s %s -j RETURN", ChainQUIC, host(e))
+	}
+	if p.portForwardRules() {
+		// FORWARD sees the translated destination. Leave both directions of
+		// IPv4 port forwards, including hairpin NAT, to the router firewall.
+		w("-A %s -p udp --dport 443 -m conntrack --ctstate DNAT -j RETURN", ChainQUIC)
 	}
 	for _, s := range p.Sources {
 		w("-A %s %s -s %s -p udp -m udp --dport 443 -j REJECT --reject-with %s", ChainQUIC, in, s, p.portUnreachable())

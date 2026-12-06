@@ -80,7 +80,23 @@ func (d *Daemon) applyFirewall(ctx context.Context, verify bool) (*netfilter.Che
 		}
 	}
 	d.planOn, d.planPending, d.planGuard = true, false, nil
+	d.notePortForwardsLocked()
 	return after, nil
+}
+
+// notePortForwardsLocked logs when the IPv4 port-forward exemptions are
+// dropped because their rules cannot be loaded, and when they return.
+func (d *Daemon) notePortForwardsLocked() {
+	class := d.opt.Firewall.PortForwardFailure()
+	if class == d.portForwardNoted {
+		return
+	}
+	if class != "" {
+		d.log.Warn("IPv4 port-forward exemptions unavailable, interception continues without them", "reason", class)
+	} else {
+		d.log.Info("IPv4 port-forward exemptions installed")
+	}
+	d.portForwardNoted = class
 }
 
 // protectPreviousPlan uses the last known protected sources when a normal

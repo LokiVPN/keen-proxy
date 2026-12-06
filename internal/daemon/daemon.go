@@ -115,16 +115,19 @@ type Daemon struct {
 	planPending  bool            // installation failed after the plan and its dependencies were prepared
 	planGuard    *netfilter.Plan // desired protection until a replacement plan is verified
 	neighbors    map[string]netip.Addr
-	addrs6       addresses6 // IPv6 neighbors and LAN prefixes while IPv6 is intercepted
-	ipv6Probe    map[model.InterceptMode]netfilter.IPv6Probe
-	ipv6Noted    *journal.IPv6Status // last journaled IPv6 status
-	ipv6Failed   bool                // the IPv6 rule failure was logged
-	deviceNames  map[string]cachedDeviceName
-	started      time.Time
-	appliedAt    time.Time // latest successful application to the running core
-	restored     int       // number of watchdog firewall restorations
-	stats        *stats.Tracker
-	geo          geoState
+	local4       []netip.Addr // router-owned IPv4 addresses bypassed by interception
+	// portForwardNoted is the last logged port-forward failure class.
+	portForwardNoted string
+	addrs6           addresses6 // IPv6 neighbors and LAN prefixes while IPv6 is intercepted
+	ipv6Probe        map[model.InterceptMode]netfilter.IPv6Probe
+	ipv6Noted        *journal.IPv6Status // last journaled IPv6 status
+	ipv6Failed       bool                // the IPv6 rule failure was logged
+	deviceNames      map[string]cachedDeviceName
+	started          time.Time
+	appliedAt        time.Time // latest successful application to the running core
+	restored         int       // number of watchdog firewall restorations
+	stats            *stats.Tracker
+	geo              geoState
 
 	subscriptions subscriptionRuntime
 
@@ -810,6 +813,7 @@ func (d *Daemon) applyLocked(ctx context.Context, cfg *model.Config) error {
 	if d.startupBlocked != nil {
 		d.neighbors = d.readNeighbors(cfg)
 	}
+	d.local4 = d.readLocal4()
 	if d.startupBlocked != nil || prev == nil || prev.Intercept != cfg.Intercept || !slices.EqualFunc(prev.Networks, cfg.Networks, func(a, b model.Network) bool { return a.CIDR == b.CIDR }) {
 		d.addrs6 = d.readAddresses6(cfg)
 	}
@@ -1037,22 +1041,28 @@ func (d *Daemon) startDNS() error {
 func (d *Daemon) watch(ctx context.Context) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
+	d.watchLocked(ctx, "watchdog")
+}
+
+// watchLocked refreshes addresses, recompiling and reinstalling the plan
+// when they changed, and otherwise checks the firewall for trigger.
+func (d *Daemon) watchLocked(ctx context.Context, trigger string) {
 	d.checkRouteLocked()
 	if d.planGuard != nil {
 		// Repair the guard or the prepared plan before recompiling neighbors.
-		d.checkFirewall(ctx, "watchdog")
+		d.checkFirewall(ctx, trigger)
 		return
 	}
 	if ctx.Err() != nil || (!d.planOn && !d.planPending) {
 		return
 	}
-	n, a6 := d.readNeighbors(d.cfg), d.readAddresses6(d.cfg)
-	if d.neighborUpdatePending || !maps.Equal(n, d.neighbors) || !a6.equal(d.addrs6) {
-		previous, previous6 := d.neighbors, d.addrs6
-		d.neighbors, d.addrs6 = n, a6
+	n, a6, l4 := d.readNeighbors(d.cfg), d.readAddresses6(d.cfg), d.readLocal4()
+	if d.neighborUpdatePending || !maps.Equal(n, d.neighbors) || !a6.equal(d.addrs6) || !slices.Equal(l4, d.local4) {
+		previous, previous6, previous4 := d.neighbors, d.addrs6, d.local4
+		d.neighbors, d.addrs6, d.local4 = n, a6, l4
 		out, err := d.compileLocked()
 		if err != nil {
-			d.neighbors, d.addrs6 = previous, previous6
+			d.neighbors, d.addrs6, d.local4 = previous, previous6, previous4
 			d.neighborUpdatePending = true
 			d.log.Error("recompile", "err", err)
 			return
@@ -1063,6 +1073,9 @@ func (d *Daemon) watch(ctx context.Context) {
 		}
 		if changed := neighbors6Change(previous6.neighbors, a6.neighbors); len(changed) > 0 {
 			d.log.Info("IPv6 device addresses updated", "devices", changed)
+		}
+		if !slices.Equal(previous4, l4) {
+			d.log.Info("router IPv4 addresses updated", "addresses", l4)
 		}
 		// Client addresses live in watched rule-set files, so sing-box can
 		// pick up changes without restarting.
@@ -1079,7 +1092,7 @@ func (d *Daemon) watch(ctx context.Context) {
 			return
 		}
 	}
-	d.checkFirewall(ctx, "watchdog")
+	d.checkFirewall(ctx, trigger)
 }
 
 // applyCoreLocked activates compiled outbounds and restores runtime selections.
@@ -1105,7 +1118,7 @@ func (d *Daemon) runtimeCompileInputLocked(cfg *model.Config) compile.Input {
 	return compile.Input{
 		Config: cfg, Neighbors: d.neighbors, RuleSetDir: d.opt.RuleSetDir,
 		IPv6: state == IPv6On, IPv6TProxy: d.ipv6TProxy(cfg), BlockIPv6: d.blockIPv6(cfg),
-		Neighbors6: d.addrs6.neighbors, Prefixes6: d.addrs6.prefixes,
+		Neighbors6: d.addrs6.neighbors, Prefixes6: d.addrs6.prefixes, Local4: d.local4,
 		Subscriptions: d.subscriptionCompileInputLocked(),
 		ProviderRules: d.providerRulesLocked(),
 	}
@@ -1172,6 +1185,29 @@ func replaceFile(path string, data []byte, perm os.FileMode) error {
 		return err
 	}
 	return os.Rename(tmp, path)
+}
+
+// readLocal4 lists the router's IPv4 addresses outside the default bypass
+// ranges, such as a public WAN address, in a stable order. The watchdog
+// recompiles the plan when they change; LAN addresses never matter. A
+// failed address dump (no interfaces at all) keeps the previous list.
+func (d *Daemon) readLocal4() []netip.Addr {
+	interfaces := d.opt.Interfaces()
+	if len(interfaces) == 0 {
+		return d.local4
+	}
+	var out []netip.Addr
+	bypass := netfilter.DefaultBypass()
+	for _, addrs := range interfaces {
+		for _, p := range addrs {
+			a := p.Addr()
+			if a.Is4() && !slices.ContainsFunc(bypass, func(b netip.Prefix) bool { return b.Contains(a) }) && !slices.Contains(out, a) {
+				out = append(out, a)
+			}
+		}
+	}
+	slices.SortFunc(out, netip.Addr.Compare)
+	return out
 }
 
 // readNeighbors builds the MAC-to-IP snapshot for the configured LAN interface.
@@ -1253,6 +1289,10 @@ type Status struct {
 	TProxyAutoload bool                   `json:"tproxy_autoload"`
 	// Conflicts lists enabled OpenWrt services that also intercept or route traffic.
 	Conflicts []string `json:"conflicts,omitempty"`
+	// PortForwardFailure is the fixed failure class, usually a missing
+	// conntrack match, that keeps the IPv4 port-forward and hairpin NAT
+	// exemptions off while interception runs without them.
+	PortForwardFailure string `json:"port_forward_failure,omitempty"`
 }
 
 // Status snapshots runtime health under d.mu and checks active firewall entry jumps.
@@ -1296,6 +1336,7 @@ func (d *Daemon) Status(ctx context.Context) Status {
 	st.IPv6LAN = len(d.lanPrefixes6(d.cfg)) > 0
 	st.TProxyModule, st.TProxyAutoload = tproxyModuleState(), d.tproxyAutoload()
 	st.Conflicts = enabledConflicts("/etc/rc.d")
+	st.PortForwardFailure = d.opt.Firewall.PortForwardFailure()
 	st.GeoIP = d.geoInfoLocked()
 	st.ConnCountries = d.geo.conns
 	st.Failover, st.Health = d.failoverInfoLocked()

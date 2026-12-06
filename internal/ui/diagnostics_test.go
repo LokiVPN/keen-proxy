@@ -552,6 +552,17 @@ func TestDiagnosticsWarnsAboutConflictingServices(t *testing.T) {
 	}
 }
 
+func TestDiagnosticsShowsMissingPortForwardExemptions(t *testing.T) {
+	f := &diagnosticsFixture{state: DiagnosticStatus{Started: time.Now(), Core: true, Firewall: true, DNS: true, PortForwardFailure: "no_conntrack_match"}}
+	w := diagnosticRequest(diagnosticsHandler(f), http.MethodGet, "/diagnostics", "owner", nil)
+	assertContains(t, w.Body.String(), "Port forwards", "Not exempted", "reason code: no_conntrack_match")
+	f.state.PortForwardFailure = ""
+	w = diagnosticRequest(diagnosticsHandler(f), http.MethodGet, "/diagnostics", "owner", nil)
+	if strings.Contains(w.Body.String(), "Port forwards") {
+		t.Error("port-forward row shown while the exemptions are installed")
+	}
+}
+
 func (f *diagnosticsFixture) SetTProxyAutoload(_ context.Context, enabled bool) error {
 	f.state.TProxyAutoload = enabled
 	f.state.TProxyLoaded = f.state.TProxyLoaded || enabled
