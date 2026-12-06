@@ -463,6 +463,19 @@ signed-in KeeneticOS accounts. Page refusals show the sign-in screen with
 errors. The journal is available on loopback and in redacted form in the
 diagnostic ZIP.
 
+## Preset catalog { #preset-catalog }
+
+The bundled presets come from the stable releases of
+[keenproxy-presets](https://github.com/ordo-systems/keenproxy-presets).
+`python3 tools/update-presets.py` imports a newer stable release into the
+checkout after checking its published digests, `SHA256SUMS` and source lock;
+review and merge the import as a normal PR. `--check` changes nothing and fails
+when the pin in `internal/catalog/presets.version` is not the highest published
+stable release or the vendored catalog, source notes or licenses differ from it.
+**Tests and builds** runs the check on PRs that change `version.txt`, and the
+release asset job repeats it on the tagged source of a draft release. A repair of
+a published release keeps its original pin.
+
 ## Configuration schemas and rollback { #config-schema }
 
 New configurations are written with `schema_version: 5`, which adds

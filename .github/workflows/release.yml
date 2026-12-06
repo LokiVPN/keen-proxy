@@ -109,6 +109,13 @@ jobs:
             test "$status" -eq 1 || exit "$status"
             echo 'historical=false' >> "$GITHUB_OUTPUT"
           fi
+      - name: Check latest stable preset catalog for a new release
+        if: steps.contract.outputs.historical == 'false'
+        run: |
+          # Repairs of a published release keep its original catalog pin.
+          if [[ "$(gh release view "$RELEASE_TAG" --repo "$GH_REPO" --json isDraft --jq .isDraft)" == true ]]; then
+            python3 -I tools/update-presets.py --check
+          fi
       - name: Read pinned Go version
         id: go-version
         run: |

@@ -20,7 +20,17 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
+          # The first parent of the pull request merge commit is its base.
+          fetch-depth: ${{ github.event_name == 'pull_request' && 2 || 1 }}
           persist-credentials: false
+      - name: Check preset catalog freshness for version bumps
+        if: github.event_name == 'pull_request' && github.base_ref == 'master'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if [[ "$(cat version.txt)" != "$(git show HEAD^1:version.txt)" ]]; then
+            python3 -I tools/update-presets.py --check
+          fi
       - name: Read pinned Go version
         id: go-version
         run: |
