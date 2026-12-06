@@ -606,7 +606,7 @@ group_catalog_hint: "Снимите отметку, чтобы исключит�
 group_catalog_show: "Показать адреса"
 group_own_entries: "Свои адреса"
 group_entries: "Адреса"
-group_entries_hint: "По одному домену, IP-адресу или подсети в строке"
+group_entries_hint: "По одному домену, IP-адресу или подсети в строке; ru охватывает всю зону .ru"
 group_overlaps: "Пересечения"
 group_overlap_note: "Общие сайты с группой «%[2]s»: %[1]s, например %[3]s. Сработает «%[4]s»."
 group_copy: "Сделать своей копией"
