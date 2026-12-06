@@ -496,6 +496,21 @@ done
         self.assertEqual(self.config.with_name('config.v3.yaml').read_text(), newer)
         self.assertEqual(self.config.with_name('config.v1.yaml').read_text(), kept_1)
 
+    def test_rollback_from_schema_6_restores_the_schema_5_copy(self):
+        """0.15.2 reads schema 5 but rejects the top-level suffixes schema 6 allows."""
+        self.release('v1.3.0')
+        self.publish_latest('v1.3.0')
+        self.assertEqual(self.install().returncode, 0)
+        newer = 'schema_version: 6\ngroups:\n  - {name: Zone, target: direct, entries: [ru]}\n'
+        kept_5 = 'schema_version: 5\n# kept for 0.15.x\n'
+        self.config.write_text(newer)
+        self.config.with_name('config.v5.yaml').write_text(kept_5)
+        self.release('v0.15.2', dry_run='if grep -qx "schema_version: 6" "$3"; then exit 1; fi\nexit 0')
+        result = self.install('--version', 'v0.15.2')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.config.read_text(), kept_5)
+        self.assertEqual(self.config.with_name('config.v6.yaml').read_text(), newer)
+
     def test_rollback_from_schema_3_to_schema_1_skips_the_unreadable_copy(self):
         newer, kept_2, kept_1 = self.schema_3_configuration()
         self.release('v1.2.3', dry_run=SCHEMA_1_DRY_RUN)

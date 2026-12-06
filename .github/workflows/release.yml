@@ -113,9 +113,13 @@ jobs:
         if: steps.contract.outputs.historical == 'false'
         run: |
           # Repairs of a published release keep its original catalog pin.
-          if [[ "$(gh release view "$RELEASE_TAG" --repo "$GH_REPO" --json isDraft --jq .isDraft)" == true ]]; then
-            python3 -I tools/update-presets.py --check
-          fi
+          # A separate assignment lets a failed lookup stop the step under errexit.
+          draft=$(gh release view "$RELEASE_TAG" --repo "$GH_REPO" --json isDraft --jq .isDraft)
+          case "$draft" in
+            true) python3 -I tools/update-presets.py --check ;;
+            false) ;;
+            *) echo "unexpected isDraft value: $draft" >&2; exit 1 ;;
+          esac
       - name: Read pinned Go version
         id: go-version
         run: |
