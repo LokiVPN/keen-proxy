@@ -142,8 +142,8 @@ func manualWireGuard(f url.Values) (Draft, error) {
 	if err != nil || displayAddress(host, port) == "" {
 		return Draft{}, ManualField("endpoint")
 	}
-	wg.Address = splitWGList(f.Get("address"), func(r rune) bool { return r == ',' || unicode.IsSpace(r) })
-	if len(wg.Address) == 0 {
+	wg.Address, err = wgAddresses(splitWGList(f.Get("address"), func(r rune) bool { return r == ',' || unicode.IsSpace(r) }))
+	if err != nil || len(wg.Address) == 0 {
 		return Draft{}, ManualField("address")
 	}
 	wg.Peer.PresharedKey = strings.TrimSpace(f.Get("psk"))

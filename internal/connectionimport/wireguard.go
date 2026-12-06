@@ -3,6 +3,7 @@ package connectionimport
 import (
 	"errors"
 	"net"
+	"net/netip"
 	"regexp"
 	"strconv"
 	"strings"
@@ -128,7 +129,17 @@ func setWGField(wg *model.WireGuard, section, key, value string) error {
 	case "[interface]privatekey":
 		wg.PrivateKey = strings.Clone(value)
 	case "[interface]address":
-		wg.Address = append(wg.Address, splitWGList(value, func(r rune) bool { return r == ',' })...)
+		addresses, err := wgAddresses(splitWGList(value, func(r rune) bool { return r == ',' }))
+		if err != nil {
+			return err
+		}
+		wg.Address = append(wg.Address, addresses...)
+	case "[interface]listenport":
+		// A client export may name its local port. The userspace endpoint
+		// picks its own port, so the value is checked and not stored.
+		if n, err := strconv.ParseUint(value, 10, 16); err != nil || n == 0 {
+			return ErrInvalid
+		}
 	case "[interface]dns":
 		// Check every assignment in order. DNS remains profile metadata.
 		if awg.ValidateDNSMetadata(value) != nil {
@@ -162,6 +173,24 @@ func setWGField(wg *model.WireGuard, section, key, value string) error {
 		return knownWGOptions[key]
 	}
 	return nil
+}
+
+// wgAddresses gives a bare interface address, as many client exports write
+// it, a host prefix (/32 or /128). Explicit prefixes are kept unchanged.
+func wgAddresses(list []string) ([]string, error) {
+	out := make([]string, 0, len(list))
+	for _, item := range list {
+		if _, err := netip.ParsePrefix(item); err == nil {
+			out = append(out, item)
+			continue
+		}
+		addr, err := netip.ParseAddr(item)
+		if err != nil || addr.Zone() != "" {
+			return nil, ErrInvalid
+		}
+		out = append(out, netip.PrefixFrom(addr, addr.BitLen()).String())
+	}
+	return out, nil
 }
 
 func splitWGList(value string, separator func(rune) bool) []string {

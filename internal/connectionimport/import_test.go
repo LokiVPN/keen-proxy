@@ -68,6 +68,40 @@ func TestWireGuardAccumulatesRepeatedListAssignments(t *testing.T) {
 	}
 }
 
+// Common client exports write a bare interface address and a local
+// ListenPort. Both import; the address becomes a host prefix.
+func TestWireGuardCommonExports(t *testing.T) {
+	conf := strings.Replace(wireGuardConf, "10.1.0.2/32, 2001:db8:1::2/128", "10.1.0.2, 2001:db8:1::2, 10.2.0.0/24\nListenPort = 51820", 1)
+	drafts, err := Parse(strings.ReplaceAll(conf, "\n", "\r\n"), "client.conf")
+	if err != nil || len(drafts) != 1 {
+		t.Fatalf("common WireGuard export rejected: %v", err)
+	}
+	wg := drafts[0].Connection.WireGuard
+	if want := []string{"10.1.0.2/32", "2001:db8:1::2/128", "10.2.0.0/24"}; !reflect.DeepEqual(wg.Address, want) {
+		t.Fatalf("addresses = %v, want %v", wg.Address, want)
+	}
+	for _, bad := range []string{
+		strings.Replace(conf, "ListenPort = 51820", "ListenPort = 0", 1),
+		strings.Replace(conf, "ListenPort = 51820", "ListenPort = 65536", 1),
+		strings.Replace(conf, "10.1.0.2,", "10.1.0.300,", 1),
+		strings.Replace(conf, "10.1.0.2,", "fe80::1%eth0,", 1),
+	} {
+		if _, err := Parse(bad, "client.conf"); !errors.Is(err, ErrInvalid) {
+			t.Errorf("invalid export accepted or misreported: %v", err)
+		}
+	}
+	fields := url.Values{"protocol": {"wireguard"}, "privateKey": {wireGuardKey}, "peerKey": {wireGuardKey},
+		"endpoint": {"vpn.example.test:51820"}, "address": {"10.1.0.2 2001:db8::1"}}
+	d, err := Manual(fields)
+	if err != nil || !reflect.DeepEqual(d.Connection.WireGuard.Address, []string{"10.1.0.2/32", "2001:db8::1/128"}) {
+		t.Fatalf("manual bare addresses: %v", err)
+	}
+	fields.Set("address", "not-an-address")
+	if _, err := Manual(fields); !errors.Is(err, ManualField("address")) {
+		t.Fatalf("manual invalid address: %v", err)
+	}
+}
+
 func TestRejectWireGuardSettings(t *testing.T) {
 	for _, tt := range []struct{ line, option string }{
 		{"PostUp = secret-command", "PostUp"},
