@@ -505,7 +505,8 @@ file loads unchanged; before the first write it is copied byte for byte to
 `config.v3.yaml`, `config.v4.yaml` or `config.v5.yaml`, so installing an older
 release with the bootstrap restores a file that release reads, including after
 adding a `ru` entry, `intercept.ipv6: off` or `intercept.ipv6_block: off`.
-Releases 0.15.0 and 0.15.1 read schema 4, and 0.15.2 reads schema 5.
+Releases 0.15.0 and 0.15.1 read schema 4, 0.15.2 reads schema 5, and 0.16.0
+reads schema 6.
 
 - A schema 1 or 2 file loads; its groups move to the schema 3 layout in memory. A group
   that holds every entry of the catalog preset with its name or ID references
