@@ -13,22 +13,32 @@ commit, push the tag, create a draft GitHub Release for it, and dispatch
 gh workflow run release.yml --repo LokiVPN/keen-proxy --ref vX.Y.Z -f tag=vX.Y.Z
 ```
 
-The workflow runs CI on the tagged source and then runs both memory gates in
-the asset job before the full and lite builds. Verify the finished run and the
-complete checksummed assets before publishing the draft as latest. The version PR and
-the asset job for a draft check that the bundled preset catalog is the latest
-stable release; merge the catalog import from `tools/update-presets.py` first if
-the check fails ([preset catalog](docs/en/development.md#preset-catalog)). The bootstrap
-reads the version from the latest published LokiVPN release's `BUILD_INFO.txt`.
-The panel also fetches published releases from LokiVPN.
+The workflow runs these jobs in order:
 
-The asset job builds with read-only permissions and hands its payload to a
-separate publish job. That job runs no build code: it checks `SHA256SUMS`,
-compares files already attached to the release byte for byte, and for a draft
-then attests build provenance for every file in `SHA256SUMS`, including the
-SPDX SBOM `keenproxy.spdx.json`, before it attaches the missing files. A repair
-of a published release attaches missing files without new attestations
-([verify release provenance](docs/en/getting-started.md#verify-release-provenance)).
+1. **checks** runs CI on the tagged source.
+2. **Resolve release** checks the tag format, that the workflow ref is that tag,
+   and that a GitHub Release exists for it, and records whether the release is
+   a draft. A failed or unexpected lookup stops the run before expensive work.
+   It holds Contents write only because listing a draft release needs it.
+3. **assets** builds with read-only permissions. It checks `version.txt`
+   against the tag and the checked-out commit against the dispatched one. For a
+   draft it checks that the bundled preset catalog is the latest stable release;
+   merge the catalog import from `tools/update-presets.py` first if the check
+   fails ([preset catalog](docs/en/development.md#preset-catalog)), as the
+   version PR checks too. It then runs both memory gates, builds the full and
+   lite router binaries, packages them with the SPDX SBOM `keenproxy.spdx.json`
+   and `SHA256SUMS`, and hands the exact payload to the next job as an artifact.
+4. **publish** runs no build code. It checks `SHA256SUMS` and compares files
+   already attached to the release byte for byte. For a draft it then attests
+   build provenance for every file in `SHA256SUMS` before it attaches the
+   missing files. A repair of a published release attaches missing files
+   without new attestations
+   ([verify release provenance](docs/en/getting-started.md#verify-release-provenance)).
+
+Verify the finished run, the complete checksummed assets and the provenance of
+at least one binary before publishing the draft as latest. The bootstrap reads
+the version from the latest published LokiVPN release's `BUILD_INFO.txt`. The
+panel also fetches published releases from LokiVPN.
 
 ## Upstream Release Please process
 
@@ -53,7 +63,7 @@ Use the Git tag as the release identity and derive build versions from it; any t
 
 - Register a private [GitHub App](https://docs.github.com/en/apps/creating-github-apps/registering-a-github-app/registering-a-github-app) owned by the repository's organization. Disable its webhook, grant repository write access to Contents, Issues, and Pull requests, and install it only on this repository.
 - Create an environment named `release` and allow deployments only from the `main` branch. Store the App's client ID as the environment variable `RELEASE_APP_CLIENT_ID` and its private key as the environment secret `RELEASE_APP_PRIVATE_KEY`. See [GitHub App authentication in Actions](https://docs.github.com/en/apps/creating-github-apps/authenticating-with-a-github-app/making-authenticated-api-requests-with-a-github-app-in-a-github-actions-workflow).
-- The version job issues a short-lived token restricted to this repository. The built-in `GITHUB_TOKEN` keeps read permissions by default. The separate asset job requests Contents write to attach files to the release. The app needs access to the Release Please branch and release tags under the repository rules. Keep required reviews and CI in place for `main`.
+- The version job issues a short-lived token restricted to this repository. The built-in `GITHUB_TOKEN` keeps read permissions by default. The asset job builds with read-only permissions; the separate publish job requests Contents write to attach files and, for a draft, ID token and attestation write to sign build provenance. The app needs access to the Release Please branch and release tags under the repository rules. Keep required reviews and CI in place for `main`.
 - After merging a change to release authentication, verify a fresh Release run on `main`. Rerunning an older run uses its original workflow revision. For asset recovery with a supplied tag, the workflow skips the App token step.
 - `version.txt` and `.release-please-manifest.json` start at the development baseline `0.1.0`; this does not assert that `v0.1.0` has been published. The initial commit is the bootstrap boundary. The first releasable changes determine the next version; if the first public release must be `0.1.0`, use a reviewed commit with a `Release-As: 0.1.0` footer before merging its release PR.
 - Release PRs update `version.txt`, the manifest, `CHANGELOG.md` together. `BUILD_INFO.txt` records the tag, source commit, toolchains, and protocol build tags; the running release and build appear in the panel footer, **Diagnostics → Build details**, and the diagnostic ZIP's `status.json`.
