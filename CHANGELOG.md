@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+## 0.16.1
+
+This release names the failed Apply step in the panel and the diagnostic ZIP, detects storage damage through unreadable journal records and installed-file SHA256 checks, counts system resolver timeouts, and resumes journal persistence after storage failures. Configuration schema 6 is unchanged. [0.16.1 release notes](docs/en/releases/0.16.1.md)
+
 - Name the failed Apply step. Audit records of failed Apply carry `apply_phase` (`memory_limit`, `compile`, `rule_sets`, `core`, `dns`, `route`, `firewall` or `subscriptions`), the diagnostic ZIP keeps it, and pages that report **Could not save…** add the step, such as **Failed step: writing rule sets to storage.** [Diagnostic ZIP](docs/en/troubleshooting.md#download-the-diagnostic-zip)
 - Keep subscription events in the diagnostic ZIP, such as **Subscription refresh failed** and **Subscription nodes unavailable**, with their failure class and without free-form text, instead of reducing them to **Other audit event**.
 - Detect storage damage. KeenProxy counts unreadable journal records at load and export (`corrupt_records` in `status.json`); the installer records the SHA256 of `bin/keenproxy` and `S99keenproxy`, verifies the installed files and restores the previous release on a mismatch; KeenProxy rechecks them (`install_integrity`), and `S99keenproxy status` warns about changed files. **Diagnostics → Storage** shows both checks. [Storage damage](docs/en/troubleshooting.md#storage-damage)
