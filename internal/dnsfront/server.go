@@ -37,6 +37,9 @@ type Config struct {
 	DirectFallback   bool
 	Route            string
 	OnRoute          func(string)
+	// OnSystemResolver reports each exchange with the system resolver
+	// (Fallback or Local): err is nil when it answered.
+	OnSystemResolver func(err error)
 	OnBlock          func(name, client, source string)
 	Observe          func(name string, response *dns.Msg)
 	Listen           string
@@ -288,6 +291,7 @@ func (s *Server) ResolveRaw(ctx context.Context, req *dns.Msg) *dns.Msg {
 	}
 	if s.cfg.Fallback != "" {
 		resp, err := s.exchange(ctx, model.Upstream{Kind: model.UpstreamUDP, Host: hostOf(s.cfg.Fallback), Port: portOf(s.cfg.Fallback)}, req)
+		s.reportSystemResolver(ctx, err)
 		if err == nil {
 			if s.cfg.OnRoute != nil {
 				s.cfg.OnRoute("system-fallback")
@@ -341,11 +345,21 @@ func (s *Server) isLocal(name string) bool {
 func (s *Server) resolveLocal(ctx context.Context, req *dns.Msg) *dns.Msg {
 	local := model.Upstream{Kind: model.UpstreamUDP, Host: hostOf(s.cfg.Local), Port: portOf(s.cfg.Local)}
 	resp, err := s.exchangeTransport(ctx, local, req, true)
+	s.reportSystemResolver(ctx, err)
 	if err != nil {
 		s.cfg.Log.Warn("system resolver did not answer a local name", "addr", s.cfg.Local, "err", err)
 		return reply(req, dns.RcodeServerFailure)
 	}
 	return resp
+}
+
+// reportSystemResolver counts an exchange with the system resolver. A
+// request canceled by its client or by server shutdown is not a resolver
+// failure and is not reported.
+func (s *Server) reportSystemResolver(ctx context.Context, err error) {
+	if s.cfg.OnSystemResolver != nil && ctx.Err() == nil {
+		s.cfg.OnSystemResolver(err)
+	}
 }
 
 func (s *Server) exchange(ctx context.Context, u model.Upstream, req *dns.Msg) (*dns.Msg, error) {

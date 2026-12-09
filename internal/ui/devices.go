@@ -181,6 +181,7 @@ func (p pages) applyDevices(w http.ResponseWriter, r *http.Request, cfg *model.C
 		if validationErr != nil && current.Clone().Validate() == nil {
 			detail = validationErr.Error()
 		}
+		r = withApplyFailure(r, err)
 		p.renderDevices(w, r, http.StatusUnprocessableEntity, current, draft, "devices_apply_error", detail)
 	}
 }

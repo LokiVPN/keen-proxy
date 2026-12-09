@@ -13,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/ordo-systems/keen-proxy/internal/daemon"
 	"github.com/ordo-systems/keen-proxy/internal/journal"
 	"github.com/ordo-systems/keen-proxy/internal/model"
 )
@@ -109,9 +110,15 @@ func TestSupportBundleIncludesRetainedHistoryWithoutPrivateValues(t *testing.T) 
 			Build struct {
 				Arch string `json:"arch"`
 			} `json:"build"`
+			CorruptRecords *int                        `json:"corrupt_records"`
+			SystemResolver *daemon.SystemResolverStats `json:"system_resolver"`
+			Integrity      *struct{}                   `json:"install_integrity"`
 		}
 		if err := json.Unmarshal([]byte(files["status.json"]), &status); err != nil || status.Build.Arch != runtime.GOARCH {
 			t.Errorf("archive missing build identity: %s", files["status.json"])
+		}
+		if status.CorruptRecords == nil || *status.CorruptRecords != 0 || status.SystemResolver == nil || status.Integrity == nil {
+			t.Errorf("archive missing storage and resolver health: %s", files["status.json"])
 		}
 		for name, data := range files {
 			for _, secret := range []string{"private", "retired-password", "192.168.7.42", "192.168.37.53", "aa:bb:cc:dd:ee:ff", "203.0.113.9", "vless://", "example.net"} {

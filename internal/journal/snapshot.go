@@ -2,6 +2,7 @@ package journal
 
 import (
 	"bufio"
+	"bytes"
 	"encoding/json"
 	"errors"
 	"io"
@@ -66,13 +67,18 @@ func (j *Journal) Visit(emit func(Entry) error) error {
 	}
 	defer closeSnapshots(files)
 
+	corrupt := 0
 	for _, f := range files {
-		err := visitEntries(io.NewSectionReader(f.File, 0, f.size), func(e Entry) error {
+		bad, err := visitEntries(io.NewSectionReader(f.File, 0, f.size), func(e Entry) error {
 			return mergeJournalEntry(&ring, e, f.storage, emit)
 		})
 		if err != nil {
 			return err
 		}
+		corrupt += bad
+	}
+	if files != nil {
+		j.corrupt.Store(int64(corrupt))
 	}
 	for _, e := range ring {
 		if err := emit(e); err != nil {
@@ -109,43 +115,48 @@ func mergeJournalEntry(pending *[]Entry, disk Entry, storage entryStorage, emit 
 }
 
 // visitEntries ignores malformed or oversized records and keeps reading later
-// entries. A filesystem error still stops the export.
-func visitEntries(input io.Reader, emit func(Entry) error) error {
+// entries, returning how many non-blank lines it skipped. A filesystem error
+// still stops the export.
+func visitEntries(input io.Reader, emit func(Entry) error) (int, error) {
 	reader := bufio.NewReaderSize(input, 64<<10)
+	corrupt := 0
 	for {
-		raw, err := readJournalLine(reader)
+		raw, oversized, err := readJournalLine(reader)
 		if err != nil && err != io.EOF {
-			return err
+			return corrupt, err
 		}
 		var e Entry
 		if len(raw) > 0 && json.Unmarshal(raw, &e) == nil {
 			if err := emit(e); err != nil {
-				return err
+				return corrupt, err
 			}
+		} else if oversized || len(bytes.TrimSpace(raw)) > 0 {
+			corrupt++
 		}
 		if err == io.EOF {
-			return nil
+			return corrupt, nil
 		}
 	}
 }
 
 // readJournalLine drains oversized lines while bounding memory use. Typical
 // records fit the reader buffer and do not need a separate allocation.
-func readJournalLine(reader *bufio.Reader) ([]byte, error) {
+// An oversized line returns no bytes and oversized set.
+func readJournalLine(reader *bufio.Reader) (raw []byte, oversized bool, err error) {
 	const maxRecord = 1 << 20
 	part, err := reader.ReadSlice('\n')
 	if err != bufio.ErrBufferFull {
-		return part, err
+		return part, false, err
 	}
-	raw := slices.Clone(part)
+	raw = slices.Clone(part)
 	for err == bufio.ErrBufferFull {
 		part, err = reader.ReadSlice('\n')
 		if len(raw)+len(part) > maxRecord {
-			raw = nil
+			raw, oversized = nil, true
 		}
-		if raw != nil {
+		if !oversized {
 			raw = append(raw, part...)
 		}
 	}
-	return raw, err
+	return raw, oversized, err
 }

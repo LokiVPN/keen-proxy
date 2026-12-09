@@ -40,6 +40,9 @@ func supportEntry(kind journal.Kind, e journal.Entry, alias supportAlias) journa
 			"Switch to fallback", "No working connection", "Return to primary", "Return to higher priority",
 			daemon.IPv6AuditAction, daemon.TProxyAutoloadAction, daemon.RouteRestoredAction)
 		if safe.Action == "" {
+			safe.Action = known(e.Action, subscriptionAuditActions...)
+		}
+		if safe.Action == "" {
 			safe.Action = "Other audit event"
 		}
 		safe.Result = known(e.Result, "ok", "info", "warn", "error")
@@ -47,6 +50,7 @@ func supportEntry(kind journal.Kind, e journal.Entry, alias supportAlias) journa
 		safe.Details = failureClass(e.Details)
 		safe.Firewall = supportFirewall(e)
 		safe.FirewallApply = supportFirewallApply(e)
+		safe.ApplyPhase = known(e.ApplyPhase, daemon.ApplyPhases...)
 		switch safe.Action {
 		case daemon.IPv6AuditAction:
 			safe.IPv6 = supportIPv6(e.IPv6)
@@ -63,6 +67,18 @@ func supportEntry(kind journal.Kind, e journal.Entry, alias supportAlias) journa
 		safe.Message = systemEvent(e.Message)
 	}
 	return safe
+}
+
+// subscriptionAuditActions are fixed subscription and provider actions. Their
+// details can quote provider responses, so only failureClass keeps a cause.
+var subscriptionAuditActions = []string{
+	"Subscription refreshed", "Subscription refresh failed", "Subscription nodes unavailable",
+	"Subscription node selected", "Subscription reserve in use", "Subscription selection blocked",
+	"Subscription selection not saved", "Subscription rollback failed", "Subscription snapshot rejected",
+	"Subscription snapshots unavailable", "Subscription snapshots could not be pruned",
+	"Subscription probe report sent", "Subscription probe report failed",
+	"Subscription probe report skipped", "Subscription probe report refresh failed",
+	"Provider rules not updated",
 }
 
 // supportIPv6 keeps only the fixed labels of an IPv6 status. Journal

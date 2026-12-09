@@ -175,7 +175,7 @@ func (p pages) setupEnable(w http.ResponseWriter, r *http.Request) {
 	case errors.As(err, &unsaved):
 		p.renderSetup(w, r, http.StatusInternalServerError, p.deps.Config(), setupPage{Warning: text["apply_not_saved"]})
 	case err != nil:
-		p.renderSetup(w, r, http.StatusUnprocessableEntity, p.deps.Config(), setupPage{Error: text["setup_apply_error"]})
+		p.renderSetup(w, r, http.StatusUnprocessableEntity, p.deps.Config(), setupPage{Error: strings.TrimSpace(text["setup_apply_error"] + " " + applyFailureNote(withApplyFailure(r, err), text))})
 	default:
 		next := "/"
 		if flow.path != setupPath {

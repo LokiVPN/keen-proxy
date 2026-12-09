@@ -63,7 +63,7 @@ func (p pages) groupNewCatalogPost(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	cfg.AssignGroupIDs()
-	p.applyGroups(w, r, cfg, "/routing", func(status int, current *model.Config, key string) {
+	p.applyGroups(w, r, cfg, "/routing", func(r *http.Request, status int, current *model.Config, key string) {
 		p.renderGroupNew(w, r, status, current, draft, key)
 	})
 }
@@ -95,7 +95,7 @@ func (p pages) groupNewOwnPost(w http.ResponseWriter, r *http.Request) {
 	cfg.Groups = append(cfg.Groups, model.Group{Name: draft.Name, Target: draft.Target, Entries: draft.Entries.Entries})
 	cfg.AssignGroupIDs()
 	id := cfg.Groups[len(cfg.Groups)-1].ID
-	p.applyGroups(w, r, cfg, groupsPath+"/"+id, func(status int, current *model.Config, key string) {
+	p.applyGroups(w, r, cfg, groupsPath+"/"+id, func(r *http.Request, status int, current *model.Config, key string) {
 		p.renderGroupNew(w, r, status, current, draft, key)
 	})
 }
@@ -146,7 +146,7 @@ func (p pages) groupPost(w http.ResponseWriter, r *http.Request) {
 	if preset, found := catalog.Find(g.Preset); found {
 		g.DisabledEntries = excludedPresetEntries(preset, draft.Kept, g.DisabledEntries)
 	}
-	p.applyGroups(w, r, cfg, groupsPath+"/"+id, func(status int, current *model.Config, key string) {
+	p.applyGroups(w, r, cfg, groupsPath+"/"+id, func(r *http.Request, status int, current *model.Config, key string) {
 		p.renderGroup(w, r, status, current, id, draft, key)
 	})
 }
@@ -171,7 +171,7 @@ func (p pages) groupCopyPost(w http.ResponseWriter, r *http.Request) {
 		entries = append(entries, entry)
 	}
 	g.Preset, g.Entries, g.DisabledEntries = "", entries, nil
-	p.applyGroups(w, r, cfg, groupsPath+"/"+id, func(status int, current *model.Config, key string) {
+	p.applyGroups(w, r, cfg, groupsPath+"/"+id, func(r *http.Request, status int, current *model.Config, key string) {
 		p.renderGroup(w, r, status, current, id, nil, key)
 	})
 }
@@ -183,7 +183,7 @@ func (p pages) groupDeletePost(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	cfg.Groups = slices.Delete(cfg.Groups, i, i+1)
-	p.applyGroups(w, r, cfg, "/routing", func(status int, current *model.Config, key string) {
+	p.applyGroups(w, r, cfg, "/routing", func(r *http.Request, status int, current *model.Config, key string) {
 		p.renderGroup(w, r, status, current, id, nil, key)
 	})
 }
@@ -251,8 +251,9 @@ func (p pages) groupEditForm(w http.ResponseWriter, r *http.Request, id string) 
 }
 
 // applyGroups applies cfg and redirects to next, or reports the failure
-// through failed with the current configuration.
-func (p pages) applyGroups(w http.ResponseWriter, r *http.Request, cfg *model.Config, next string, failed func(int, *model.Config, string)) {
+// through failed with the current configuration and the request that
+// carries the failed Apply phase.
+func (p pages) applyGroups(w http.ResponseWriter, r *http.Request, cfg *model.Config, next string, failed func(*http.Request, int, *model.Config, string)) {
 	ctx, cancel := context.WithTimeout(r.Context(), time.Minute)
 	defer cancel()
 	revision := r.PostForm.Get("rev")
@@ -265,10 +266,11 @@ func (p pages) applyGroups(w http.ResponseWriter, r *http.Request, cfg *model.Co
 	var unsaved *model.AppliedUnsavedError
 	switch {
 	case errors.As(err, &unsaved):
-		failed(http.StatusInternalServerError, current, "apply_not_saved")
+		failed(r, http.StatusInternalServerError, current, "apply_not_saved")
 	case errors.Is(err, model.ErrConfigChanged), Revision(current) != revision:
-		failed(http.StatusConflict, current, "revision_changed")
+		failed(r, http.StatusConflict, current, "revision_changed")
 	default:
-		failed(http.StatusUnprocessableEntity, current, "routing_apply_error")
+		r = withApplyFailure(r, err)
+		failed(r, http.StatusUnprocessableEntity, current, "routing_apply_error")
 	}
 }

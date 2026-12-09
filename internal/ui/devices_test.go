@@ -4,6 +4,8 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"net/netip"
@@ -75,6 +77,29 @@ func TestDevicesSavePinsInheritedModesAndPreservesClientFields(t *testing.T) {
 	if reloaded.Has("new") || len(reloaded["split"]) != 2 || !slices.Contains(reloaded["split"], deviceHomeMAC) ||
 		!slices.Contains(reloaded["split"], deviceTVMAC) || reloaded.Get("full") != deviceFullMAC {
 		t.Fatalf("persisted switches: %v", reloaded)
+	}
+}
+
+// A runtime failure names its step, not its private error text.
+func TestDevicesApplyFailureNamesTheFailedStep(t *testing.T) {
+	f := newDevicesFixture(t)
+	h := New(f, setupTestOptions(RoleManage))
+	form := readDevicesForm(t, setupRequest(h, "/devices", nil).Body.String())
+	form.Add("split", deviceTVMAC)
+	f.applyErr = fmt.Errorf("apply: %w", phasedError{phase: "rule_sets"})
+	w := setupRequest(h, "/devices", form)
+	if w.Code != http.StatusUnprocessableEntity {
+		t.Fatalf("Save = HTTP %d, want 422", w.Code)
+	}
+	body := w.Body.String()
+	assertContains(t, body, "Could not save the device settings. Failed step: writing rule sets to storage.")
+	if strings.Contains(body, "private.srs") {
+		t.Fatal("device page shows the raw Apply error")
+	}
+	f.applyErr = errors.New("unlabeled failure")
+	body = setupRequest(h, "/devices", form).Body.String()
+	if !strings.Contains(body, "Could not save the device settings.") || strings.Contains(body, "Failed step") {
+		t.Fatal("an unlabeled failure must keep the fixed message")
 	}
 }
 
@@ -586,6 +611,7 @@ type devicesFixture struct {
 	cfg        *model.Config
 	discovered []DiscoveredDevice
 	applies    int
+	applyErr   error
 }
 
 func newDevicesFixture(t *testing.T) *devicesFixture {
@@ -622,9 +648,18 @@ func (f *devicesFixture) Apply(_ context.Context, cfg *model.Config, rev string)
 	if err := cfg.Validate(); err != nil {
 		return err
 	}
+	if f.applyErr != nil {
+		return f.applyErr
+	}
 	f.cfg = cfg.Clone()
 	return nil
 }
+
+// phasedError stands for a daemon Apply failure labeled with its phase.
+type phasedError struct{ phase string }
+
+func (e phasedError) Error() string      { return "open /opt/var/private.srs: input/output error" }
+func (e phasedError) ApplyPhase() string { return e.phase }
 
 // readDevicesForm takes the values a native Save submits, including only
 // checked checkboxes and controls outside a disabled fieldset.

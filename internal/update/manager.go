@@ -84,6 +84,7 @@ type Manager struct {
 	rollbackReady       string
 	checked             time.Time
 	checkFailed         bool
+	integrity           integrityCache
 }
 
 func (m *Manager) installed() installState {

@@ -1,6 +1,7 @@
 """Exercise release installation without network or a live router."""
 import hashlib
 import os
+import shutil
 from pathlib import Path
 import subprocess
 import tempfile
@@ -164,6 +165,16 @@ esac''')
         recorded = (self.prefix / 'url-invocations').read_text().splitlines()
         self.assertEqual(recorded, [f'queried -config {self.config}'] * count)
 
+    def assert_release_record(self, fields):
+        """Check the record's fields and that its hashes match the installed files."""
+        lines = self.release_record.read_text().splitlines(keepends=True)
+        self.assertEqual(''.join(line for line in lines if not line.startswith('sha256:')), fields)
+        hashes = dict(line.split() for line in lines if line.startswith('sha256:'))
+        self.assertEqual(len(hashes), 2, hashes)
+        for key, digest in hashes.items():
+            installed = self.prefix / key.removeprefix('sha256:')
+            self.assertEqual(hashlib.sha256(installed.read_bytes()).hexdigest(), digest, key)
+
 
 class BootstrapPrivilegeTest(unittest.TestCase):
     def test_system_prefix_requires_verified_root(self):
@@ -218,8 +229,7 @@ class BootstrapTest(BootstrapFixture):
         return self.prefix / 'share/keenproxy/release'
 
     def assert_release(self, current, previous='', variant='full'):
-        self.assertEqual(self.release_record.read_text(),
-                         f'current {current}\nprevious {previous}\nvariant {variant}\n')
+        self.assert_release_record(f'current {current}\nprevious {previous}\nvariant {variant}\n')
         self.assertEqual(self.release_record.stat().st_mode & 0o777, 0o600)
 
     def test_uninstall_stops_service_and_preserves_settings_without_network(self):
@@ -525,6 +535,26 @@ exit 4
         self.assertNotEqual(result.returncode, 0)
         self.assertNotIn('Access URL:', result.stdout)
         self.assertEqual((self.prefix / 'url-invocations').read_text(), before)
+        self.assertEqual(self.binary.read_bytes(), first.read_bytes())
+        self.assert_release('v1.2.3')
+        self.assertTrue((self.prefix / 'running').exists())
+
+    def test_installed_file_with_other_bytes_restores_previous_release(self):
+        first = self.release('v1.2.3')
+        self.assertEqual(self.install().returncode, 0)
+        self.release('v1.2.4')
+        # Storage that returns other bytes than were written: the installed
+        # binary reads differently from the verified staged copy.
+        self.command('sha256sum', f'''
+case "$1" in
+    {self.binary}) echo "0000000000000000000000000000000000000000000000000000000000000000  $1" ;;
+    *) exec {shutil.which("sha256sum")} "$@" ;;
+esac
+''')
+        result = self.install('--version', 'v1.2.4')
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn('installed files do not match their SHA256; check the storage device', result.stderr)
+        (self.commands / 'sha256sum').unlink()
         self.assertEqual(self.binary.read_bytes(), first.read_bytes())
         self.assert_release('v1.2.3')
         self.assertTrue((self.prefix / 'running').exists())

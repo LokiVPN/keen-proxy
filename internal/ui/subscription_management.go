@@ -126,6 +126,7 @@ func (p pages) subscriptionRemove(w http.ResponseWriter, r *http.Request) {
 	case errors.Is(err, model.ErrConfigChanged), Revision(current) != rev:
 		p.renderConnections(w, r, http.StatusConflict, current, nil, "revision_changed")
 	default:
+		r = withApplyFailure(r, err)
 		p.renderConnections(w, r, http.StatusUnprocessableEntity, current, nil, "overview_apply_error")
 	}
 }

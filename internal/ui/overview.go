@@ -124,6 +124,7 @@ func (p pages) applyOverview(w http.ResponseWriter, r *http.Request, cfg *model.
 	case errors.As(err, &unsaved):
 		p.renderOverview(w, r, http.StatusInternalServerError, p.deps.Config(), "apply_not_saved")
 	case err != nil:
+		r = withApplyFailure(r, err)
 		p.renderOverview(w, r, http.StatusUnprocessableEntity, p.deps.Config(), "overview_apply_error")
 	default:
 		redirectWithFlash(w, r, "/", "flash_saved")

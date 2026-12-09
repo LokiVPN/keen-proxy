@@ -16,6 +16,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -56,6 +57,8 @@ type Entry struct {
 
 	FirewallApply *FirewallApplyDiagnostic `json:"firewall_apply,omitempty"`
 	IPv6          *IPv6Status              `json:"ipv6,omitempty"`
+	// ApplyPhase is the fixed label of the failed Apply step (daemon.ApplyPhases).
+	ApplyPhase string `json:"apply_phase,omitempty"`
 
 	// System.
 	Level   string `json:"level,omitempty"`  // INFO, WARN, ERROR
@@ -162,6 +165,19 @@ type Journal struct {
 	retryAt time.Time // Nonzero while persistence is degraded.
 	diskID  uint64    // Highest known persisted ID, including any retained backup.
 	rescan  bool      // Reconcile restored history before appending.
+	// corrupt counts unreadable records found by the latest complete read
+	// of the retained files (startup, recovery rescan or export).
+	corrupt atomic.Int64
+}
+
+// CorruptRecords reports how many retained records could not be read at the
+// latest complete read. Records damaged after they were written usually mean
+// failing storage.
+func (j *Journal) CorruptRecords() int {
+	if j == nil {
+		return 0
+	}
+	return int(j.corrupt.Load())
 }
 
 // New creates a journal and restores persisted history when a file is configured.
@@ -183,7 +199,7 @@ func New(opt Options) *Journal {
 // scanHistory checks both files for the ID high-water mark. Only startup loads
 // their records into the live ring; recovery must not reuse live IDs.
 func (j *Journal) scanHistory(restore bool) (backupErr, activeErr error) {
-	firstActive := true
+	firstActive, corrupt := true, 0
 	scan := func(path string, active bool) error {
 		f, err := os.Open(path)
 		if errors.Is(err, os.ErrNotExist) {
@@ -193,7 +209,7 @@ func (j *Journal) scanHistory(restore bool) (backupErr, activeErr error) {
 			return err
 		}
 		defer f.Close()
-		return visitEntries(f, func(e Entry) error {
+		bad, err := visitEntries(f, func(e Entry) error {
 			j.diskID = max(j.diskID, e.ID)
 			if restore {
 				e.storage = savedBackup
@@ -214,9 +230,12 @@ func (j *Journal) scanHistory(restore bool) (backupErr, activeErr error) {
 			}
 			return nil
 		})
+		corrupt += bad
+		return err
 	}
 	backupErr = scan(j.opt.File+".1", false)
 	activeErr = scan(j.opt.File, true)
+	j.corrupt.Store(int64(corrupt))
 	j.next = max(j.next, j.diskID+1)
 	return backupErr, activeErr
 }

@@ -85,6 +85,7 @@ func (d *Daemon) dnsConfig(cfg model.DNS) dnsfront.Config {
 	if cfg.Route == "" {
 		c.Fallback = cfg.Fallback
 	}
+	c.OnSystemResolver = d.dnsFallback.record
 	if !sameResolver(cfg.Listen, cfg.Fallback) {
 		c.Local, c.LocalDomains = cfg.Fallback, d.lanDomains()
 	}

@@ -106,6 +106,11 @@ func (s *Server) exchangeTransport(ctx context.Context, u model.Upstream, req *d
 		}
 		c := &dns.Client{Net: network, UDPSize: dns.DefaultMsgSize}
 		resp, _, err := c.ExchangeWithConnContext(ctx, req, &dns.Conn{Conn: conn, UDPSize: dns.DefaultMsgSize})
+		if err != nil && ctx.Err() != nil {
+			// Closing the socket at the deadline surfaces as a closed
+			// connection; keep the deadline so callers recognize a timeout.
+			err = fmt.Errorf("%w: %w", ctx.Err(), err)
+		}
 		return resp, err
 	}
 	if u.Kind == model.UpstreamTLS {
