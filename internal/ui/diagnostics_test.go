@@ -619,3 +619,18 @@ func TestDiagnosticsShowsIPv6Block(t *testing.T) {
 	f.state.IPv6, f.state.IPv6Block = "off", "off"
 	assertContains(t, body(), "intercept.ipv6_block: off")
 }
+
+// The storage row turns a damaged journal or a changed installed file into
+// a warning that names the likely cause.
+func TestDiagnosticsStorageRowReportsDamage(t *testing.T) {
+	f := &diagnosticsFixture{state: DiagnosticStatus{Started: time.Now(), InstallChecked: true}}
+	body := diagnosticRequest(diagnosticsHandler(f), http.MethodGet, "/diagnostics", "owner", nil).Body.String()
+	assertContains(t, body, "No damage found", "the installed files match the installation")
+	f.state.InstallChecked = false
+	body = diagnosticRequest(diagnosticsHandler(f), http.MethodGet, "/diagnostics", "owner", nil).Body.String()
+	assertContains(t, body, "No damage found", "no file hashes to compare")
+	f.state.CorruptRecords, f.state.InstallMismatched = 3, []string{"etc/init.d/S99keenproxy"}
+	body = diagnosticRequest(diagnosticsHandler(f), http.MethodGet, "/diagnostics", "owner", nil).Body.String()
+	assertContains(t, body, "Damage found", "Journal records that cannot be read: 3.",
+		"Installed files that changed after installation: etc/init.d/S99keenproxy.", "failing USB drive")
+}

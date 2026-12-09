@@ -39,6 +39,25 @@ The IPv6 row also gives a **reason code**, and the diagnostic ZIP records it in 
 
 `intercept.ipv6: off` restores IPv4-only interception; VPN devices then get the IPv6 block unless `intercept.ipv6_block: off` is also set. [How IPv6 interception works](network-flow.md#ipv6)
 
+## Journal entries disappear after a restart
+
+Check available space and permissions for the journal directory. For each affected journal, KeenProxy reports `journal persistence paused` with the affected path once per outage in the live System journal. The panel warning does not survive a restart. It also goes to standard error, which the native OpenWrt service forwards to the system log.
+
+KeenProxy waits at least one minute after each failed attempt before trying again on the next entry or repeated message that can be saved. If rotation fails, it does not append beyond the file's size limit. Skipped entries are not replayed after recovery, but a new occurrence of a repeated message can save its current count. Entries above the size limit stay in memory only.
+
+If only the rotated backup (`.1`) cannot be read, KeenProxy keeps writing to the active file and leaves the backup in place until normal rotation. Downloads can fail while the backup is unreadable. If it becomes readable before rotation, downloads include both files, but IDs can repeat or appear out of order. When loading history after a restart, the panel only loads backup records with IDs below the first ID in the active file.
+
+If the active file cannot be read, KeenProxy pauses disk writes until it can check the existing records. The live panel loads older disk history only at startup. Downloads can include older records as soon as the storage is readable again, even if they share an ID with a memory-only entry created during the outage.
+
+## Storage damage { #storage-damage }
+
+**Diagnostics → Storage** shows **Damage found** when data changed after KeenProxy wrote it. This usually means a failing USB drive or memory, not a KeenProxy bug. Two checks feed it:
+
+- **Unreadable journal records.** KeenProxy counts journal lines it cannot parse when it loads history at startup and when it exports journals. The diagnostic ZIP records the total in `status.json` as `corrupt_records`.
+- **Changed installed files.** Since v0.16.1 the installer records the SHA256 of `bin/keenproxy` and `S99keenproxy` in the release record after it verifies the download, and checks the installed files against it after moving them into place. A mismatch fails the installation and restores the previous release. KeenProxy rechecks the files at most every 15 minutes; `status.json` records the result as `install_integrity` (`checked` and the `mismatched` paths). On Entware, `/opt/etc/init.d/S99keenproxy status` also prints a warning for each changed file. The check right after installation mostly reads the files from memory, so damage that appears later is caught by these rechecks. Installations from earlier releases have no hashes until they are updated or reinstalled.
+
+If either check reports damage, back up `config.yaml`, check the drive on another computer, replace it if errors persist, and reinstall KeenProxy with the bootstrap.
+
 ## Why does the watchdog restore interception rules?
 
 Older Keenetic Entware builds (such as `iptables 1.4.21-6`) can accept `-w` in `iptables` but reject it in `iptables-restore`. KeenProxy retries once without `-w` only for the known glibc (`invalid option -- 'w'`) or musl (`unrecognized option: w`) diagnostic. It keeps `--noflush` to preserve unrelated firewall rules. Other restore errors are reported as-is. This does not bypass missing Netfilter or TPROXY support.
@@ -284,10 +303,14 @@ Look for `startup phase started` and `startup phase finished` in the System jour
 | --- | --- |
 | `README.txt` | Archive format and a summary of the privacy rules |
 | `config.json` | A sanitized summary of applied settings, including routing, connections, DNS policies, `intercept.ipv6` and `intercept.ipv6_block` |
-| `status.json` | Runtime state at export time, including build identity, interception, IPv6 interception and its reason code, connection health, and active fallbacks |
+| `status.json` | Runtime state at export time, including build identity, interception, IPv6 interception and its reason code, connection health, active fallbacks, unreadable journal records (`corrupt_records`), the installed-file check (`install_integrity`), and system resolver counters (`system_resolver`) |
 | `journals/routes.jsonl`, `journals/audit.jsonl`, `journals/system.jsonl` | All readable records still retained by KeenProxy, with one event per line |
 
 The ZIP includes the applied settings and records still retained in memory and on disk. Older records may have rotated out.
+
+**Configuration apply failed** records in `journals/audit.jsonl` carry `apply_phase`, the step that failed: `memory_limit`, `compile`, `rule_sets`, `core`, `dns`, `route`, `firewall` or `subscriptions`. Pages that report **Could not save…** name the same step, for example **Failed step: writing rule sets to storage.** A failure in `rule_sets` or `subscriptions` often points to the drive; see [Storage damage](#storage-damage). Subscription events, such as **Subscription refresh failed**, keep their action and failure class but no free-form text.
+
+`system_resolver` counts queries that the DNS listener sent to the router's system resolver (`queries`), and how many of them timed out (`timeouts`) or failed otherwise (`failures`), since the daemon started. Many timeouts point to the router's resolver, not to KeenProxy.
 
 When `iptables-restore` fails during Apply, look for **Configuration apply failed** in `journals/audit.jsonl`. `firewall_apply.restore` describes the failed attempt; `rollback_restore` describes a separate restore failure during rollback, if any. The ZIP records the exit code, whether `-w` was used, and, when reported, the input line number and known table, operation, chain, and jump target. A `commit` failure identifies a table, not a particular rule. For automatic recovery, `firewall.restore` describes a failed `iptables-restore`, while `firewall.insert` identifies the jump whose insertion failed in the final attempt, with its exit code and reason (`missing_target` when the target chain disappeared). An IPv6 insertion failure instead turns IPv6 interception off and appears as the IPv6 reason code in Diagnostics and `status.json`. The earlier probe is recorded separately in `firewall.before`. Raw errors remain in the local journal; the ZIP does not include rule arguments or raw stderr.
 

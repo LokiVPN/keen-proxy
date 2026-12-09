@@ -73,6 +73,9 @@ func diagnosticStateRows(status DiagnosticStatus, lang string, text map[string]s
 		{Label: text["diag_router"], Value: fmt.Sprintf(text["diag_resources"], routerCPU, routerRAM)},
 		{Label: "KeenProxy", Value: fmt.Sprintf(text["diag_resources"], processCPU, processRAM)},
 	}
+	if storage, ok := diagnosticStorage(status, text); ok {
+		rows = slices.Insert(rows, 4, storage)
+	}
 	if status.PortForwardFailure != "" {
 		rows = slices.Insert(rows, 3, diagnosticRow{
 			Label: text["diag_port_forwards"], Chip: overviewChip{Label: text["diag_port_forwards_off"], Class: "warn"},
@@ -86,6 +89,33 @@ func diagnosticStateRows(status DiagnosticStatus, lang string, text map[string]s
 		})
 	}
 	return rows
+}
+
+// diagnosticStorage warns about journal records or installed files that
+// changed on storage after they were written, the signature of a failing
+// USB drive or memory. Without either sign it shows that the files checked out.
+func diagnosticStorage(status DiagnosticStatus, text map[string]string) (diagnosticRow, bool) {
+	if status.Started.IsZero() {
+		return diagnosticRow{}, false
+	}
+	row := diagnosticRow{Label: text["diag_storage"], Chip: overviewChip{Label: text["diag_storage_ok"], Class: "ok"}}
+	var problems []string
+	if status.CorruptRecords > 0 {
+		problems = append(problems, fmt.Sprintf(text["diag_storage_corrupt"], status.CorruptRecords))
+	}
+	if len(status.InstallMismatched) > 0 {
+		problems = append(problems, fmt.Sprintf(text["diag_storage_mismatch"], strings.Join(status.InstallMismatched, ", ")))
+	}
+	switch {
+	case len(problems) > 0:
+		row.Chip = overviewChip{Label: text["diag_storage_damaged"], Class: "warn"}
+		row.Value = strings.Join(append(problems, text["diag_storage_hint"]), " ")
+	case status.InstallChecked:
+		row.Value = text["diag_storage_verified"]
+	default:
+		row.Value = text["diag_storage_journals"]
+	}
+	return row, true
 }
 
 // diagnosticIPv6 tells whether IPv6 devices are intercepted and, when the

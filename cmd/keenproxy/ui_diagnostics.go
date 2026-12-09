@@ -26,7 +26,9 @@ func (d uiDeps) DiagnosticStatus(ctx context.Context) ui.DiagnosticStatus {
 		revision += "*"
 	}
 	info := []string{version, build.Arch, build.Variant, revision}
+	integrity := d.updates.Integrity()
 	return ui.DiagnosticStatus{
+		CorruptRecords: st.CorruptRecords, InstallChecked: integrity.Checked, InstallMismatched: integrity.Mismatched,
 		Started: st.Started, AppliedAt: st.AppliedAt,
 		Core: st.CoreRunning, Firewall: st.Firewall, DNS: st.DNS != "", Paused: st.Paused,
 		Mode: st.Mode, GeoBuilt: st.GeoIP.Built, GeoLoaded: st.GeoIP.Loaded,

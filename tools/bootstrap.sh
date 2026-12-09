@@ -353,6 +353,25 @@ stage_release_record() {
     if ! valid_release_tag "$previous_tag"; then previous_tag=; fi
     mkdir -p "$work/payload/${release_record%/*}"
     printf 'current %s\nprevious %s\nvariant %s\n' "$tag" "$previous_tag" "$variant" > "$work/payload/$release_record"
+    # Readers of the fields above ignore these lines. The daemon and the
+    # service script compare them with the installed files.
+    for path in "$binary_path" "$service_path"; do
+        sum=$(sha256sum "$work/payload/$path") || fail "could not hash $path"
+        printf 'sha256:%s %s\n' "$path" "${sum%% *}" >> "$work/payload/$release_record"
+    done
+}
+
+# Compare installed files with the hashes in the installed release record.
+# Bytes that differ from the verified download mean failing storage or memory.
+verify_installed() {
+    checked=0
+    while read -r key sum; do
+        case "$key" in sha256:*) ;; *) continue ;; esac
+        actual=$(sha256sum "$prefix/${key#sha256:}") || return 1
+        [ "${actual%% *}" = "$sum" ] || return 1
+        checked=$((checked + 1))
+    done < "$prefix/$release_record"
+    [ "$checked" -gt 0 ]
 }
 
 backup_file() {
@@ -764,6 +783,7 @@ if [ "$changed" = 1 ]; then
         snapshot_config || fail 'could not keep a copy of the configuration'
     fi
     install_payload || fail 'could not install staged files'
+    verify_installed || fail 'installed files do not match their SHA256; check the storage device'
     start_attempted=1
     start_release || fail 'new service failed to start with routing'
     if [ "$platform" = openwrt ] && [ "$autostart_saved" = 0 ]; then

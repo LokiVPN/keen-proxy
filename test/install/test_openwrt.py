@@ -86,8 +86,7 @@ native_action() {
 
     def assert_installed(self, binary, current='v1.2.3', previous=''):
         self.assertEqual(self.binary.read_bytes(), binary.read_bytes())
-        self.assertEqual(self.release_record.read_text(),
-                         f'current {current}\nprevious {previous}\nvariant full\n')
+        self.assert_release_record(f'current {current}\nprevious {previous}\nvariant full\n')
         self.assertTrue((self.prefix / 'running').exists())
         self.assert_clean()
 

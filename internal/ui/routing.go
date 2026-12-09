@@ -191,6 +191,7 @@ func (p pages) routingPost(w http.ResponseWriter, r *http.Request) {
 		}
 		p.renderRouting(w, r, http.StatusUnprocessableEntity, current, &draft, message)
 	default:
+		r = withApplyFailure(r, err)
 		p.renderRouting(w, r, http.StatusUnprocessableEntity, current, &draft, "routing_apply_error")
 	}
 }

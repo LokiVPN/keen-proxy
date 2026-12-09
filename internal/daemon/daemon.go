@@ -88,6 +88,7 @@ type BrokenConfig struct {
 // Daemon owns runtime components and coordinates serialized configuration changes.
 type Daemon struct {
 	domainGeneration atomic.Pointer[domainGeneration]
+	dnsFallback      systemResolverCounters
 	dnsRouteMu       sync.Mutex
 	dnsRoute         string // latest DNS route, to journal fallback transitions
 	domains          *domaincache.Cache
@@ -497,7 +498,7 @@ func (d *Daemon) applyConfigLocked(ctx context.Context, cfg *model.Config, save 
 	d.discardReplacedSubscriptionHealthLocked(previousSubscriptions)
 	err := d.applyLocked(applyCtx, cfg)
 	if err == nil {
-		err = d.saveChangedSubscriptionSnapshotsLocked(cfg, previousSubscriptions)
+		err = inPhase(ApplyPhaseSubscriptions, d.saveChangedSubscriptionSnapshotsLocked(cfg, previousSubscriptions))
 	}
 	if err != nil {
 		restoreBalanceSessions()
@@ -529,7 +530,7 @@ func (d *Daemon) applyConfigLocked(ctx context.Context, cfg *model.Config, save 
 		} else {
 			d.restoreInactiveLocked(nil)
 		}
-		entry := journal.Entry{Actor: by, Action: "Configuration apply failed", Target: "config", Result: "error", Details: details + from}
+		entry := journal.Entry{Actor: by, Action: "Configuration apply failed", Target: "config", Result: "error", Details: details + from, ApplyPhase: ApplyPhase(err)}
 		if restore != nil || rollbackRestore != nil {
 			entry.FirewallApply = &journal.FirewallApplyDiagnostic{Restore: restore, RollbackRestore: rollbackRestore}
 		}
@@ -862,7 +863,7 @@ func (d *Daemon) applyLocked(ctx context.Context, cfg *model.Config) error {
 	// A new attempt may change the old plan's dependencies before it reaches iptables.
 	d.planPending = false
 	if err := d.stageMemoryLimit(cfg); err != nil {
-		return err
+		return inPhase(ApplyPhaseMemoryLimit, err)
 	}
 	applied := false
 	defer func() {
@@ -883,20 +884,20 @@ func (d *Daemon) applyLocked(ctx context.Context, cfg *model.Config) error {
 	out, err := d.compileRuntimeLocked()
 	timing.end("compile configuration", phase, err == nil)
 	if err != nil {
-		return err
+		return inPhase(ApplyPhaseCompile, err)
 	}
 	phase = timing.begin("publish rule sets")
 	err = d.publishCompiledLocked(out)
 	timing.end("publish rule sets", phase, err == nil)
 	if err != nil {
-		return err
+		return inPhase(ApplyPhaseRuleSets, err)
 	}
 	d.warnDroppedProviderEntries(out)
 	phase = timing.begin("sing-box apply")
 	restarted, err := d.applyCoreLocked(out)
 	timing.end("sing-box apply", phase, err == nil)
 	if err != nil {
-		return err
+		return inPhase(ApplyPhaseCore, err)
 	}
 	if restarted && prev != nil && d.startupBlocked == nil {
 		d.coreRestarted = true
@@ -911,7 +912,7 @@ func (d *Daemon) applyLocked(ctx context.Context, cfg *model.Config) error {
 		err := d.startDNS()
 		timing.end("DNS listener", phase, err == nil)
 		if err != nil {
-			return fmt.Errorf("DNS: %w", err)
+			return inPhase(ApplyPhaseDNS, fmt.Errorf("DNS: %w", err))
 		}
 	}
 
@@ -931,7 +932,7 @@ func (d *Daemon) applyLocked(ctx context.Context, cfg *model.Config) error {
 		}
 		timing.end("TPROXY policy route", phase, err == nil)
 		if err != nil {
-			return err
+			return inPhase(ApplyPhaseRoute, err)
 		}
 		d.routeOn = true
 	}
@@ -950,7 +951,7 @@ func (d *Daemon) applyLocked(ctx context.Context, cfg *model.Config) error {
 		// Keep residual jumps while the caller attempts rollback. Detaching
 		// them here would return protected traffic straight to the router.
 		d.planOn = false
-		return fmt.Errorf("interception rules: %w", err)
+		return inPhase(ApplyPhaseFirewall, fmt.Errorf("interception rules: %w", err))
 	}
 	if d.startupBlocked == nil {
 		d.commitMemoryLimit(cfg)
@@ -1359,13 +1360,21 @@ type Status struct {
 	// conntrack match, that keeps the IPv4 port-forward and hairpin NAT
 	// exemptions off while interception runs without them.
 	PortForwardFailure string `json:"port_forward_failure,omitempty"`
+	// CorruptRecords counts unreadable records in the retained journal
+	// files; any means records were damaged on storage after being written.
+	CorruptRecords int `json:"corrupt_records"`
+	// SystemResolver counts exchanges with the system resolver since start.
+	SystemResolver SystemResolverStats `json:"system_resolver"`
 }
 
 // Status snapshots runtime health under d.mu and checks active firewall entry jumps.
 func (d *Daemon) Status(ctx context.Context) Status {
 	d.mu.Lock()
 	defer d.mu.Unlock()
-	st := Status{Started: d.started, Restored: d.restored, OnlineDevices: len(d.neighbors)}
+	st := Status{Started: d.started, Restored: d.restored, OnlineDevices: len(d.neighbors), SystemResolver: d.dnsFallback.stats()}
+	for _, j := range d.journals {
+		st.CorruptRecords += j.CorruptRecords()
+	}
 	if d.cfg == nil {
 		return st
 	}

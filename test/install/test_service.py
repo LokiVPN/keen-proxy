@@ -1,4 +1,5 @@
 """Exercise the actual Entware controller with isolated Linux processes."""
+import hashlib
 import os
 from pathlib import Path
 import resource
@@ -187,6 +188,20 @@ esac''')
         self.assertFalse(self.pidfile.exists())
         self.assertNotEqual(self.action('status').returncode, 0)
         self.assertFalse(self.lock.exists())
+
+    def test_status_warns_when_an_installed_file_changed_on_storage(self):
+        record = self.prefix / 'share/keenproxy/release'
+        record.parent.mkdir(parents=True, exist_ok=True)
+        digest = hashlib.sha256(self.binary.read_bytes()).hexdigest()
+        record.write_text(f'current v1.2.3\nprevious \nvariant full\nsha256:bin/keenproxy {digest}\n')
+        warning = f'{self.binary} does not match its installed SHA256; check the storage device'
+        self.assertNotIn(warning, self.action('status').stderr)
+        data = bytearray(self.binary.read_bytes())
+        data[0] ^= 0x08  # one flipped bit, as in a damaged init script
+        self.binary.write_bytes(bytes(data))
+        result = self.action('status')
+        self.assertIn(warning, result.stderr)
+        self.assertNotIn(warning, self.action('check').stderr)
 
     def test_foreign_pid_is_never_treated_as_the_managed_process(self):
         with subprocess.Popen(['/bin/sleep', '30']) as other:

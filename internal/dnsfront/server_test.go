@@ -253,3 +253,31 @@ func TestLocalNamesBypassTheDNSTunnel(t *testing.T) {
 		t.Errorf("public names must still use the tunnel: rcode %s, dials %v", dns.RcodeToString[rc], dials())
 	}
 }
+
+// Every exchange with the system resolver is reported, so the daemon can
+// count the share of timeouts rather than only the warnings.
+func TestSystemResolverExchangesAreReported(t *testing.T) {
+	silent, err := net.ListenPacket("udp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer silent.Close()
+	var reports []error
+	var mu sync.Mutex
+	report := func(err error) { mu.Lock(); reports = append(reports, err); mu.Unlock() }
+
+	s := startServer(t, Config{Fallback: silent.LocalAddr().String(), OnSystemResolver: report})
+	if rc := query(t, s.Addr(), "udp", "example.com", dns.TypeA).Rcode; rc != dns.RcodeServerFailure {
+		t.Fatalf("rcode = %s, want SERVFAIL", dns.RcodeToString[rc])
+	}
+	answering := startServer(t, Config{Fallback: fakeUpstream(t, "5.6.7.8").Addr(), OnSystemResolver: report})
+	if got := firstA(query(t, answering.Addr(), "udp", "example.com", dns.TypeA)); got != "5.6.7.8" {
+		t.Fatalf("response %q, want 5.6.7.8", got)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	var netErr net.Error
+	if len(reports) != 2 || !errors.As(reports[0], &netErr) || !netErr.Timeout() || reports[1] != nil {
+		t.Fatalf("reports = %v, want a timeout and then success", reports)
+	}
+}

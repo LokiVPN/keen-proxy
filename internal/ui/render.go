@@ -108,6 +108,9 @@ func render(w http.ResponseWriter, r *http.Request, status int, name string, dat
 	h.Set("Content-Language", data.Lang)
 	h.Add("Vary", "Accept-Language")
 
+	if note := applyFailureNote(r, data.Text); note != "" && data.Message != "" {
+		data.Message += " " + note
+	}
 	var buf bytes.Buffer
 	if err := templates.ExecuteTemplate(&buf, name, data); err != nil {
 		http.Error(w, "could not render page", http.StatusInternalServerError)

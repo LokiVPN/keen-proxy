@@ -26,6 +26,9 @@ const bundleReadme = `KeenProxy diagnostic archive, format 1
 config.json describes the applied configuration. It cannot be restored.
 status.json summarizes runtime health at export time.
 journals/ contains all readable retained routing, audit and system records.
+In status.json, corrupt_records counts retained journal records that could
+not be read and install_integrity lists installed files that no longer match
+the SHA256 recorded at installation. Either one points to failing storage.
 
 Aliases are consistent only within this archive. Credentials, raw profiles
 and free-form log messages are excluded. Known event categories replace
@@ -99,6 +102,7 @@ func (s *Server) ServeSupportBundle(w http.ResponseWriter, r *http.Request) {
 	status["archive_format"] = 1
 	status["generated_at"] = now
 	status["installed_release"] = s.Updates.Status().Current
+	status["install_integrity"] = s.Updates.Integrity()
 	w.Header().Set("Content-Type", "application/zip")
 	w.Header().Set("X-Content-Type-Options", "nosniff")
 	w.Header().Set("Content-Disposition", `attachment; filename="keenproxy-diagnostics-`+now.Format("20060102-150405")+`.zip"`)
@@ -111,7 +115,9 @@ func (s *Server) ServeSupportBundle(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-func (s *Server) writeSupportBundle(ctx context.Context, out io.Writer, alias supportAlias, config, status any) error {
+// writeSupportBundle writes status.json after the journals so that its
+// corrupt_records reflects the read that produced the archived journals.
+func (s *Server) writeSupportBundle(ctx context.Context, out io.Writer, alias supportAlias, config any, status map[string]any) error {
 	z := zip.NewWriter(out)
 	readme, err := z.Create("README.txt")
 	if err != nil {
@@ -123,13 +129,17 @@ func (s *Server) writeSupportBundle(ctx context.Context, out io.Writer, alias su
 	if err := writeBundleJSON(z, "config.json", config); err != nil {
 		return err
 	}
-	if err := writeBundleJSON(z, "status.json", status); err != nil {
-		return err
-	}
+	corrupt := 0
 	for _, kind := range journal.Kinds {
-		if err := writeSupportJournal(ctx, z, kind, s.D.Journal(kind), alias); err != nil {
+		j := s.D.Journal(kind)
+		if err := writeSupportJournal(ctx, z, kind, j, alias); err != nil {
 			return err
 		}
+		corrupt += j.CorruptRecords()
+	}
+	status["corrupt_records"] = corrupt
+	if err := writeBundleJSON(z, "status.json", status); err != nil {
+		return err
 	}
 	return z.Close()
 }
@@ -178,7 +188,8 @@ func supportStatus(st daemon.Status, alias supportAlias) map[string]any {
 		"online_devices": st.OnlineDevices, "intercept_sources": st.Sources,
 		"country_databases": st.GeoIP.Active, "category_databases": st.GeoIP.Categories,
 		"connection_health": health, "active_fallbacks": active,
-		"ipv6": supportIPv6(&st.IPv6Detail),
+		"ipv6":            supportIPv6(&st.IPv6Detail),
+		"corrupt_records": st.CorruptRecords, "system_resolver": st.SystemResolver,
 	}
 	if netfilter.KnownFailureClass(st.PortForwardFailure) {
 		out["port_forward_failure"] = st.PortForwardFailure

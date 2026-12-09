@@ -155,8 +155,23 @@ stop() {
     rm -f "$pidfile" "$startup_state"
 }
 
+# Warn about installed files that no longer match the SHA256 recorded at
+# installation, which points to failing storage. Older installations have no
+# hashes. The status result still reports only the process.
+check_integrity() {
+    record="$prefix/share/keenproxy/release"
+    [ -r "$record" ] && command -v sha256sum >/dev/null 2>&1 || return 0
+    while read -r key sum; do
+        case "$key" in sha256:*) path="$prefix/${key#sha256:}" ;; *) continue ;; esac
+        actual=$(sha256sum "$path" 2>/dev/null) || actual=
+        [ "${actual%% *}" = "$sum" ] ||
+            echo "KeenProxy: $path does not match its installed SHA256; check the storage device" >&2
+    done < "$record"
+}
+
 case "${1:-}" in
-    check|status) owns_pid ;;
+    check) owns_pid ;;
+    status) check_integrity; owns_pid ;;
     start|stop|restart)
         mkdir -p "$state"
         lock="$state/action.lock"

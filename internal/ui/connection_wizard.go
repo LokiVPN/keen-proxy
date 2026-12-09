@@ -204,6 +204,7 @@ func (p pages) connectionWizardSave(w http.ResponseWriter, r *http.Request) {
 	case errors.As(err, &unsaved):
 		p.wizardError(w, r, http.StatusInternalServerError, p.deps.Config(), draft.location, "apply_not_saved")
 	case err != nil:
+		r = withApplyFailure(r, err)
 		p.renderWizardReview(w, r, http.StatusUnprocessableEntity, cfg, draft, input, "wizard_apply_error")
 	default:
 		redirectWithFlash(w, r, "/connections", "flash_saved")

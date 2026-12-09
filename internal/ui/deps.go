@@ -90,6 +90,12 @@ type DiagnosticStatus struct {
 	// PortForwardFailure is the fixed failure class that keeps the IPv4
 	// port-forward and hairpin NAT exemptions off; empty when installed.
 	PortForwardFailure string
+	// CorruptRecords counts unreadable retained journal records.
+	CorruptRecords int
+	// InstallChecked tells that the installation recorded file hashes, and
+	// InstallMismatched lists installed files that no longer match them.
+	InstallChecked    bool
+	InstallMismatched []string
 }
 
 // DiagnosticProbe carries only the outcome of an allowlisted probe.

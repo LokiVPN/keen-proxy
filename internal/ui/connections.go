@@ -74,6 +74,7 @@ func (p pages) connectionsPost(w http.ResponseWriter, r *http.Request) {
 	case errors.Is(err, model.ErrConfigChanged), Revision(current) != revision:
 		p.renderConnections(w, r, http.StatusConflict, current, nil, "revision_changed")
 	default:
+		r = withApplyFailure(r, err)
 		p.renderConnections(w, r, http.StatusUnprocessableEntity, current, draft, "overview_apply_error")
 	}
 }

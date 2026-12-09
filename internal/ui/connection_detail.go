@@ -158,6 +158,7 @@ func (p pages) applyConnectionDetail(w http.ResponseWriter, r *http.Request, dra
 	case errors.Is(err, model.ErrConfigChanged), Revision(current) != revision:
 		p.renderConnectionDetail(w, r, http.StatusConflict, current, nil, "revision_changed", nil)
 	default:
+		r = withApplyFailure(r, err)
 		p.renderConnectionDetail(w, r, http.StatusUnprocessableEntity, current, settings, "overview_apply_error", nil)
 	}
 }

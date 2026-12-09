@@ -14,6 +14,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/ordo-systems/keen-proxy/internal/journal"
 	"github.com/ordo-systems/keen-proxy/internal/model"
 	"github.com/ordo-systems/keen-proxy/internal/netfilter"
 )
@@ -148,6 +149,9 @@ func TestUnavailableSavedTProxyKeepsConfigAndCanRecover(t *testing.T) {
 	}
 	if got := lastAudit(t, d, "Configuration apply failed"); !strings.Contains(got, "interception remains inactive") {
 		t.Errorf("failed recovery audit: %s", got)
+	}
+	if page := d.Journal(journal.Audit).Find(journal.Query{Text: "Configuration apply failed"}, nil); page.Entries[0].ApplyPhase != ApplyPhaseFirewall {
+		t.Errorf("failed recovery audit phase = %q, want %q", page.Entries[0].ApplyPhase, ApplyPhaseFirewall)
 	}
 	if saved, err := model.Load(path); err != nil || saved.Intercept.Mode != model.InterceptTProxy {
 		t.Fatalf("failed recovery modified persisted config: %v (%v)", saved, err)
