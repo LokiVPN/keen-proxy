@@ -9,6 +9,7 @@ import time
 import unittest
 
 ROOT = Path(__file__).resolve().parents[2]
+REPOSITORY_URL = 'https://github.com/LokiVPN/keen-proxy'
 ACCESS_URL = 'http://192.0.2.10:8086'
 # A release from before schema 2: its dry run rejects files this release writes.
 SCHEMA_1_DRY_RUN = 'if grep -qxE "schema_version: (2|3)" "$3"; then exit 1; fi\nexit 0'
@@ -378,9 +379,9 @@ done
         self.assertTrue((self.prefix / 'running').exists())
         self.assert_url_queries(1)
         requests = self.requests.read_text().splitlines()
-        self.assertIn('https://github.com/LokiVPN/keen-proxy/releases/latest/download/BUILD_INFO.txt',
+        self.assertIn(f'{REPOSITORY_URL}/releases/latest/download/BUILD_INFO.txt',
                       requests)
-        self.assertIn('https://github.com/LokiVPN/keen-proxy/releases/download/v1.2.3/keenproxy-linux-arm64',
+        self.assertIn(f'{REPOSITORY_URL}/releases/download/v1.2.3/keenproxy-linux-arm64',
                       requests)
         self.config.write_text('schema_version: 1\n# user setting\n')
         token = self.config.with_name('token')
@@ -515,7 +516,7 @@ exit 4
                     self.assertEqual(self.requests.read_text(), before_stop)
                     for asset in ('SHA256SUMS', 'keenproxy-linux-arm64', 'S99keenproxy', 'install.sh'):
                         self.assertIn(f'/releases/download/v1.2.4/{asset}',
-                                      [url.removeprefix('https://github.com/LokiVPN/keen-proxy')
+                                      [url.removeprefix(REPOSITORY_URL)
                                        for url in before_stop.splitlines()])
                 else:
                     self.assertNotEqual(result.returncode, 0)
