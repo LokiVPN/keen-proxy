@@ -270,6 +270,7 @@ class ScenarioTests(unittest.TestCase):
             # PORT 0 gives the TCP and UDP servers their own ephemeral ports.
             # The child reports the TCP port only once it is listening.
             launcher = ("import importlib.util, os, socketserver, sys\n"
+                        "sys.path.insert(0, str(__import__('pathlib').Path(sys.argv[1]).parent))\n"
                         "spec = importlib.util.spec_from_file_location('s', sys.argv[1])\n"
                         "s = importlib.util.module_from_spec(spec); spec.loader.exec_module(s)\n"
                         "s.TARGETS, s.PORT, s.ECHO_IDLE_TIMEOUT = ('127.0.0.1',), 0, 0.2\n"
@@ -311,6 +312,14 @@ class ScenarioTests(unittest.TestCase):
             self.assertEqual(state["tcp_connections"], 0)
             event = state["timeouts"][0]
             self.assertEqual(event["peer_port"], client.getsockname()[1])
+            self.assertEqual(event["io"]["operation"], "recv")
+            self.assertEqual(event["io"]["received_bytes"], 0)
+            self.assertEqual(event["io"]["sent_bytes"], 0)
+            self.assertTrue(event["io"]["samples"])
+            self.assertGreaterEqual(event["at"] - event["io"]["operation_started_at"], 0.19)
+            trace = json.loads(active.with_name("echo-io.json").read_text())
+            self.assertTrue(trace["sampler_stopped"])
+            self.assertEqual(len(trace["connections"]), 1)
             self.assertLessEqual(before, event["at"])
             self.assertLessEqual(event["at"], time.monotonic())
 

@@ -22,6 +22,8 @@ import time
 import traceback
 import uuid
 
+from echo_observation import EchoObserver
+
 TAGS = ("wg1", "wg2")
 TARGETS = ("203.0.113.81", "203.0.113.82")
 PORT = 18080
@@ -477,6 +479,7 @@ class Fixture:
 
 
 def echo_server(active_path):
+    observer = EchoObserver()
     lock = threading.Lock()
     active = 0
     timeouts = []
@@ -488,32 +491,40 @@ def echo_server(active_path):
         with lock:
             active += delta
             save()
-    def timed_out(peer):
+    def timed_out(peer, state):
         # CLOCK_MONOTONIC is shared across network namespaces, so the stress
         # runner can compare this time with its own observations.
         nonlocal count
+        event = {"at": time.monotonic(), "unix_seconds": time.time(), "peer_port": peer[1],
+                 "io": observer.snapshot(state)}
         with lock:
             count += 1
             if len(timeouts) < ECHO_TIMEOUT_EVENTS:
-                timeouts.append({"at": time.monotonic(), "peer_port": peer[1]})
+                timeouts.append(event)
             save()
     update(0)
     class TCP(socketserver.BaseRequestHandler):
         def handle(self):
             update(1)
+            state = observer.connection(self.request, self.client_address[1])
             try:
                 self.request.settimeout(ECHO_IDLE_TIMEOUT)
                 while True:
+                    observer.begin(state, "recv")
                     data = self.request.recv(65536)
+                    observer.end(state, len(data))
                     if not data:
                         return
+                    observer.begin(state, "sendall")
                     self.request.sendall(data)
+                    observer.end(state, len(data))
             except socket.timeout:
-                timed_out(self.client_address)
+                timed_out(self.client_address, state)
                 return
             except OSError:
                 return
             finally:
+                observer.finish(state)
                 update(-1)
     class UDP(socketserver.BaseRequestHandler):
         def handle(self):
@@ -543,6 +554,7 @@ def echo_server(active_path):
             server.server_close()
         for thread in threads:
             thread.join(timeout=3)
+        save_json(Path(active_path).with_name("echo-io.json"), observer.close())
 
 
 def traffic_worker(state_path, stop_path):
