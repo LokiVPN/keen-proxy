@@ -14,7 +14,7 @@ const (
 	groupField       = "group"         // ID of each editable group row
 	groupOnField     = "group_on"      // IDs of the rows switched on
 	groupTargetField = "group_target:" // + ID: the row's target
-	groupsVPNField   = "groups_vpn"    // move custom-target groups to the main VPN
+	groupsVPNField   = "groups_vpn"    // move groups with ordinary custom targets to the main VPN
 	overrideField    = "override:"     // + provider group key: "", vpn, direct or block
 )
 
@@ -23,6 +23,7 @@ type groupRow struct {
 	ID, Name, BadgeClass, Badge, Meta string
 	Flag                              string
 	FlagLoses, On, ReadOnly           bool
+	RouteLocked                       bool
 	Target                            string
 	Options                           []connectionOption
 }
@@ -40,6 +41,11 @@ var simpleGroupTargets = []string{model.TargetVPN, model.TargetDirect, model.Tar
 // or subscription target instead of the main VPN, direct or block.
 func customGroupTarget(g model.Group) bool {
 	return !g.IsGeo() && !slices.Contains(simpleGroupTargets, g.Target)
+}
+
+// groupCanMoveToVPN covers the groups eligible for the bulk route change.
+func groupCanMoveToVPN(g model.Group) bool {
+	return !g.NoFallback && customGroupTarget(g)
 }
 
 func groupDisplayName(g model.Group, text map[string]string) string {
@@ -67,22 +73,68 @@ func groupMeta(g model.Group, lang string) (badgeClass, badge, meta string) {
 	return "", text["group_badge_own"], plural(lang, "group_entries", len(g.Entries))
 }
 
-// groupTargetOptions lists the targets a row offers: the main VPN, direct,
-// block and, for a group that keeps one, its specific connection.
-func groupTargetOptions(g model.Group, labels map[string]string, text map[string]string) []connectionOption {
-	options := []connectionOption{
-		{Target: model.TargetVPN, Label: text["group_action_vpn"]},
-		{Target: model.TargetDirect, Label: text["group_action_direct"]},
-		{Target: model.TargetBlock, Label: text["group_action_block"]},
+// groupTargetOptions lists the targets a row offers. A node-only route can
+// be changed from the group editor.
+func groupTargetOptions(g model.Group, labels groupRouteLabels, text map[string]string) []connectionOption {
+	if g.NoFallback {
+		return []connectionOption{{Target: g.Target, Label: labels.nodeOnly(g.Target, text)}}
 	}
+	options := simpleTargetOptions(text)
 	if customGroupTarget(g) {
-		label := labels[g.Target]
+		label := labels.ordinary[g.Target]
 		if label == "" {
 			label = g.Target
 		}
 		options = slices.Insert(options, 1, connectionOption{Target: g.Target, Label: fmt.Sprintf(text["group_action_target"], label)})
 	}
 	return options
+}
+
+const groupNodePrefixLength = 8
+
+type groupRouteLabels struct {
+	ordinary map[string]string
+	prefixes map[string]string
+	titles   subscriptionTitles
+}
+
+func groupRouteLabelsFor(cfg *model.Config, subs []AppliedSubscription, groups []connectionGroup) groupRouteLabels {
+	labels := groupRouteLabels{ordinary: targetLabels(groups), prefixes: map[string]string{}, titles: subscriptionTitlesFor(cfg, subs)}
+	for target := range labels.ordinary {
+		labels.addNodePrefix(target)
+	}
+	for _, group := range cfg.Groups {
+		if group.NoFallback {
+			labels.addNodePrefix(group.Target)
+		}
+	}
+	return labels
+}
+
+// addNodePrefix tracks prefixes within a subscription, including saved nodes
+// absent from the current catalog. An empty value records a collision.
+func (labels groupRouteLabels) addNodePrefix(target string) {
+	source, id, _ := model.ParseManagedTarget(target)
+	if len(id) != 32 {
+		return
+	}
+	key := model.ManagedTarget(source, id[:groupNodePrefixLength])
+	if other, exists := labels.prefixes[key]; exists && other != id {
+		labels.prefixes[key] = ""
+	} else {
+		labels.prefixes[key] = id
+	}
+}
+
+func (labels groupRouteLabels) nodeOnly(target string, text map[string]string) string {
+	source, id, _ := model.ParseManagedTarget(target)
+	if len(id) == 32 && labels.prefixes[model.ManagedTarget(source, id[:groupNodePrefixLength])] == id {
+		id = id[:groupNodePrefixLength]
+	}
+	if label := labels.ordinary[target]; label != "" {
+		return fmt.Sprintf(text["group_action_node_only"], id, label)
+	}
+	return fmt.Sprintf(text["group_action_node_missing"], id, labels.titles.label(source, text))
 }
 
 // targetLabels names the connections and subscription targets of options.
@@ -97,7 +149,7 @@ func targetLabels(groups []connectionGroup) map[string]string {
 }
 
 // groupRows builds the group list, overlaid with a submitted draft.
-func groupRows(cfg *model.Config, labels map[string]string, providerNames map[string]string, overlaps []GroupOverlap, draft map[string]groupEdit, lang string) []groupRow {
+func groupRows(cfg *model.Config, labels groupRouteLabels, providerNames map[string]string, overlaps []GroupOverlap, draft map[string]groupEdit, lang string) []groupRow {
 	text := translations[lang]
 	names := map[string]string{}
 	for _, g := range cfg.Groups {
@@ -105,7 +157,7 @@ func groupRows(cfg *model.Config, labels map[string]string, providerNames map[st
 	}
 	rows := make([]groupRow, 0, len(cfg.Groups))
 	for _, g := range cfg.Groups {
-		row := groupRow{ID: g.ID, Name: names[g.ID], On: !g.Disabled, ReadOnly: g.IsGeo(), Target: g.Target}
+		row := groupRow{ID: g.ID, Name: names[g.ID], On: !g.Disabled, ReadOnly: g.IsGeo(), RouteLocked: g.NoFallback, Target: g.Target}
 		row.BadgeClass, row.Badge, row.Meta = groupMeta(g, lang)
 		row.Options = groupTargetOptions(g, labels, text)
 		if edit, ok := draft[g.ID]; ok {
@@ -161,7 +213,8 @@ func submittedGroups(cfg *model.Config, form url.Values) (map[string]groupEdit, 
 			return nil, false
 		}
 		target := targets[0]
-		if !slices.Contains(simpleGroupTargets, target) && target != cfg.Groups[i].Target {
+		g := cfg.Groups[i]
+		if target != g.Target && (g.NoFallback || !slices.Contains(simpleGroupTargets, target)) {
 			return nil, false
 		}
 		edits[id] = groupEdit{On: slices.Contains(form[groupOnField], id), Target: target}
@@ -169,15 +222,15 @@ func submittedGroups(cfg *model.Config, form url.Values) (map[string]groupEdit, 
 	return edits, true
 }
 
-// applyGroups saves submitted rows and, when vpn is set, moves groups with a
-// specific connection to the main VPN.
+// applyGroups saves submitted rows and moves eligible groups to the main VPN
+// when requested.
 func applyGroups(cfg *model.Config, edits map[string]groupEdit, vpn bool) {
 	for i := range cfg.Groups {
 		g := &cfg.Groups[i]
 		if edit, ok := edits[g.ID]; ok {
 			g.Disabled, g.Target = !edit.On, edit.Target
 		}
-		if vpn && customGroupTarget(*g) {
+		if vpn && groupCanMoveToVPN(*g) {
 			g.Target = model.TargetVPN
 		}
 	}

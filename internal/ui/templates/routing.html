@@ -84,7 +84,8 @@
                   {{if .Flag}}<div class="grp-flag">{{.Flag}}</div>{{end}}
                 </div>
                 <div class="fld grp-action">
-                  <select name="group_target:{{.ID}}" aria-label="{{printf $.Text.groups_route_of .Name}}"{{if .ReadOnly}} disabled{{end}}>
+                  {{if and .RouteLocked (not .ReadOnly)}}<input type="hidden" name="group_target:{{.ID}}" value="{{.Target}}">{{end}}
+                  <select{{if not .RouteLocked}} name="group_target:{{.ID}}"{{end}} aria-label="{{printf $.Text.groups_route_of .Name}}"{{if or .ReadOnly .RouteLocked}} disabled{{end}}>
                     {{$target := .Target}}{{range .Options}}<option value="{{.Target}}"{{if eq .Target $target}} selected{{end}}>{{.Label}}</option>{{end}}
                   </select>
                 </div>

@@ -164,7 +164,7 @@ func (p pages) routingView(cfg *model.Config, draft *routingDraft, lang string) 
 // setGroups builds the group list with overlap notes and a draft overlay.
 func (p *routingPage) setGroups(cfg *model.Config, state routingState, draft *routingDraft, overlaps []GroupOverlap, lang string) {
 	text := translations[lang]
-	labels := targetLabels(connectionOptions(cfg, state.subscriptions, state.health, text))
+	labels := groupRouteLabelsFor(cfg, state.subscriptions, connectionOptions(cfg, state.subscriptions, state.health, text))
 	providerNames := map[string]string{}
 	for _, rule := range state.rules.Rules {
 		if rule.GroupKey != "" && providerNames[rule.GroupKey] == "" {
@@ -183,7 +183,7 @@ func (p *routingPage) setGroups(cfg *model.Config, state routingState, draft *ro
 		}
 	}
 	for _, g := range cfg.Groups {
-		if customGroupTarget(g) {
+		if groupCanMoveToVPN(g) {
 			p.CustomTargets++
 		}
 	}

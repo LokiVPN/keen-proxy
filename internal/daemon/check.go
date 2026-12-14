@@ -16,7 +16,10 @@ func (d *Daemon) CheckAddress(source netip.Addr, host string) compile.AddressChe
 	if d.cfg == nil {
 		return compile.AddressCheck{Mode: model.ModeOff}
 	}
-	in := compile.Input{Config: d.cfg, ProviderRules: d.providerRulesLocked(), Neighbors: d.neighbors}
+	in := compile.Input{
+		Config: d.cfg, Neighbors: d.neighbors,
+		ProviderRules: d.providerRulesLocked(), Subscriptions: d.subscriptionCompileInputLocked(),
+	}
 	return compile.CheckAddress(in, source, host, d.addressCodesLocked)
 }
 

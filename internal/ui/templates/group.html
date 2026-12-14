@@ -18,8 +18,16 @@
           <div class="grp-form-grid">
             <div class="fld"><label for="group-name">{{$.Text.group_name}}</label><input id="group-name" name="name" value="{{.Name}}" maxlength="100" required></div>
             <div class="fld"><label for="group-target">{{$.Text.groups_col_route}}</label>
-              <select id="group-target" name="target">{{$target := .Target}}{{range .Options}}<option value="{{.Target}}"{{if eq .Target $target}} selected{{end}}>{{.Label}}</option>{{end}}</select></div>
+              <select id="group-target" name="target" required{{if .RouteError}} aria-invalid="true" aria-describedby="group-route-error"{{else if .NodeOnlyHelp}} aria-describedby="group-node-only-help group-node-only-scope"{{end}}>
+                {{if not .Target}}<option value="" disabled selected>{{$.Text.group_route_choose}}</option>{{end}}{{$target := .Target}}{{range .Options}}<option value="{{.Target}}"{{if eq .Target $target}} selected{{end}}>{{.Label}}</option>{{end}}
+              </select>
+              {{if .RouteError}}<p id="group-route-error" class="routing-errors" role="alert">{{.RouteError}}</p>{{end}}
+            </div>
           </div>
+          {{if .NodeOnlyHelp}}
+          <p id="group-node-only-help" class="hint">{{$.Text.group_node_only_help}}</p>
+          <p id="group-node-only-scope" class="hint">{{$.Text.group_node_only_scope}}</p>
+          {{end}}
           {{if .Preset}}
           <section class="routing-section" aria-labelledby="group-catalog-title">
             <div class="routing-section-head"><h2 id="group-catalog-title">{{$.Text.group_catalog_entries}}</h2><span class="muted small">{{len .PresetEntries}}</span></div>

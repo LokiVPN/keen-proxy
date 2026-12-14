@@ -399,7 +399,7 @@ func (l ownRoutingGroups) readOnly() bool {
 		return false
 	case 1:
 		g := l.groups[0]
-		return g.Target != l.target || g.IsGeo() || g.Disabled || g.Except ||
+		return g.Target != l.target || g.NoFallback || g.IsGeo() || g.Disabled || g.Except ||
 			len(g.DisabledEntries)+len(g.DisabledCategories)+len(g.DisabledCountries) != 0
 	default:
 		return true

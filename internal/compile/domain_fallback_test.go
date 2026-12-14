@@ -36,7 +36,7 @@ func TestDNSFallbackOnlyWithoutDomain(t *testing.T) {
 func TestDuplicateGroupsDoNotDuplicateDNSDeclarations(t *testing.T) {
 	g := model.Group{Name: "same", Target: "direct", Entries: []string{"example.com"}}
 	cfg := &model.Config{Groups: []model.Group{g, g}}
-	sets, _, _, _ := groupRuleSets(cfg.Groups, t.TempDir(), nil)
+	sets, _, _, _ := groupRuleSets(Input{Config: cfg, RuleSetDir: t.TempDir()}, nil)
 	seen := map[string]bool{}
 	for _, set := range sets {
 		tag := set["tag"].(string)

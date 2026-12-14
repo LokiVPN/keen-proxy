@@ -220,11 +220,11 @@ func Compile(in Input) (Output, error) {
 	}
 	classes := clientClasses(c, rules)
 	provider := compileProviderRules(c, rules, in.RuleSetDir)
-	sb, err := json.MarshalIndent(singBox(c, in.RuleSetDir, in.IPv6, in.IPv6 && in.IPv6TProxy, networks, conns, chains, tags, managed, classes, provider), "", "  ")
+	runtime, geo := singBox(in, networks, conns, chains, tags, managed, classes, provider)
+	sb, err := json.MarshalIndent(runtime, "", "  ")
 	if err != nil {
 		return Output{}, err
 	}
-	_, _, _, geo := groupRuleSets(c.Groups, in.RuleSetDir, nil)
 	sets, err := clientRuleSets(clients, classes)
 	if err != nil {
 		return Output{}, err
@@ -517,7 +517,8 @@ func failover(c *model.Config) ([]FailoverChain, map[string]string) {
 }
 
 // singBox orders global blocks, client policies, and network policies after sniffing.
-func singBox(c *model.Config, ruleSetDir string, ipv6, tproxy6 bool, networks []policy, conns connOut, chains []FailoverChain, tags map[string]string, managed subscriptionRouting, classes []class, provider providerRouting) obj {
+func singBox(in Input, networks []policy, conns connOut, chains []FailoverChain, tags map[string]string, managed subscriptionRouting, classes []class, provider providerRouting) (obj, geoCodes) {
+	c, ruleSetDir, ipv6 := in.Config, in.RuleSetDir, in.IPv6
 	// A dual-stack wildcard accepts both families' REDIRECT and TPROXY targets.
 	listen := "0.0.0.0"
 	if ipv6 {
@@ -526,7 +527,7 @@ func singBox(c *model.Config, ruleSetDir string, ipv6, tproxy6 bool, networks []
 	inbounds := []obj{{"type": "redirect", "tag": tagTCPIn, "listen": listen, "listen_port": c.Intercept.TCPPort}}
 	sniffIn := []string{tagTCPIn}
 	switch {
-	case tproxy6:
+	case ipv6 && in.IPv6TProxy:
 		// IPv6 TCP arrives here too when the router lacks the ip6tables nat table.
 		inbounds = append(inbounds, obj{"type": "tproxy", "tag": tagUDPIn, "listen": listen, "listen_port": c.Intercept.UDPPort})
 		sniffIn = append(sniffIn, tagUDPIn)
@@ -535,7 +536,7 @@ func singBox(c *model.Config, ruleSetDir string, ipv6, tproxy6 bool, networks []
 		sniffIn = append(sniffIn, tagUDPIn)
 	}
 
-	ruleSets, blockSets, groupSets, _ := groupRuleSets(c.Groups, ruleSetDir, provider.steps)
+	ruleSets, blockSets, groupSets, geo := groupRuleSets(in, provider.steps)
 	ruleSets = append(ruleSets, provider.sets...)
 	rules := []obj{
 		{"inbound": sniffIn, "action": "sniff"},
@@ -577,7 +578,7 @@ func singBox(c *model.Config, ruleSetDir string, ipv6, tproxy6 bool, networks []
 			break
 		}
 	}
-	return cfg
+	return cfg, geo
 }
 
 // runtimeOutbounds also supplies the settings preflight, so validation uses
@@ -685,8 +686,9 @@ type geoCodes struct{ countries, categories []string }
 // geoip-<code> and geocat-<label> sets for IP-database groups. Explicit domain
 // and address groups precede those groups regardless of configuration order;
 // the provider steps go between them, so own lists win over provider rules
-// and country groups stay last.
-func groupRuleSets(groups []model.Group, dir string, provider []groupSet) (sets []obj, block, routed []groupSet, geo geoCodes) {
+// and country groups stay last. Only configured block targets are global.
+func groupRuleSets(in Input, provider []groupSet) (sets []obj, block, routed []groupSet, geo geoCodes) {
+	groups, dir := in.Config.Groups, in.RuleSetDir
 	var countryBlock, countryRouted []groupSet
 	seen := map[string]bool{}
 	for i, g := range groups {
@@ -694,7 +696,7 @@ func groupRuleSets(groups []model.Group, dir string, provider []groupSet) (sets 
 			continue
 		}
 		if g.IsGeo() {
-			gs := groupSet{target: g.Target, invert: g.Except, vpn: g.Target == model.TargetVPN}
+			gs := groupSet{target: in.groupRouteTarget(g), invert: g.Except, vpn: g.Target == model.TargetVPN}
 			add := func(prefix, code string, list *[]string) {
 				tag := prefix + strings.ToLower(code)
 				gs.tags = append(gs.tags, tag)
@@ -744,7 +746,7 @@ func groupRuleSets(groups []model.Group, dir string, provider []groupSet) (sets 
 		}
 		tag := "group-" + strconv.Itoa(i)
 		sets = append(sets, obj{"type": "inline", "tag": tag, "rules": []obj{rule}})
-		gs := groupSet{tags: []string{tag}, target: g.Target, vpn: g.Target == model.TargetVPN}
+		gs := groupSet{tags: []string{tag}, target: in.groupRouteTarget(g), vpn: g.Target == model.TargetVPN}
 		if g.Target == model.TargetBlock {
 			block = append(block, gs)
 		} else {
@@ -766,7 +768,7 @@ func groupRuleSets(groups []model.Group, dir string, provider []groupSet) (sets 
 			sets = append(sets, localRuleSet(tag, dir))
 			declaredDNS[tag] = true
 		}
-		gs := groupSet{tags: []string{tag}, target: g.Target, dns: true, vpn: g.Target == model.TargetVPN}
+		gs := groupSet{tags: []string{tag}, target: in.groupRouteTarget(g), dns: true, vpn: g.Target == model.TargetVPN}
 		if g.Target == model.TargetBlock {
 			dnsBlock = append(dnsBlock, gs)
 		} else {

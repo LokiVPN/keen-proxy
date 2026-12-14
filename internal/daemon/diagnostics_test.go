@@ -65,41 +65,47 @@ func useLocalDiagnosticSOCKS(t *testing.T) (int, *atomic.Int64) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	var proxyHits atomic.Int64
+	var connections atomic.Int64
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		conn, err := proxy.Accept()
-		if err != nil {
-			return
-		}
-		defer conn.Close()
-		_ = conn.SetDeadline(time.Now().Add(3 * time.Second))
-		var greeting [2]byte
-		if _, err := io.ReadFull(conn, greeting[:]); err != nil || greeting[0] != 5 {
-			return
-		}
-		if _, err := io.CopyN(io.Discard, conn, int64(greeting[1])); err != nil {
-			return
-		}
-		if _, err := conn.Write([]byte{5, 0}); err != nil {
-			return
-		}
-		var request [10]byte // SOCKS5 CONNECT to the local IPv4 fixture
-		if _, err := io.ReadFull(conn, request[:]); err != nil {
-			return
-		}
-		proxyHits.Add(1)
-		if _, err := conn.Write([]byte{5, 0, 0, 1, 127, 0, 0, 1, 0, 0}); err != nil {
-			return
-		}
-		if r, err := http.ReadRequest(bufio.NewReader(conn)); err == nil {
-			_ = r.Body.Close()
-			_, _ = io.WriteString(conn, "HTTP/1.1 204 No Content\r\nConnection: close\r\n\r\n")
+		for {
+			conn, err := proxy.Accept()
+			if err != nil {
+				return
+			}
+			connections.Add(1)
+			serveLocalDiagnosticSOCKS(conn)
 		}
 	}()
 	t.Cleanup(func() { _ = proxy.Close(); <-done })
-	return proxy.Addr().(*net.TCPAddr).Port, &proxyHits
+	return proxy.Addr().(*net.TCPAddr).Port, &connections
+}
+
+func serveLocalDiagnosticSOCKS(conn net.Conn) {
+	defer conn.Close()
+	_ = conn.SetDeadline(time.Now().Add(3 * time.Second))
+	var greeting [2]byte
+	if _, err := io.ReadFull(conn, greeting[:]); err != nil || greeting[0] != 5 {
+		return
+	}
+	if _, err := io.CopyN(io.Discard, conn, int64(greeting[1])); err != nil {
+		return
+	}
+	if _, err := conn.Write([]byte{5, 0}); err != nil {
+		return
+	}
+	var request [10]byte // SOCKS5 CONNECT to the local IPv4 fixture
+	if _, err := io.ReadFull(conn, request[:]); err != nil {
+		return
+	}
+	if _, err := conn.Write([]byte{5, 0, 0, 1, 127, 0, 0, 1, 0, 0}); err != nil {
+		return
+	}
+	if r, err := http.ReadRequest(bufio.NewReader(conn)); err == nil {
+		_ = r.Body.Close()
+		_, _ = io.WriteString(conn, "HTTP/1.1 204 No Content\r\nConnection: close\r\n\r\n")
+	}
 }
 
 func TestDiagnosticTargetRefusesDetourThroughReachableReserve(t *testing.T) {
