@@ -48,7 +48,18 @@ func ParseManagedTarget(target string) (sourceID, nodeID string, ok bool) {
 // HasManagedTarget accepts references to declared sources even when a pinned node is unavailable.
 func (c *Config) HasManagedTarget(target string) bool {
 	id, _, ok := ParseManagedTarget(target)
-	return ok && slices.ContainsFunc(c.Subscriptions, func(source subscription.Source) bool {
+	return ok && c.hasSubscriptionSource(id)
+}
+
+// IsPinnedNode reports whether target names a concrete node of a declared
+// subscription, regardless of which nodes its current snapshot contains.
+func (c *Config) IsPinnedNode(target string) bool {
+	source, node, ok := ParseManagedTarget(target)
+	return ok && managedNodeIDPattern.MatchString(node) && c.hasSubscriptionSource(source)
+}
+
+func (c *Config) hasSubscriptionSource(id string) bool {
+	return slices.ContainsFunc(c.Subscriptions, func(source subscription.Source) bool {
 		return source.ID == id
 	})
 }

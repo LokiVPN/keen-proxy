@@ -36,6 +36,19 @@ type subscriptionRouting struct {
 	block     bool
 }
 
+// groupRouteTarget rejects a strict pin as part of its group's policy when
+// the node is missing. Other uses of the same target keep their reserve.
+func (in Input) groupRouteTarget(g model.Group) string {
+	if !g.NoFallback {
+		return g.Target
+	}
+	source, id, _ := model.ParseManagedTarget(g.Target)
+	if slices.ContainsFunc(in.Subscriptions[source], func(node subscription.Node) bool { return node.ID == id }) {
+		return g.Target
+	}
+	return model.TargetBlock
+}
+
 // subscriptionTargets finds configured references even when their snapshots are absent.
 func subscriptionTargets(c *model.Config) []string {
 	if len(c.Subscriptions) == 0 {

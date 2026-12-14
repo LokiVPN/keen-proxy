@@ -385,6 +385,8 @@ type Group struct {
 	// Target is a connection ID, a managed subscription target, direct,
 	// block, or vpn (the routing policy's own target).
 	Target string `yaml:"target" json:"target"`
+	// NoFallback confines this group's traffic to its pinned subscription node.
+	NoFallback bool `yaml:"no_fallback,omitempty" json:"no_fallback,omitempty"`
 	// Preset references a bundled catalog preset whose entries the group
 	// includes; Entries then holds the user's additions.
 	Preset     string   `yaml:"preset,omitempty" json:"preset,omitempty"`
@@ -666,9 +668,14 @@ func (c *Config) Validate() error {
 	vpnGroups := false
 	for i, g := range c.Groups {
 		where := fmt.Sprintf("groups[%d] %q", i, g.Name)
-		if g.Target == TargetVPN {
+		switch {
+		case g.NoFallback:
+			if !c.IsPinnedNode(g.Target) {
+				add("%s: no_fallback requires a pinned node of a declared subscription", where)
+			}
+		case g.Target == TargetVPN:
 			vpnGroups = vpnGroups || !g.Disabled
-		} else {
+		default:
 			target(where, g.Target, false)
 		}
 		c.validatePreset(where, g, add)

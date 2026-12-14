@@ -85,7 +85,7 @@ func RuntimeOutboundTags(raw []byte) ([]string, error) {
 	if err := json.Unmarshal(raw, &graph); err != nil {
 		return nil, err
 	}
-	tags := make([]string, 0, len(graph.Outbounds)+len(graph.Endpoints))
+	tags := make([]string, 0)
 	for _, profiles := range [][]tagged{graph.Outbounds, graph.Endpoints} {
 		for _, profile := range profiles {
 			tags = append(tags, profile.Tag)

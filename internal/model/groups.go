@@ -142,7 +142,7 @@ func (c *Config) migrateGroups() {
 	home := c.HomeNetwork()
 	for i := range c.Groups {
 		g := &c.Groups[i]
-		if g.Name == OwnVPNGroup && home != nil && home.Target != "" && g.Target == home.Target {
+		if !g.NoFallback && g.Name == OwnVPNGroup && home != nil && home.Target != "" && g.Target == home.Target {
 			g.Target = TargetVPN
 		}
 		if g.Preset != "" || g.IsGeo() || g.Name == OwnVPNGroup || g.Name == OwnDirectGroup {

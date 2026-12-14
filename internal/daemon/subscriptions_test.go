@@ -1,22 +1,28 @@
 package daemon
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
+	"net/http/httptest"
+	"net/netip"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
 	"sync/atomic"
+	"syscall"
 	"testing"
 	"time"
 
 	"github.com/ordo-systems/keen-proxy/internal/compile"
+	"github.com/ordo-systems/keen-proxy/internal/engine"
 	"github.com/ordo-systems/keen-proxy/internal/model"
 	"github.com/ordo-systems/keen-proxy/internal/stats"
 	"github.com/ordo-systems/keen-proxy/internal/subscription"
@@ -425,6 +431,235 @@ func TestSubscriptionRemovalBlocksUntilReplacementResponds(t *testing.T) {
 	requireSubscriptionSelection(t, d, second)
 	if got := d.Subscriptions()[0]; got.Unavailable || got.SwitchReason != "removed" {
 		t.Fatalf("verified replacement did not clear the unavailable state: %+v", got)
+	}
+}
+
+func TestSubscriptionRefreshRejectsOnlyMissingPinnedGroup(t *testing.T) {
+	firstPort, firstHits := useLocalDiagnosticSOCKS(t)
+	otherPort, otherHits := useLocalDiagnosticSOCKS(t)
+	firstLink := fmt.Sprintf("socks5://127.0.0.1:%d#First", firstPort)
+	otherLink := fmt.Sprintf("socks5://127.0.0.1:%d#Other", otherPort)
+	provider := new(subscriptionTestProvider)
+	provider.response.Store(&subscriptionTestResponse{body: firstLink + "\n" + otherLink})
+	d, cfg := newSubscriptionTestDaemon(t, provider)
+	source := cfg.Subscriptions[0]
+	preview := d.PreviewSubscriptionDetails(t.Context(), source).Status
+	if len(preview.Nodes) != 2 {
+		t.Fatalf("expected two supported nodes: %+v", preview)
+	}
+	pin := model.ManagedTarget(source.ID, preview.Nodes[0].ID)
+	other := model.ManagedTarget(source.ID, preview.Nodes[1].ID)
+	cfg.Subscriptions[0].Fallback = model.TargetDirect
+	cfg.Networks = []model.Network{{Name: "Test LAN", CIDR: "127.0.0.1/32", Mode: model.ModeSplit}}
+	cfg.Groups = []model.Group{
+		{ID: "before-pin", Name: "Earlier rule", Target: model.TargetDirect, Entries: []string{"203.0.113.70"}},
+		{ID: "strict", Name: "Strict pin", Target: pin, NoFallback: true, Entries: []string{"203.0.113.70/31", "pin.example"}},
+		{Name: "Ordinary pin", Target: pin, Entries: []string{"203.0.113.73"}},
+		{Name: "Other node", Target: other, Entries: []string{"203.0.113.74"}},
+	}
+	if err := d.Apply(t.Context(), cfg); err != nil {
+		t.Fatal(err)
+	}
+	client := netip.MustParseAddr("127.0.0.1")
+	if decision := d.CheckAddress(client, "pin.example"); decision.Target != pin {
+		t.Fatalf("the available pin reports %+v", decision)
+	}
+	reserve := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusOK) }))
+	t.Cleanup(reserve.Close)
+	request := subscriptionRouteRequests(t, d, reserve, "203.0.113.71")
+	if got, err := request("203.0.113.71"); err != nil || got != http.StatusNoContent || firstHits.Load() != 1 {
+		t.Fatalf("the initial pin did not reach its node: status=%d err=%v hits=%d", got, err, firstHits.Load())
+	}
+
+	d.observeDomain("pin.example.", dnsAnswer(t, "pin.example. 60 IN A 203.0.113.72"))
+	d.flushDomains()
+	provider.response.Store(&subscriptionTestResponse{body: otherLink})
+	runSubscriptionTestWorker(t, d)
+	refreshAppliedSubscription(t, d, source.ID)
+	status := awaitSubscriptionStatus(t, d, func(status SubscriptionStatus) bool {
+		return status.State == "activation_error" || len(status.Nodes) == 1
+	})
+	if status.State != "ready" || len(status.Nodes) != 1 || status.Nodes[0].ID != preview.Nodes[1].ID {
+		t.Fatalf("replacement snapshot was not activated: %+v", status)
+	}
+	for _, host := range []string{"pin.example", "203.0.113.71"} {
+		if decision := d.CheckAddress(client, host); decision.Target != model.TargetBlock || decision.Steps[0].Group != "strict" {
+			t.Errorf("address check for %s after refresh: %+v", host, decision)
+		}
+	}
+	if decision := compile.CheckAddress(compile.Input{Config: d.Config()}, client, "pin.example", nil); decision.Target != model.TargetBlock {
+		t.Errorf("address check without a snapshot: %+v", decision)
+	}
+	request = subscriptionRouteRequests(t, d, reserve, "203.0.113.70", "203.0.113.71", "203.0.113.72", "203.0.113.73", "203.0.113.74")
+	for _, dest := range []string{"203.0.113.71", "203.0.113.72"} {
+		if got, err := request(dest); !subscriptionRouteClosed(err) {
+			t.Errorf("the missing pin did not close the connection to %s: status=%d err=%v", dest, got, err)
+		}
+	}
+	for dest, want := range map[string]int{"203.0.113.70": http.StatusOK, "203.0.113.73": http.StatusOK, "203.0.113.74": http.StatusNoContent} {
+		if got, err := request(dest); err != nil || got != want {
+			t.Errorf("control route to %s: status=%d err=%v, want %d", dest, got, err, want)
+		}
+	}
+	if got := firstHits.Load(); got != 1 {
+		t.Errorf("the removed node accepted %d connections, want only the request before refresh", got)
+	}
+	if got := otherHits.Load(); got != 1 {
+		t.Errorf("the other node handled %d requests, want one control request", got)
+	}
+}
+
+func TestUnavailablePinnedGroupDoesNotUseDirectReserve(t *testing.T) {
+	failed, err := net.Listen("tcp4", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	failedDial := make(chan struct{}, 1)
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		conn, err := failed.Accept()
+		if err == nil {
+			failedDial <- struct{}{}
+			_ = conn.Close()
+		}
+	}()
+	t.Cleanup(func() { _ = failed.Close(); <-done })
+	provider := new(subscriptionTestProvider)
+	provider.response.Store(&subscriptionTestResponse{body: "socks5://" + failed.Addr().String()})
+	d, cfg := newSubscriptionTestDaemon(t, provider)
+	cfg.Subscriptions[0].Fallback = model.TargetDirect
+	preview := d.PreviewSubscriptionDetails(t.Context(), cfg.Subscriptions[0]).Status
+	if len(preview.Nodes) != 1 {
+		t.Fatalf("expected one supported node: %+v", preview)
+	}
+	pin := model.ManagedTarget(cfg.Subscriptions[0].ID, preview.Nodes[0].ID)
+	cfg.Groups[0].Entries = []string{"203.0.113.73"}
+	cfg.Groups = append(cfg.Groups, model.Group{Name: "Strict pin", Target: pin, NoFallback: true, Entries: []string{"203.0.113.71"}})
+	cfg.Networks = []model.Network{{Name: "Test LAN", CIDR: "127.0.0.1/32", Mode: model.ModeSplit}}
+	if err := d.Apply(t.Context(), cfg); err != nil {
+		t.Fatal(err)
+	}
+	requireSubscriptionSelection(t, d, pin)
+	now := time.Now()
+	d.mu.Lock()
+	d.health[pin] = &health{}
+	d.health[pin].record(false, 0, "unavailable", now)
+	d.switchSubscriptionsLocked(now.Add(time.Duration(cfg.Failover.DownAfter) * time.Second))
+	d.mu.Unlock()
+	requireSubscriptionSelection(t, d, model.TargetDirect)
+
+	var directHits atomic.Int32
+	reserve := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		directHits.Add(1)
+		w.WriteHeader(http.StatusOK)
+	}))
+	t.Cleanup(reserve.Close)
+	request := subscriptionRouteRequests(t, d, reserve, "203.0.113.71", "203.0.113.73")
+	if got, err := request("203.0.113.71"); !subscriptionRouteClosed(err) || directHits.Load() != 0 {
+		t.Fatalf("the failed pin did not close the connection cleanly: status=%d err=%v direct hits=%d", got, err, directHits.Load())
+	}
+	select {
+	case <-failedDial:
+	default:
+		t.Fatal("the strict route never tried its configured node")
+	}
+	if got, err := request("203.0.113.73"); err != nil || got != http.StatusOK || directHits.Load() != 1 {
+		t.Fatalf("ordinary traffic did not use Direct: status=%d err=%v direct hits=%d", got, err, directHits.Load())
+	}
+}
+
+func subscriptionRouteClosed(err error) bool {
+	return errors.Is(err, io.EOF) || errors.Is(err, syscall.ECONNRESET) || errors.Is(err, syscall.EPIPE)
+}
+
+// subscriptionRouteRequests uses the current compiled rules, DNS sets and
+// selector choices. Local inbounds and post-match dial overrides exercise
+// the routes on loopback without packet interception or an external server.
+func subscriptionRouteRequests(t *testing.T, d *Daemon, reserve *httptest.Server, dests ...string) func(string) (int, error) {
+	t.Helper()
+	d.mu.Lock()
+	plan, err := d.compileRuntimeLocked()
+	selected := make(map[string]string, len(plan.SubscriptionSelectors))
+	for _, s := range plan.SubscriptionSelectors {
+		if out, _, ok := d.eng.Outbound(s.Tag); ok {
+			selected[s.Tag] = stats.Resolve(out).Tag()
+		}
+	}
+	d.mu.Unlock()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var runtime map[string]any
+	if err := json.Unmarshal(plan.SingBox, &runtime); err != nil {
+		t.Fatal(err)
+	}
+	ports := make(map[string]uint16, len(dests))
+	listeners := make([]net.Listener, 0, len(dests))
+	inbounds := make([]map[string]any, 0, len(dests))
+	for i, dest := range dests {
+		listener, err := net.Listen("tcp4", "127.0.0.1:0")
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = listener.Close() })
+		listeners = append(listeners, listener)
+		port := uint16(listener.Addr().(*net.TCPAddr).Port)
+		ports[dest] = port
+		inbounds = append(inbounds, map[string]any{
+			"type": "direct", "tag": fmt.Sprintf("test-in-%d", i), "listen": "127.0.0.1", "listen_port": port,
+			"network": "tcp", "override_address": dest, "override_port": 80,
+		})
+	}
+	runtime["inbounds"] = inbounds
+	runtime["log"] = map[string]any{"disabled": true}
+	reserveAddr := netip.MustParseAddrPort(reserve.Listener.Addr().String())
+	for _, raw := range runtime["route"].(map[string]any)["rules"].([]any) {
+		rule := raw.(map[string]any)
+		if rule["outbound"] != nil {
+			rule["override_address"], rule["override_port"] = reserveAddr.Addr().String(), reserveAddr.Port()
+		}
+	}
+	raw, err := json.Marshal(runtime)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var core engine.Engine
+	t.Cleanup(func() { _ = core.Close() })
+	for _, listener := range listeners {
+		_ = listener.Close()
+	}
+	if _, err := core.Apply(raw); err != nil {
+		t.Fatal(err)
+	}
+	for tag, outbound := range selected {
+		if !core.Select(tag, outbound) {
+			t.Fatalf("could not restore selector %s to %s", tag, outbound)
+		}
+	}
+	return func(dest string) (int, error) {
+		conn, err := net.DialTimeout("tcp4", fmt.Sprintf("127.0.0.1:%d", ports[dest]), 3*time.Second)
+		if err != nil {
+			t.Fatalf("connect to test ingress for %s: %v", dest, err)
+		}
+		defer conn.Close()
+		if err := conn.SetDeadline(time.Now().Add(3 * time.Second)); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := io.WriteString(conn, "GET / HTTP/1.0\r\n\r\n"); err != nil {
+			return 0, err
+		}
+		reader := bufio.NewReader(conn)
+		// Preserve a close before any response bytes as EOF.
+		if _, err := reader.Peek(1); err != nil {
+			return 0, err
+		}
+		resp, err := http.ReadResponse(reader, &http.Request{Method: http.MethodGet})
+		if err != nil {
+			return 0, err
+		}
+		defer resp.Body.Close()
+		return resp.StatusCode, nil
 	}
 }
 

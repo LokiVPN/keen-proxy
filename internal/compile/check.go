@@ -37,9 +37,10 @@ type CheckStep struct {
 // CheckAddress follows routing for host, a domain name or an IP address,
 // from source, an address on the LAN, in the order Compile builds: block
 // groups, other groups, provider rules the user overrode, provider defaults,
-// country groups, then the policy's remaining route. lookup returns the
-// country codes and category labels of an address and may be nil. It does
-// not model the DNS fallback for connections without a name.
+// country groups, then the policy's remaining route. A strict pin missing
+// from the applied snapshots rejects at its group's step. lookup returns
+// the country codes and category labels of an address and may be nil.
+// The check evaluates names and addresses without DNS fallback.
 func CheckAddress(in Input, source netip.Addr, host string, lookup func(netip.Addr) []string) AddressCheck {
 	c := in.Config
 	if c.Paused {
@@ -66,7 +67,7 @@ func CheckAddress(in Input, source netip.Addr, host string, lookup func(netip.Ad
 		if g.Target == model.TargetVPN {
 			return directTarget(cmpOr(pol.vpn, pol.target))
 		}
-		return directTarget(g.Target)
+		return directTarget(in.groupRouteTarget(g))
 	}
 	for _, block := range []bool{true, false} {
 		for _, g := range c.Groups {

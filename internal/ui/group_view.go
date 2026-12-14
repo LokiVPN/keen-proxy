@@ -16,6 +16,7 @@ import (
 type groupDraft struct {
 	Name, Target string
 	On           bool
+	MissingNode  bool
 	Entries      *routingList
 	Kept         []string
 }
@@ -25,7 +26,9 @@ type groupPage struct {
 	BadgeClass, Badge, Source string
 	Count                     string
 	On, ReadOnly, Preset      bool
+	NodeOnlyHelp              bool
 	Target                    string
+	RouteError                string
 	Options                   []connectionOption
 	PresetEntries             []presetEntry
 	PresetVersion             string
@@ -107,7 +110,7 @@ func (p pages) renderGroup(w http.ResponseWriter, r *http.Request, status int, c
 	page.Title = page.Name
 	page.BadgeClass, page.Badge, page.Count = groupMeta(g, data.Lang)
 	subs := p.deps.Subscriptions()
-	page.Options = groupTargetOptions(g, targetLabels(connectionOptions(cfg, subs, p.deps.OverviewStatus().Connections, text)), text)
+	page.setRouteOptions(cfg, g, subs, connectionOptions(cfg, subs, p.deps.OverviewStatus().Connections, text), text)
 	if preset, found := catalog.Find(g.Preset); found {
 		page.Preset = true
 		page.Source = fmt.Sprintf(text["group_source_preset"], preset.ID, catalog.Version())
@@ -123,7 +126,15 @@ func (p pages) renderGroup(w http.ResponseWriter, r *http.Request, status int, c
 		page.Countries = strings.Join(append(slices.Clone(g.Countries), g.Categories...), ", ")
 	}
 	if draft != nil {
-		page.Name, page.Target, page.On = draft.Name, draft.Target, draft.On
+		page.Name, page.On = draft.Name, draft.On
+		page.Target = ""
+		available := slices.ContainsFunc(page.Options, func(option connectionOption) bool { return option.Target == draft.Target })
+		switch {
+		case draft.MissingNode || !available && strings.HasPrefix(draft.Target, groupNodeOnlyPrefix(cfg)):
+			page.RouteError = text["group_node_choice_missing"]
+		case available:
+			page.Target = draft.Target
+		}
 		page.Entries, page.InvalidLines = draft.Entries.Value, draft.Entries.InvalidLines
 		kept := map[string]bool{}
 		for _, entry := range draft.Kept {
@@ -136,6 +147,37 @@ func (p pages) renderGroup(w http.ResponseWriter, r *http.Request, status int, c
 	page.Overlaps = groupOverlapNotes(cfg, g, p.deps.GroupOverlaps(cfg), p.deps.ProviderRules(), data.Lang)
 	data.Title, data.Group = page.Title, page
 	render(w, r, status, "group", data)
+}
+
+// setRouteOptions adds node-only choices to the editor and keeps a saved
+// choice visible when the applied catalog no longer contains the node.
+func (page *groupPage) setRouteOptions(cfg *model.Config, g model.Group, subs []AppliedSubscription, groups []connectionGroup, text map[string]string) {
+	labels := groupRouteLabelsFor(cfg, subs, groups)
+	if page.ReadOnly {
+		page.Options = groupTargetOptions(g, labels, text)
+		return
+	}
+	ordinary := g
+	ordinary.NoFallback = false
+	page.Options = groupTargetOptions(ordinary, labels, text)
+	prefix := groupNodeOnlyPrefix(cfg)
+	for _, group := range groups {
+		for _, option := range group.Options {
+			if cfg.IsPinnedNode(option.Target) {
+				page.NodeOnlyHelp = true
+				page.Options = append(page.Options, connectionOption{
+					Target: prefix + option.Target,
+					Label:  labels.nodeOnly(option.Target, text),
+				})
+			}
+		}
+	}
+	if g.NoFallback {
+		page.Target, page.NodeOnlyHelp = prefix+g.Target, true
+		if labels.ordinary[g.Target] == "" {
+			page.Options = append(page.Options, connectionOption{Target: page.Target, Label: labels.nodeOnly(g.Target, text)})
+		}
+	}
 }
 
 // groupOverlapNotes describes every overlap of g with the group that
