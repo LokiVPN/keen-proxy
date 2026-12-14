@@ -16,9 +16,19 @@ Under **Remaining traffic**, **As the subscription says** (`default: profile`) i
 
 ### Your groups { #groups }
 
-**Your groups** lists every configured group with a switch, its route, its origin (**own** list, catalog **preset**, or **IP database** for country and category groups) and its size. Choose **Through VPN** to follow the main connection, **Direct**, **Block**, or keep the specific connection a group already uses. When several groups use specific connections, **Through the main VPN** moves them all to the main connection. A note under a group names another group or a subscription group that shares its sites and which one decides them. Open a group to edit it; country and category groups are changed in YAML.
+**Your groups** lists every configured group with a switch, its route, its origin (**own** list, catalog **preset**, or **IP database** for country and category groups) and its size. Choose **Through VPN** to follow the main connection, **Direct**, **Block**, or keep the specific connection a group already uses. **Through the main VPN** moves groups with ordinary specific routes to the main connection. A note under a group names another group or a subscription group that shares its sites and which one decides them. Open a group to edit it. Country and category groups are changed in YAML.
 
 **Add group** adds groups from the bundled catalog, filtered by category or by a name or site, with one route for the selection. The catalog marks presets you already added and presets the subscription routes too. **Own list** creates a group from a name, a route and one domain, IP address or subnet per line; domains include their subdomains. A top-level suffix such as `ru`, `.ru` or `*.ru` matches the whole `.ru` zone: `ru` itself and names such as `example.ru`, but not `guru` or `example.ru.com`. It matches domain names, not the country of an IP address; a label of digits alone, such as `10`, is not a suffix. A preset group follows catalog updates that arrive with KeenProxy releases: its card lists the catalog entries, where you clear an entry to exclude it, and your own additions. **Make an own copy** turns it into a list of its current entries that no longer follows the catalog.
+
+#### Use only one subscription node { #only-subscription-node }
+
+Open an existing own list or preset under **Routing → Your groups**. In **Route**, choose **Only this subscription node** for a node from your subscription and select **Save**. Change this choice from the group card. **Through the main VPN** skips these groups.
+
+When an enabled group decides the route in split mode, KeenProxy sends traffic only to that node. An unresponsive node causes connection failures without a fallback. If a newly accepted subscription list drops the node, the group keeps its saved choice and blocks matching traffic until the node returns or you change the route. If the subscription fetch fails, KeenProxy keeps using the last accepted list.
+
+This setting cannot verify the exit country or IP address. It applies to traffic recognized by the group while routing is running. Traffic that goes unrecognized or bypasses DNS interception can escape the rule. Pausing routing or stopping KeenProxy removes its protection.
+
+In YAML, set `no_fallback: true` on the group with `target: subscription:<source>:<node>`. Use the ID of a configured subscription and the node's 32-digit hexadecimal ID.
 
 ### Subscription groups { #subscription-groups }
 

@@ -122,15 +122,22 @@ func (p pages) groupPost(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	g := &cfg.Groups[i]
+	if g.IsGeo() {
+		p.renderGroup(w, r, http.StatusUnprocessableEntity, cfg, id, nil, "group_read_only")
+		return
+	}
 	form := r.PostForm
 	draft := &groupDraft{Name: strings.TrimSpace(form.Get("name")), Target: form.Get("target"), On: form.Get("on") == "1",
 		Entries: parseRoutingList(form.Get("entries")), Kept: form["keep"]}
+	target, noFallback, valid := p.groupRoute(cfg, *g, form["target"])
 	switch {
-	case g.IsGeo():
-		p.renderGroup(w, r, http.StatusUnprocessableEntity, cfg, id, nil, "group_read_only")
-		return
-	case !slices.Contains(simpleGroupTargets, draft.Target) && draft.Target != g.Target:
-		p.renderGroup(w, r, http.StatusBadRequest, cfg, id, draft, "routing_invalid_form")
+	case !valid:
+		draft.Target, draft.MissingNode = "", noFallback
+		message := "routing_invalid_form"
+		if draft.MissingNode {
+			message = ""
+		}
+		p.renderGroup(w, r, http.StatusBadRequest, cfg, id, draft, message)
 		return
 	case draft.Name == "" || len(draft.Name) > maxGroupNameLen:
 		p.renderGroup(w, r, http.StatusUnprocessableEntity, cfg, id, draft, "group_name_required")
@@ -142,13 +149,52 @@ func (p pages) groupPost(w http.ResponseWriter, r *http.Request) {
 	if g.Name != model.OwnVPNGroup && g.Name != model.OwnDirectGroup || draft.Name != groupDisplayName(*g, localized(r)) {
 		g.Name = draft.Name
 	}
-	g.Target, g.Disabled, g.Entries = draft.Target, !draft.On, draft.Entries.Entries
+	g.Target, g.NoFallback = target, noFallback
+	g.Disabled, g.Entries = !draft.On, draft.Entries.Entries
 	if preset, found := catalog.Find(g.Preset); found {
 		g.DisabledEntries = excludedPresetEntries(preset, draft.Kept, g.DisabledEntries)
 	}
 	p.applyGroups(w, r, cfg, groupsPath+"/"+id, func(r *http.Request, status int, current *model.Config, key string) {
+		if status != http.StatusUnprocessableEntity {
+			draft = nil
+		}
 		p.renderGroup(w, r, status, current, id, draft, key)
 	})
+}
+
+// groupNodeOnlyPrefix keeps form values distinct from saved connection IDs,
+// which can contain punctuation in hand-written configurations.
+func groupNodeOnlyPrefix(cfg *model.Config) string {
+	const prefix = "node-only:"
+	extra := 0
+	for _, conn := range cfg.Connections {
+		if rest, ok := strings.CutPrefix(conn.ID, prefix); ok {
+			extra = max(extra, len(rest)-len(strings.TrimLeft(rest, ":"))+1)
+		}
+	}
+	return prefix + strings.Repeat(":", extra)
+}
+
+// groupRoute accepts ordinary routes and new pinned nodes from the applied
+// catalog. A saved node-only route can be kept even after its node disappears.
+func (p pages) groupRoute(cfg *model.Config, g model.Group, values []string) (target string, noFallback, valid bool) {
+	if len(values) != 1 {
+		return "", false, false
+	}
+	value := values[0]
+	if slices.Contains(simpleGroupTargets, value) || value == g.Target {
+		return value, false, true
+	}
+	target, noFallback = strings.CutPrefix(value, groupNodeOnlyPrefix(cfg))
+	if !noFallback || !cfg.IsPinnedNode(target) {
+		return "", false, false
+	}
+	if g.NoFallback && target == g.Target {
+		return target, true, true
+	}
+	source, id, _ := model.ParseManagedTarget(target)
+	sub := appliedSubscriptionFor(p.deps.Subscriptions(), source)
+	return target, true, slices.ContainsFunc(sub.Nodes, func(node SubscriptionNode) bool { return node.ID == id })
 }
 
 // groupCopyPost turns a preset group into an own list of its active

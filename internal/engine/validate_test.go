@@ -3,10 +3,34 @@ package engine
 import (
 	"context"
 	"runtime"
+	"slices"
 	"strings"
 	"testing"
 	"time"
 )
+
+func TestRuntimeOutboundTags(t *testing.T) {
+	for _, test := range []struct {
+		name string
+		raw  string
+		want []string
+	}{
+		{name: "empty", raw: `{}`, want: []string{}},
+		{name: "outbounds", raw: `{"outbounds":[{"tag":"direct"},{"tag":"proxy"}]}`, want: []string{"direct", "proxy"}},
+		{name: "endpoints", raw: `{"endpoints":[{"tag":"wg"}]}`, want: []string{"wg"}},
+		{name: "both", raw: `{"endpoints":[{"tag":"wg"}],"outbounds":[{"tag":"proxy"}]}`, want: []string{"proxy", "wg"}},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			got, err := RuntimeOutboundTags([]byte(test.raw))
+			if err != nil || !slices.Equal(got, test.want) {
+				t.Fatalf("tags = %v, error = %v, want %v", got, err, test.want)
+			}
+		})
+	}
+	if _, err := RuntimeOutboundTags([]byte(`{"outbounds":`)); err == nil {
+		t.Fatal("accepted malformed runtime configuration")
+	}
+}
 
 func TestValidateSchemaWithoutStartingEngine(t *testing.T) {
 	if err := Validate(context.Background(), []byte(`{"log":{"disabled":true},"outbounds":[{"type":"direct","tag":"direct"}]}`)); err != nil {

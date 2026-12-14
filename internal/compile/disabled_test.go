@@ -12,7 +12,7 @@ func TestDisabledPresetHasNoDNSOrRouting(t *testing.T) {
 	if names := NewDNSNames(c, nil); len(DomainNames(c)) != 0 || names.Observed("example.com") || len(names.RuleSets(nil)) != 0 {
 		t.Fatal("disabled preset participates in DNS")
 	}
-	sets, block, routed, _ := groupRuleSets(c.Groups, t.TempDir(), nil)
+	sets, block, routed, _ := groupRuleSets(Input{Config: c, RuleSetDir: t.TempDir()}, nil)
 	if len(sets)+len(block)+len(routed) != 0 {
 		t.Fatal("disabled preset compiled")
 	}
