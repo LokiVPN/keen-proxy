@@ -42,6 +42,14 @@ func (h *health) down(now time.Time, downAfter time.Duration) bool {
 	return h != nil && h.known && !h.ok && now.Sub(h.since) >= downAfter
 }
 
+// observationTime excludes time spent waiting for the rest of the probe round.
+func (h *health) observationTime(now time.Time) time.Time {
+	if h == nil || h.checked.IsZero() {
+		return now
+	}
+	return h.checked
+}
+
 // pick applies failover hysteresis. A usable active member yields to a higher
 // priority only after upAfter of success. Once active has failed for downAfter,
 // choose the first currently responsive member; keep active if none respond.
@@ -58,9 +66,10 @@ func pick(chain []string, cur string, hs map[string]*health, now time.Time, down
 	if ci < 0 {
 		ci, cur = 0, chain[0]
 	}
-	if cur == model.TargetDirect || !hs[cur].down(now, downAfter) {
+	active := hs[cur]
+	if cur == model.TargetDirect || !active.down(active.observationTime(now), downAfter) {
 		for _, m := range chain[:ci] {
-			if h := hs[m]; m == model.TargetDirect || (h != nil && h.known && h.ok && now.Sub(h.since) >= upAfter) {
+			if h := hs[m]; m == model.TargetDirect || (h != nil && h.known && h.ok && h.observationTime(now).Sub(h.since) >= upAfter) {
 				return m
 			}
 		}
@@ -84,7 +93,7 @@ func (d *Daemon) runFailover(ctx context.Context) {
 		d.mu.Unlock()
 
 		if len(members) > 0 {
-			results := d.probeAll(ctx, members, f)
+			results := probeAll(ctx, members, f, func() bool { return d.live.Load() == cfg }, d.probe)
 			d.mu.Lock()
 			if d.cfg == cfg && ctx.Err() == nil {
 				for id, result := range results {
@@ -149,23 +158,38 @@ func (d *Daemon) recordProbeLocked(id string, result probeResult, message string
 	h.record(result.err == nil, result.latency, message, result.checked)
 }
 
-// probeAll probes members concurrently with per-request deadlines derived from the interval.
-func (d *Daemon) probeAll(ctx context.Context, ids []string, f model.Failover) map[string]probeResult {
+const manualProbeWorkers = 4
+
+// probeAll limits concurrent background checks and gives each started check its own deadline.
+func probeAll(ctx context.Context, ids []string, f model.Failover, current func() bool, probe func(context.Context, string, string) probeResult) map[string]probeResult {
 	timeout := min(10*time.Second, max(3*time.Second, time.Duration(f.Interval)*time.Second))
 	out := make(map[string]probeResult, len(ids))
+	pending := ids
 	var mu sync.Mutex
 	var wg sync.WaitGroup
-	for _, id := range ids {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
-			pctx, cancel := context.WithTimeout(ctx, timeout)
-			defer cancel()
-			result := d.probe(pctx, id, f.URL)
-			mu.Lock()
-			out[id] = result
-			mu.Unlock()
-		}()
+	for range min(manualProbeWorkers, len(ids)) {
+		wg.Go(func() {
+			for {
+				mu.Lock()
+				if len(pending) == 0 {
+					mu.Unlock()
+					return
+				}
+				id := pending[0]
+				pending = pending[1:]
+				mu.Unlock()
+				if ctx.Err() != nil || !current() {
+					return
+				}
+
+				pctx, cancel := context.WithTimeout(ctx, timeout)
+				result := probe(pctx, id, f.URL)
+				cancel()
+				mu.Lock()
+				out[id] = result
+				mu.Unlock()
+			}
+		})
 	}
 	wg.Wait()
 	return out
@@ -262,7 +286,7 @@ func (d *Daemon) switchLocked(now time.Time) {
 		}
 		next := pick(fc.Chain, cur, d.health, now, downAfter, upAfter)
 		if next == cur {
-			if cur != model.TargetDirect && d.health[cur].down(now, downAfter) && !d.allDown[fc.ID] {
+			if h := d.health[cur]; cur != model.TargetDirect && h.down(h.observationTime(now), downAfter) && !d.allDown[fc.ID] {
 				d.allDown[fc.ID] = true
 				d.log.Error("no connection in the chain is available", "connection", fc.ID)
 				d.audit("watchdog", "No working connection", fc.ID, "error",
@@ -280,15 +304,16 @@ func (d *Daemon) switchLocked(now time.Time) {
 			h := d.health[cur]
 			d.log.Warn("connection is unavailable, switching to fallback", "connection", fc.ID, "from", cur, "to", next, "err", h.err)
 			d.audit("watchdog", "Switch to fallback", fc.ID, "warn",
-				fmt.Sprintf("«%s» unavailable for %s (%s) — traffic via «%s»", d.connName(cur), roundDur(now.Sub(h.since)), h.err, d.connName(next)))
+				fmt.Sprintf("«%s» unavailable for %s (%s) — traffic via «%s»", d.connName(cur), roundDur(h.observationTime(now).Sub(h.since)), h.err, d.connName(next)))
 		} else {
 			d.log.Info("connection is available again, switching back", "connection", fc.ID, "from", cur, "to", next)
 			action := "Return to primary"
 			if next != fc.ID {
 				action = "Return to higher priority"
 			}
+			h := d.health[next]
 			d.audit("watchdog", action, fc.ID, "ok",
-				fmt.Sprintf("«%s» available again for %s — traffic via it instead of «%s»", d.connName(next), roundDur(now.Sub(d.health[next].since)), d.connName(cur)))
+				fmt.Sprintf("«%s» available again for %s — traffic via it instead of «%s»", d.connName(next), roundDur(h.observationTime(now).Sub(h.since)), d.connName(cur)))
 		}
 	}
 }
