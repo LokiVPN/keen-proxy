@@ -3,7 +3,7 @@ from pathlib import Path
 import subprocess
 import unittest
 
-from test_bootstrap import BootstrapFixture, ROOT
+from test_bootstrap import BootstrapFixture, REPOSITORY_URL, ROOT
 
 
 class NativeFixture(BootstrapFixture):
@@ -493,6 +493,17 @@ start_service
 
 
 class NativeInstallerTest(NativeFixture):
+    def write_luci_files(self):
+        for name, contents in (
+            ('usr/share/luci/menu.d/luci-app-keenproxy.json', '{}\n'),
+            ('usr/share/rpcd/acl.d/luci-app-keenproxy.json', '{}\n'),
+            ('usr/share/ucode/luci/controller/keenproxy.uc', '// controller\n'),
+            ('usr/share/ucode/luci/template/keenproxy.ut', 'template\n'),
+        ):
+            path = self.prefix / name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(contents)
+
     def test_uclient_fetch_downloads_releases_without_curl(self):
         self.without_curl()
         # A BusyBox wget that skips certificate checks must never be used.
@@ -534,15 +545,25 @@ class NativeInstallerTest(NativeFixture):
         # The rollback copy shares the original file instead of a second copy on flash.
         self.assertEqual(self.binary.stat().st_ino, inode)
 
-    def test_luci_menu_replaces_tunnel_instructions(self):
+    def test_complete_luci_files_replace_tunnel_instructions(self):
         self.release('v1.2.3')
-        menu = self.prefix / 'usr/share/luci/menu.d/luci-app-keenproxy.json'
-        menu.parent.mkdir(parents=True)
-        menu.write_text('{}')
+        self.write_luci_files()
         result = self.install()
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn('Panel: LuCI, Services > KeenProxy '
                       '(http://192.0.2.10/cgi-bin/luci/admin/services/keenproxy)', result.stdout)
+
+    def test_missing_luci_acl_keeps_tunnel_instructions(self):
+        self.release('v1.2.3')
+        self.write_luci_files()
+        (self.prefix / 'usr/share/rpcd/acl.d/luci-app-keenproxy.json').unlink()
+        result = self.install()
+        self.assert_native_access(result)
+        self.assertNotIn('/cgi-bin/luci/admin/services/keenproxy', result.stdout)
+        self.assertIn('If v1.2.3 supports LuCI, install the matching luci-app-keenproxy files.\n'
+                      f'{REPOSITORY_URL}/blob/master/docs/en/getting-started.md'
+                      '#install-the-luci-files--install-luci-files-\n',
+                      result.stdout)
 
     def test_active_flow_offloading_warns_and_updates(self):
         self.command('nft', '[ "$*" = "list flowtable inet fw4 ft" ]')
