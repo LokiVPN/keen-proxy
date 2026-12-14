@@ -503,11 +503,18 @@ print_native_access() {
     port=${host##*:}
     host=${host%:*}
     case "$port" in ''|*[!0-9]*) return 1 ;; esac
-    if [ -f "$prefix/usr/share/luci/menu.d/luci-app-keenproxy.json" ]; then
-        printf 'Panel: LuCI, Services > KeenProxy (http://%s/cgi-bin/luci/admin/services/keenproxy)\n' "$host"
-    else
+    for luci_file in \
+        usr/share/luci/menu.d/luci-app-keenproxy.json \
+        usr/share/rpcd/acl.d/luci-app-keenproxy.json \
+        usr/share/ucode/luci/controller/keenproxy.uc \
+        usr/share/ucode/luci/template/keenproxy.ut; do
+        [ -f "$prefix/$luci_file" ] && [ -s "$prefix/$luci_file" ] && continue
         printf 'Panel: ssh -L %s:127.0.0.1:%s root@%s, then open http://127.0.0.1:%s\n' "$port" "$port" "$host" "$port"
-    fi
+        printf 'If %s supports LuCI, install the matching luci-app-keenproxy files.\n%s\n' "$tag" \
+            'https://github.com/LokiVPN/keen-proxy/blob/master/docs/en/getting-started.md#install-the-luci-files--install-luci-files-'
+        return 0
+    done
+    printf 'Panel: LuCI, Services > KeenProxy (http://%s/cgi-bin/luci/admin/services/keenproxy)\n' "$host"
 }
 
 # Other interception and policy-routing services can claim the same traffic.
