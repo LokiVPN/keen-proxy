@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+## 0.17.0
+
+This release adds an optional group route confined to one subscription node, bounds background checks of manual connections, reuses the DNS refresh index, preserves SSH instructions when OpenWrt LuCI files are incomplete, and updates dependencies for security fixes. Configuration schema 6 and existing routes are unchanged. [0.17.0 release notes](docs/en/releases/0.17.0.md)
+
+- Add **Only this subscription node** to a group's route choices (`no_fallback: true` with a concrete subscription node). An unavailable node fails without using the subscription reserve; a node removed from the accepted subscription list blocks matching group traffic in the group's existing priority. Failed subscription fetches keep the last accepted list. Bulk route changes preserve these pins. This applies only to recognized group traffic while interception runs. [Use only one subscription node](docs/en/routing.md#only-subscription-node)
+- Check at most four manual connections at once, with a separate timeout for each started probe and observation times for failover decisions. Stop queued work after cancellation or configuration replacement. Reuse an immutable index of own DNS names until the configuration changes; provider-only names remain observation-only.
+- Print the LuCI link only when all four module files exist and are nonempty; otherwise retain the SSH tunnel command and module-install instructions. This checks files, not a live LuCI session.
+- Update Go to 1.27.5, x/net to v0.64.0 and x/crypto to v0.60.0 for security fixes. Remove an unchecked allocation capacity computation flagged by CodeQL when extracting runtime outbound tags.
+- Before downgrading with node-only groups configured, save them with an older supported route, such as **Block**; older releases reject `no_fallback` and cannot enforce the node-only restriction. [Upgrade and rollback](docs/en/releases/0.17.0.md#upgrade-and-rollback)
+
 ## 0.16.1
 
 This release names the failed Apply step in the panel and the diagnostic ZIP, detects storage damage through unreadable journal records and installed-file SHA256 checks, counts system resolver timeouts, and resumes journal persistence after storage failures. Configuration schema 6 is unchanged. [0.16.1 release notes](docs/en/releases/0.16.1.md)
