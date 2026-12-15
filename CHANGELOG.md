@@ -4,7 +4,7 @@
 
 ## 0.17.0
 
-This release adds an optional group route confined to one subscription node, preserves SSH instructions when OpenWrt LuCI files are incomplete, and updates dependencies for security fixes. Configuration schema 6 and existing routes are unchanged. [0.17.0 release notes](docs/en/releases/0.17.0.md)
+This release adds an optional group route confined to one subscription node, preserves SSH instructions when OpenWrt LuCI files are incomplete, and updates dependencies for security fixes. Configuration schema 6 and existing route settings are unchanged. [0.17.0 release notes](docs/en/releases/0.17.0.md)
 
 - Add **Only this subscription node** to a group's route choices (`no_fallback: true` with a concrete subscription node). An unavailable node fails without using the subscription reserve; a node removed from the accepted subscription list blocks matching group traffic in the group's existing priority. Failed subscription fetches keep the last accepted list. Bulk route changes preserve these pins. This applies only to recognized group traffic while interception runs. [Use only one subscription node](docs/en/routing.md#only-subscription-node)
 - Print the LuCI link only when all four module files exist and are nonempty; otherwise retain the SSH tunnel command and module-install instructions. This checks files, not a live LuCI session.
