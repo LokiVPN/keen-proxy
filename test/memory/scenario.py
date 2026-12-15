@@ -488,28 +488,31 @@ def echo_server(active_path):
         with lock:
             active += delta
             save()
-    def timed_out(peer):
+    def timed_out(peer, operation):
         # CLOCK_MONOTONIC is shared across network namespaces, so the stress
         # runner can compare this time with its own observations.
         nonlocal count
         with lock:
             count += 1
             if len(timeouts) < ECHO_TIMEOUT_EVENTS:
-                timeouts.append({"at": time.monotonic(), "peer_port": peer[1]})
+                timeouts.append({"at": time.monotonic(), "peer_port": peer[1], "operation": operation})
             save()
     update(0)
     class TCP(socketserver.BaseRequestHandler):
         def handle(self):
             update(1)
+            operation = "read"
             try:
                 self.request.settimeout(ECHO_IDLE_TIMEOUT)
                 while True:
                     data = self.request.recv(65536)
                     if not data:
                         return
+                    operation = "write"
                     self.request.sendall(data)
+                    operation = "read"
             except socket.timeout:
-                timed_out(self.client_address)
+                timed_out(self.client_address, operation)
                 return
             except OSError:
                 return

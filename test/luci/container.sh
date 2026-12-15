@@ -64,9 +64,11 @@ uloop.run();
 ' & pids="$pids $!"
 mkdir -p /var/run/keenproxy
 chmod 755 /var/run/keenproxy
+cp /work/luci/iptables-fixture.sh /tmp/keenproxy-test-iptables
+chmod +x /tmp/keenproxy-test-iptables
 start_daemon() {
     KEENPROXY_LUCI_SOCKET=/var/run/keenproxy/luci/relay.sock /work/keenproxy -config /tmp/config.yaml \
-        -rule-sets /tmp/rules -iptables /bin/true -iptables-restore /bin/true >>/tmp/daemon.log 2>&1 &
+        -rule-sets /tmp/rules -iptables /tmp/keenproxy-test-iptables -iptables-restore /tmp/keenproxy-test-iptables >>/tmp/daemon.log 2>&1 &
     daemon=$!
     pids="$pids $daemon"
 }
