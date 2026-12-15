@@ -24,9 +24,13 @@ func applyFenceJumps() []Jump {
 // their rule sets, DNS listener and policy route are replaced. Router
 // management uses INPUT without an interception mark or listener port.
 func (f *Firewall) FenceApply(ctx context.Context, plans []Plan) error {
-	if !f.IPv6() && f.kernelIPv6() {
+	kernelIPv6 := f.kernelIPv6()
+	if !f.IPv6() || !kernelIPv6 {
 		for _, p := range plans {
-			if p.IPv6 && len(p.only(true).Sources) != 0 {
+			if p.Block6 != nil {
+				return fmt.Errorf("cannot reconcile a recorded IPv6 block without ip6tables and kernel IPv6")
+			}
+			if kernelIPv6 && p.IPv6 && len(p.only(true).Sources) != 0 {
 				return fmt.Errorf("cannot fence active IPv6 interception without ip6tables")
 			}
 		}

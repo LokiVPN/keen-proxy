@@ -102,6 +102,15 @@ func (f *Firewall) CheckRecordedCleanup(configPath string) (bool, error) {
 	return true, nil
 }
 
+// ApplyScope records possible firewall ownership. A requested IPv6 block
+// still drives diagnostics, but without an IPv6 backend it owns no rules.
+func (f *Firewall) ApplyScope(p Plan) Plan {
+	if p.Block6 != nil && (!f.IPv6() || !f.kernelIPv6()) {
+		p.Block6 = nil
+	}
+	return p
+}
+
 func SaveApplyScope(path string, plans []Plan) error { return writeOwnedState(path, plans) }
 
 func writeOwnedState(path string, state any) error {

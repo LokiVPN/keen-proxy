@@ -22,11 +22,12 @@ const firewallVerifyRetryDelay = 250 * time.Millisecond
 func (d *Daemon) fenceApplyLocked(ctx context.Context, next netfilter.Plan) error {
 	if d.confirmedPlan == nil && !d.planOn && !d.planPending && d.planGuard == nil && len(d.applyFence) == 0 {
 		if d.opt.OwnershipPath != "" {
-			return netfilter.SaveApplyScope(netfilter.ApplyScopePath(d.opt.OwnershipPath), []netfilter.Plan{next})
+			return netfilter.SaveApplyScope(netfilter.ApplyScopePath(d.opt.OwnershipPath), []netfilter.Plan{d.opt.Firewall.ApplyScope(next)})
 		}
 		return nil
 	}
 	add := func(plan netfilter.Plan) {
+		plan = d.opt.Firewall.ApplyScope(plan)
 		if len(plan.Sources) != 0 && !slices.ContainsFunc(d.applyFence, func(existing netfilter.Plan) bool {
 			return reflect.DeepEqual(existing, plan)
 		}) {
@@ -122,7 +123,7 @@ func (d *Daemon) applyFirewallOrBlock6(ctx context.Context, verify bool) (*netfi
 						return nil, errors.Join(errors.New("replacement policy route is not verified after cleanup"), err)
 					}
 				}
-				if err := netfilter.SaveApplyScope(netfilter.ApplyScopePath(d.opt.OwnershipPath), []netfilter.Plan{d.plan}); err != nil {
+				if err := netfilter.SaveApplyScope(netfilter.ApplyScopePath(d.opt.OwnershipPath), []netfilter.Plan{d.opt.Firewall.ApplyScope(d.plan)}); err != nil {
 					d.planOn, d.planPending = false, true
 					return nil, err
 				}
