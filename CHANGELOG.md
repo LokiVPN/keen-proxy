@@ -9,6 +9,7 @@ This release adds an optional group route confined to one subscription node, pre
 - Add **Only this subscription node** to a group's route choices (`no_fallback: true` with a concrete subscription node). An unavailable node fails without using the subscription reserve; a node removed from the accepted subscription list blocks matching group traffic in the group's existing priority. Failed subscription fetches keep the last accepted list. Bulk route changes preserve these pins. This applies only to recognized group traffic while interception runs. [Use only one subscription node](docs/en/routing.md#only-subscription-node)
 - Print the LuCI link only when all four module files exist and are nonempty; otherwise retain the SSH tunnel command and module-install instructions. This checks files, not a live LuCI session.
 - Update Go to 1.27.5, x/net to v0.64.0 and x/crypto to v0.60.0 for security fixes. Remove an unchecked allocation capacity computation flagged by CodeQL when extracting runtime outbound tags.
+- Bundle preset catalog v0.7.0: add Roblox (two domains and its production IPv4 range) and 14 official IPv4/IPv6 ranges to Telegram, retaining existing entries and license notices.
 - Before downgrading with node-only groups configured, save them with an older supported route, such as **Block**; older releases reject `no_fallback` and cannot enforce the node-only restriction. [Upgrade and rollback](docs/en/releases/0.17.0.md#upgrade-and-rollback)
 
 ## 0.16.1
