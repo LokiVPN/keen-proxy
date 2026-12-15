@@ -18,6 +18,11 @@ import (
 	"github.com/ordo-systems/keen-proxy/internal/netfilter"
 )
 
+type dnsHandoffRunner interface {
+	netfilter.Runner
+	netfilter.Lister
+}
+
 type releaseOwner struct {
 	ID     string
 	Token  string
@@ -97,7 +102,7 @@ func ensureReleaseOwner(state string, policy daemon.ReleaseDNSPolicy) (releaseOw
 
 // handoffPhase checks the kernel's ownership marker and phase chain instead
 // of assuming the previous command completed before the installer stopped.
-func handoffPhase(ctx context.Context, run netfilter.ExecRunner, owner releaseOwner) (string, error) {
+func handoffPhase(ctx context.Context, run netfilter.Lister, owner releaseOwner) (string, error) {
 	tables, err := run.Output(ctx, "nft", "list", "tables")
 	if err != nil {
 		return "", err
@@ -139,7 +144,7 @@ func handoffPhase(ctx context.Context, run netfilter.ExecRunner, owner releaseOw
 	}
 }
 
-func standbyInventory(ctx context.Context, run netfilter.ExecRunner) ([]string, bool, error) {
+func standbyInventory(ctx context.Context, run netfilter.Lister) ([]string, bool, error) {
 	raw, err := run.Output(ctx, "ubus", "-t", "3", "call", "service", "list",
 		`{"name":"`+resolverService+`","verbose":true}`)
 	if err != nil {
@@ -151,21 +156,21 @@ func standbyInventory(ctx context.Context, run netfilter.ExecRunner) ([]string, 
 			Running bool     `json:"running"`
 		} `json:"instances"`
 	}
-	if err := json.Unmarshal(raw, &inventory); err != nil {
-		return nil, false, err
+	if err := json.Unmarshal(raw, &inventory); err != nil || inventory == nil {
+		return nil, false, errors.New("cannot read the standby DNS service inventory")
 	}
 	service, found := inventory[resolverService]
 	if !found {
 		return nil, false, nil
 	}
 	resolver, found := service.Instances["resolver"]
-	if !found || len(resolver.Command) == 0 {
+	if len(service.Instances) != 1 || !found || len(resolver.Command) == 0 {
 		return nil, false, errors.New("cannot establish ownership of the registered standby DNS service")
 	}
 	return resolver.Command, resolver.Running, nil
 }
 
-func ownsStandbyService(ctx context.Context, run netfilter.ExecRunner, owner releaseOwner) (bool, bool, error) {
+func ownsStandbyService(ctx context.Context, run netfilter.Lister, owner releaseOwner) (bool, bool, error) {
 	command, running, err := standbyInventory(ctx, run)
 	if err != nil || len(command) == 0 {
 		return false, false, err
@@ -179,7 +184,7 @@ func ownsStandbyService(ctx context.Context, run netfilter.ExecRunner, owner rel
 
 // resetDNSConntrack deletes only DNS translations from guarded sources
 // whose reply tuple points to the retired listener's port.
-func resetDNSConntrack(ctx context.Context, run netfilter.ExecRunner, policy daemon.ReleaseDNSPolicy, oldPort uint16) error {
+func resetDNSConntrack(ctx context.Context, run dnsHandoffRunner, policy daemon.ReleaseDNSPolicy, oldPort uint16) error {
 	for _, source := range policy.Sources {
 		family := "ipv4"
 		if source.Addr().Is6() {

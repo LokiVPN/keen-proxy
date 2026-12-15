@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"net"
+	"slices"
 
 	"github.com/vishvananda/netlink"
 	"golang.org/x/sys/unix"
@@ -251,7 +252,7 @@ func ownedRules(ops routeOps, want *netlink.Rule) ([]netlink.Rule, error) {
 }
 
 // RemoveOwned reconciles persisted route intent with kernel protocol tags.
-// Leave a borrowed object or a local default shared by the kept mark.
+// Preserve borrowed objects and the per-family objects needed by keep.
 func (r TProxyRoute) RemoveOwned(keep *TProxyRoute) error {
 	var errs []error
 	for _, family := range r.families() {
@@ -267,6 +268,12 @@ func (r TProxyRoute) RemoveOwned(keep *TProxyRoute) error {
 }
 
 func (r TProxyRoute) releaseOwnedFamily(ops routeOps, rt *netlink.Route, keep *TProxyRoute) error {
+	sharesKeptDefault := keep != nil && keep.Table == r.Table && slices.Contains(keep.families(), rt.Family)
+	// An IPv4-only and a dual-stack receipt can own the same IPv4 rule.
+	// Do not retire the rule just because the receipts cover different families.
+	if sharesKeptDefault && keep.Mark == r.Mark {
+		return nil
+	}
 	rule := r.ruleFor(rt.Family)
 	rule.Protocol, rule.Type = ownedRouteProtocol, unix.RTN_UNICAST
 	rules, err := ownedRules(ops, rule)
@@ -278,12 +285,8 @@ func (r TProxyRoute) releaseOwnedFamily(ops routeOps, rt *netlink.Route, keep *T
 			return fmt.Errorf("remove owned policy rule: %w", err)
 		}
 	}
-	if keep != nil && keep.Table == r.Table {
-		for _, family := range keep.families() {
-			if family == rt.Family {
-				return nil
-			}
-		}
+	if sharesKeptDefault {
+		return nil
 	}
 	routes, err := ops.RouteListFiltered(rt.Family, &netlink.Route{Table: r.Table}, netlink.RT_FILTER_TABLE)
 	if err != nil {

@@ -111,6 +111,8 @@ type Daemon struct {
 
 	// startupBlocked is protected by mu and closed on first successful activation.
 	startupBlocked chan struct{}
+	// undoActivation belongs to a first activation that has not committed.
+	undoActivation func(context.Context) error
 	// startingInterception is protected by mu; it journals apply phases
 	// during the first interception start only.
 	startingInterception bool
@@ -491,14 +493,22 @@ func applyActor(ctx context.Context) (by, from string) {
 	return who.Who, from
 }
 
+// A release snapshot uses the confirmed LAN address scope. Defer address
+// publication under the same admission fence as Apply.
+func (d *Daemon) releaseTransactionActive() bool {
+	if d.opt.ReleaseLock == "" {
+		return false
+	}
+	_, err := os.Lstat(d.opt.ReleaseLock)
+	return !errors.Is(err, fs.ErrNotExist)
+}
+
 func (d *Daemon) applyAdmissionLocked(ctx context.Context) error {
 	if d.closed || (d.runCtx != nil && d.runCtx.Err() != nil) {
 		return errors.New("daemon is stopping")
 	}
-	if d.opt.ReleaseLock != "" {
-		if _, err := os.Lstat(d.opt.ReleaseLock); !errors.Is(err, fs.ErrNotExist) {
-			return errors.New("configuration is locked by a release transaction")
-		}
+	if d.releaseTransactionActive() {
+		return errors.New("configuration is locked by a release transaction")
 	}
 	return ctx.Err()
 }
@@ -536,6 +546,11 @@ func (d *Daemon) applyConfigLocked(ctx context.Context, cfg *model.Config, save 
 	}
 	changes := configChanges(prev, cfg)
 	activation := d.startupBlocked
+	if activation != nil && len(d.applyFence) == 0 && (d.undoActivation != nil || d.routeOn) {
+		if err := d.cancelActivationLocked(); err != nil {
+			return inPhase(ApplyPhaseFirewall, err)
+		}
+	}
 	neighbors := d.neighbors
 	previousSubscriptions := d.subscriptions.states
 	previousHealth := d.health
@@ -557,10 +572,15 @@ func (d *Daemon) applyConfigLocked(ctx context.Context, cfg *model.Config, save 
 		restore := journalRestoreFailure(err)
 		var rollbackRestore *journal.RestoreDiagnostic
 		if activation != nil {
-			d.log.Error("configuration failed to activate, interception remains inactive", "err", err)
-			d.restoreInactiveLocked(prev)
+			d.log.Error("configuration failed to activate", "err", err)
+			cleanupErr := d.restoreInactiveLocked(prev)
 			d.neighbors = neighbors
-			details += "; interception remains inactive"
+			if cleanupErr == nil {
+				details += "; interception remains inactive"
+			} else {
+				err = errors.Join(err, cleanupErr)
+				details += "; rollback incomplete: " + cleanupErr.Error()
+			}
 		} else if prev != nil {
 			d.log.Error("new configuration failed to apply, restoring previous configuration", "err", err)
 			rollbackCtx, cancelRollback := context.WithTimeout(context.Background(), applyRuntimeTimeout)
@@ -578,7 +598,7 @@ func (d *Daemon) applyConfigLocked(ctx context.Context, cfg *model.Config, save 
 				details += "; previous configuration restored"
 			}
 		} else {
-			d.restoreInactiveLocked(nil)
+			err = errors.Join(err, d.restoreInactiveLocked(nil))
 		}
 		entry := journal.Entry{Actor: by, Action: "Configuration apply failed", Target: "config", Result: "error", Details: details + from, ApplyPhase: ApplyPhase(err)}
 		if restore != nil || rollbackRestore != nil {
@@ -596,13 +616,19 @@ func (d *Daemon) applyConfigLocked(ctx context.Context, cfg *model.Config, save 
 		if err != nil {
 			restoreBalanceSessions()
 			d.subscriptions.states, d.health = previousSubscriptions, previousHealth
-			d.restoreInactiveLocked(prev)
+			cleanupErr := d.restoreInactiveLocked(prev)
 			d.neighbors = neighbors
-			d.audit(by, "Configuration apply failed", "config", "error", err.Error()+"; interception remains inactive"+from)
+			details := err.Error() + "; interception remains inactive"
+			if cleanupErr != nil {
+				details = err.Error() + "; rollback incomplete: " + cleanupErr.Error()
+				err = errors.Join(err, cleanupErr)
+			}
+			d.audit(by, "Configuration apply failed", "config", "error", details+from)
 			return err
 		}
 		d.commitMemoryLimit(cfg)
 		d.live.Store(cfg)
+		d.undoActivation = nil
 		d.startupBlocked = nil
 		close(activation)
 	}
@@ -1020,6 +1046,13 @@ func (d *Daemon) applyLocked(ctx context.Context, cfg *model.Config) error {
 	d.setFirewallPlan(out.Plan)
 	d.fenceReady = true
 	phase = timing.begin("firewall")
+	if d.startupBlocked != nil && len(d.applyFence) == 0 {
+		undo, err := d.opt.Firewall.SnapshotActivation(ctx, d.plan)
+		if err != nil {
+			return inPhase(ApplyPhaseFirewall, err)
+		}
+		d.undoActivation = undo
+	}
 	err = d.installFirewall(ctx)
 	timing.end("firewall", phase, err == nil)
 	if err != nil {
@@ -1064,12 +1097,17 @@ func (d *Daemon) shutdown() {
 	if g := d.domainGeneration.Load(); g != nil {
 		g.cancel()
 	}
-	if len(d.applyFence) != 0 || d.planGuard != nil || (d.planPending && (d.confirmedPlan != nil || d.opt.OpenWrt)) {
+	if d.undoActivation != nil {
+		if err := d.cancelActivationLocked(); err != nil {
+			d.log.Warn("cancel activation during shutdown", "err", err)
+		}
+		d.closeInterceptionLocked()
+	} else if len(d.applyFence) != 0 || d.planGuard != nil || (d.planPending && (d.confirmedPlan != nil || d.opt.OpenWrt)) {
 		d.closeInterceptionLocked()
 	} else {
 		d.stopInterceptionLocked()
 	}
-	if d.opt.OnCleanupNeeded != nil && (d.planOn || d.planPending || d.planGuard != nil || d.confirmedPlan != nil || d.routeOn || len(d.applyFence) != 0) {
+	if d.opt.OnCleanupNeeded != nil && (d.planOn || d.planPending || d.planGuard != nil || d.confirmedPlan != nil || d.routeOn || len(d.applyFence) != 0 || d.undoActivation != nil) {
 		d.opt.OnCleanupNeeded()
 	}
 	d.geo.set.Close()
@@ -1082,8 +1120,14 @@ func (d *Daemon) shutdown() {
 // stopInterceptionLocked detaches firewall and routing state before closing listeners.
 func (d *Daemon) stopInterceptionLocked() {
 	var err error
-	if d.planOn || d.planPending || d.planGuard != nil || d.confirmedPlan != nil || len(d.applyFence) != 0 {
-		err = d.removeFirewall()
+	var recordedIPv6 bool
+	// An explicit shutdown must preserve receipts if the previous backend
+	// disappeared. Apply rollback retains its own generation and scope logic.
+	if d.closed && d.opt.OwnershipPath != "" {
+		recordedIPv6, err = d.opt.Firewall.CheckRecordedCleanup(d.opt.OwnershipPath)
+	}
+	if err == nil && (recordedIPv6 || d.planOn || d.planPending || d.planGuard != nil || d.confirmedPlan != nil || len(d.applyFence) != 0) {
+		err = d.removeFirewall(recordedIPv6)
 	}
 	if err == nil {
 		err = d.removeRouteLocked()
@@ -1128,11 +1172,40 @@ func (d *Daemon) removeRouteLocked() error {
 	return nil
 }
 
+// cancelActivationLocked undoes only the first activation's changes. Keep
+// its receipt available if rollback could not finish.
+func (d *Daemon) cancelActivationLocked() error {
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	if d.undoActivation != nil {
+		if err := d.undoActivation(ctx); err != nil {
+			return fmt.Errorf("cancel interception activation: %w", err)
+		}
+	}
+	if err := d.removeRouteLocked(); err != nil {
+		return err
+	}
+	if d.opt.OwnershipPath != "" {
+		if err := netfilter.ClearOwnedState(netfilter.ApplyScopePath(d.opt.OwnershipPath)); err != nil {
+			return err
+		}
+	}
+	d.undoActivation = nil
+	d.planOn, d.planPending, d.fenceReady = false, false, false
+	d.closeInterceptionLocked()
+	return nil
+}
+
 // restoreInactiveLocked tears down a failed first activation without activating
 // the saved configuration that was intentionally skipped at startup.
-func (d *Daemon) restoreInactiveLocked(cfg *model.Config) {
+func (d *Daemon) restoreInactiveLocked(cfg *model.Config) error {
+	var err error
 	if d.opt.OwnershipPath != "" && len(d.applyFence) != 0 {
 		d.closeInterceptionLocked()
+	} else if d.startupBlocked != nil {
+		err = d.cancelActivationLocked()
+		// A failed cancellation must not be reinstalled by the watchdog.
+		d.planOn, d.planPending, d.fenceReady = false, false, false
 	} else {
 		d.stopInterceptionLocked()
 	}
@@ -1153,6 +1226,7 @@ func (d *Daemon) restoreInactiveLocked(cfg *model.Config) {
 		d.live.Store(nil)
 	}
 	d.resetDomainGeneration()
+	return err
 }
 
 // stageMemoryLimit applies cfg's recommendation, or the selected startup/default budget when unset.
@@ -1232,6 +1306,10 @@ func (d *Daemon) watchLocked(ctx context.Context, trigger string) {
 		return
 	}
 	if ctx.Err() != nil || (!d.planOn && !d.planPending) {
+		return
+	}
+	if d.releaseTransactionActive() {
+		d.checkFirewall(ctx, trigger)
 		return
 	}
 	n, a6, l4 := d.readNeighbors(d.cfg), d.readAddresses6(d.cfg), d.readLocal4()
@@ -1415,12 +1493,18 @@ func (d *Daemon) readNeighbors(cfg *model.Config) map[string]netip.Addr {
 }
 
 // removeFirewall removes active interception rules using a fresh bounded context.
-func (d *Daemon) removeFirewall() error {
+func (d *Daemon) removeFirewall(recordedIPv6 bool) error {
 	// Use a fresh context because cleanup must run after the serving context is canceled.
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 	plan := d.plan
-	plan.IPv6 = plan.IPv6 || slices.ContainsFunc(d.applyFence, func(p netfilter.Plan) bool { return p.IPv6 })
+	ipv6 := recordedIPv6 || plan.IPv6 || slices.ContainsFunc(d.applyFence, func(p netfilter.Plan) bool { return p.IPv6 })
+	if d.closed && d.opt.OwnershipPath != "" {
+		if err := d.opt.Firewall.DetachObsoleteInterception(ctx, plan, ipv6); err != nil {
+			return fmt.Errorf("detach obsolete interception before stopping: %w", err)
+		}
+	}
+	plan.IPv6 = ipv6
 	if err := d.opt.Firewall.Remove(ctx, plan); err != nil {
 		return err
 	}

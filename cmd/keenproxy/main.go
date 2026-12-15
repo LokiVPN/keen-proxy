@@ -48,7 +48,7 @@ func main() {
 	keeneticAuth := flag.String("keenetic-auth-origin", os.Getenv("KEENPROXY_KEENETIC_AUTH_ORIGIN"), "local KeeneticOS HTTP origin for browser sign-in; empty derives it on Keenetic, off disables")
 	startupProtocol := flag.Bool("startup-state-protocol", false, "print the service readiness protocol version and exit")
 	cleanup := flag.Bool("cleanup", false, "remove interception rules left by a stopped daemon and exit")
-	releaseDNS := flag.String("release-dns", "", "manage the native OpenWrt DNS handoff (protocol, prepare, release)")
+	releaseDNS := flag.String("release-dns", "", "manage the native OpenWrt DNS handoff (protocol, prepare, release, resume)")
 	releaseState := flag.String("release-state", "/var/run/keenproxy", "OpenWrt service state directory")
 	watchDNS := flag.String("watch-dns", "", "observe the DNS handler in the OpenWrt service process")
 	maintenance := flag.String("dns-maintenance", "", "manage an explicit OpenWrt DNS maintenance barrier")

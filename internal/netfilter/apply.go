@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"slices"
 	"strings"
 	"time"
 
@@ -461,9 +462,54 @@ func jumpAbsent(err error, j Jump) bool {
 		bytes.Contains(exit.Stderr, []byte("Address family not supported"))
 }
 
-// Remove detaches jumps before flushing and deleting owned chains so client
-// DNS immediately returns to the router resolver (fail-open). The IPv6
-// block is removed too, whatever the plan.
+// ReconcileInterception removes obsolete entry jumps left by an interrupted
+// mode change. Only unconditional jumps to KeenProxy's private chains are
+// detached; the current plan's chains and other firewall rules are untouched.
+func (f *Firewall) ReconcileInterception(ctx context.Context, p Plan) error {
+	if p.IPv6 {
+		if !f.IPv6() || !f.kernelIPv6() {
+			return errors.New("cannot verify requested IPv6 interception without ip6tables and kernel IPv6")
+		}
+		if f.ipv6Err != nil {
+			return fmt.Errorf("cannot verify requested IPv6 interception: %w", f.ipv6Err)
+		}
+	}
+	if err := f.DetachObsoleteInterception(ctx, p, true); err != nil {
+		return err
+	}
+	if failure := f.Check(ctx, p); failure != nil {
+		return fmt.Errorf("verify reconciled interception: %s", failure.Error)
+	}
+	return nil
+}
+
+// DetachObsoleteInterception removes entry jumps outside the known plan.
+// A terminal stop checks the families it owned, including those in receipts.
+func (f *Firewall) DetachObsoleteInterception(ctx context.Context, p Plan, ipv6 bool) error {
+	all := Plan{Mode: model.InterceptTProxy, IPv6: ipv6}
+	for _, fam := range f.planFamilies(all, true) {
+		var keep []Jump
+		if !fam.plan.v6 || p.IPv6 {
+			keep = p.only(fam.plan.v6).Jumps()
+		}
+		obsolete := slices.DeleteFunc(fam.plan.Jumps(), func(j Jump) bool {
+			return slices.Contains(keep, j)
+		})
+		if err := f.detach(ctx, fam, obsolete); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// RemoveOwned cleans up after a dead daemon whose installed mode and
+// families may differ from the saved configuration.
+func (f *Firewall) RemoveOwned(ctx context.Context) error {
+	return f.Remove(ctx, Plan{Mode: model.InterceptTProxy, IPv6: true})
+}
+
+// Remove stops a known plan. Dormant chains from a different mode do not
+// belong to the running plan. The IPv6 block is removed independently.
 func (f *Firewall) Remove(ctx context.Context, p Plan) error {
 	if f.NftCleanup != "" {
 		handled, err := f.removeNft(ctx, p)
@@ -472,7 +518,7 @@ func (f *Firewall) Remove(ctx context.Context, p Plan) error {
 		}
 	}
 	var errs []error
-	for _, fam := range f.families(p) {
+	for _, fam := range f.planFamilies(p, true) {
 		errs = append(errs, f.remove(ctx, fam, append(applyFenceJumps(), fam.plan.Jumps()...)))
 	}
 	if err := errors.Join(errs...); err != nil {
@@ -504,6 +550,10 @@ func (f *Firewall) remove(ctx context.Context, fam family, jumps []Jump) error {
 	if err := f.detach(ctx, fam, jumps); err != nil {
 		return err
 	}
+	return f.removeChains(ctx, fam, jumps)
+}
+
+func (f *Firewall) removeChains(ctx context.Context, fam family, jumps []Jump) error {
 	var errs []error
 	seen := map[string]bool{}
 	for _, j := range jumps {

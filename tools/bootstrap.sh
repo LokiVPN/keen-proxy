@@ -8,7 +8,8 @@ fail() { printf 'KeenProxy: %s\n' "$*" >&2; exit 1; }
 usage() {
     printf '%s\n' 'Usage: sh -s -- [--version vX.Y.Z] [--lite]' \
         '       sh -s -- --version vX.Y.Z --expect-current vX.Y.Z [--lite]' \
-        '       sh -s -- --uninstall'
+        '       sh -s -- --uninstall' \
+        '       sh -s -- --resume-dns-handoff'
 }
 
 platform=${KEENPROXY_PLATFORM:-}
@@ -58,6 +59,7 @@ version=
 expected_current=
 variant=full
 uninstall=0
+resume_dns=0
 legacy_optout=0
 while [ "$#" -gt 0 ]; do
     case "$1" in
@@ -67,6 +69,7 @@ while [ "$#" -gt 0 ]; do
         # Preserve the old updater/CLI input without installing a separate client.
         --without-trusttunnel) legacy_optout=1 ;;
         --uninstall) uninstall=1 ;;
+        --resume-dns-handoff) resume_dns=1 ;;
         -h|--help) usage; exit 0 ;;
         *) usage >&2; fail "unknown option: $1" ;;
     esac
@@ -74,6 +77,12 @@ while [ "$#" -gt 0 ]; do
 done
 if [ "$uninstall" = 1 ] && { [ -n "$version$expected_current" ] || [ "$variant" = lite ] || [ "$legacy_optout" = 1 ]; }; then
     fail '--uninstall cannot be combined with installation options'
+fi
+if [ "$resume_dns" = 1 ] && {
+    [ "$platform" != openwrt ] || [ "$prefix" != / ] || [ "$uninstall" = 1 ] ||
+        [ -n "$version$expected_current" ] || [ "$variant" = lite ] || [ "$legacy_optout" = 1 ];
+}; then
+    fail '--resume-dns-handoff is only available on native OpenWrt and takes no installation options'
 fi
 if [ -n "$expected_current" ] && [ -z "$version" ]; then
     fail '--expect-current requires an explicit --version'
@@ -545,10 +554,15 @@ hold_release_dns() {
         fail 'candidate release lacks protected DNS handoff; previous service left running'
     ln "$work/payload/$binary_path" "$work/dns-handoff" ||
         fail 'could not retain the DNS handoff executable; previous service left running'
+    [ "$("$work/dns-handoff" -release-dns resume-protocol 2>/dev/null)" = 3 ] ||
+        fail 'candidate release cannot verify the protected return path; previous service left running'
+    hold_native_return_lock || fail 'cannot lock the DNS return checkpoint; previous service left running'
+    "$work/dns-handoff" -release-dns preflight-return -release-state "$state" ||
+        fail 'cannot write the DNS return checkpoint; previous service left running'
     if ! "$work/dns-handoff" -release-dns prepare -release-state "$state"; then
-        if [ -f "$state/release-policy.json" ] &&
-            ! "$work/dns-handoff" -release-dns release -release-state "$state"; then
-            retain_handoff_work=1
+        if [ -f "$state/release-policy.json" ]; then
+            dns_held=1
+            complete_dns_return || :
         fi
         fail 'could not arm protected DNS handoff; previous service left running'
     fi
@@ -559,6 +573,74 @@ release_dns() {
     [ "$dns_held" = 1 ] || return 0
     "$work/dns-handoff" -release-dns release -release-state "$state" || return 1
     dns_held=0
+}
+
+hold_native_return_lock() {
+    local reason
+    [ "$return_lock_held" = 0 ] || return 0
+    if [ ! -d "$lock" ] || [ -L "$lock" ]; then
+        reason='no native installer lock to verify'
+    elif ! command -v flock >/dev/null; then
+        reason='flock is required to verify the native installer lock'
+    elif ! exec 9<"$lock"; then
+        reason='could not open the native installer lock'
+    elif ! flock -n 9; then
+        reason='another installer or DNS return is active'
+    else
+        return_lock_held=1
+        return 0
+    fi
+    printf 'KeenProxy: %s; retaining DNS protection\n' "$reason" >&2
+    return 1
+}
+
+# Record a terminal return point before changing DNS or forwarding. An
+# interrupted installer may be recovered only through this exact lock.
+complete_dns_return() {
+    [ "$dns_held" = 1 ] || { release_forwarding routed; return; }
+    retain_handoff_work=1
+    hold_native_return_lock || return 1
+    "$work/dns-handoff" -release-dns "record-return:$held4$held6" -release-state "$state" || return 1
+    return_record=1
+    release_dns || return 1
+    "$work/dns-handoff" -release-dns verify-path -release-state "$state" || return 1
+    release_forwarding routed || return 1
+    "$work/dns-handoff" -release-dns confirm-return -release-state "$state" || return 1
+    retain_handoff_work=0
+}
+
+resume_dns_return() {
+    local claim phase
+    state="$prefix/var/run/keenproxy"
+    hold_native_return_lock || return 1
+    # Use the installed tool for verification before invoking the staged helper.
+    [ -f "$prefix/$binary_path" ] && [ ! -L "$prefix/$binary_path" ] &&
+        [ "$("$prefix/$binary_path" -release-dns resume-protocol 2>/dev/null)" = 3 ] ||
+        fail 'installed release cannot verify the native DNS return checkpoint'
+    claim=$("$prefix/$binary_path" -release-dns verify-return -release-state "$state") ||
+        fail 'cannot verify the previous installer and DNS return checkpoint; retaining DNS protection'
+    {
+        IFS= read -r work && read -r held4 held6 phase
+    } <<EOF || fail 'cannot read the verified DNS return checkpoint'
+$claim
+EOF
+    retain_handoff_work=1
+    return_record=1
+    case "$phase" in
+        pending)
+            service_action check || fail 'no managed running release; retaining DNS protection'
+            "$work/dns-handoff" -release-dns resume -release-state "$state" ||
+                fail 'cannot finish the guarded DNS return'
+            "$work/dns-handoff" -release-dns verify-path -release-state "$state" ||
+                fail 'cannot verify the replacement path; retaining forwarding protection'
+            release_forwarding routed || fail 'could not release the forwarding guard'
+            "$work/dns-handoff" -release-dns confirm-return -release-state "$state" ||
+                fail 'cannot confirm the terminal DNS return'
+            ;;
+        done) ;;
+        *) fail 'invalid DNS return phase' ;;
+    esac
+    retain_handoff_work=0
 }
 
 save_autostart() {
@@ -590,30 +672,44 @@ finish() {
     fi
     if [ "$restart_previous" = 1 ] && [ "$keep_work" = 0 ]; then
         if start_release; then
-            if release_dns; then
-                release_forwarding routed || result=1
-            else
-                result=1
-            fi
+            complete_dns_return || result=1
         else
             echo 'KeenProxy: previous service did not restore routing; check its status' >&2
         fi
-    elif [ "$dns_held" = 1 ] && [ "$start_attempted" = 0 ] && [ "$replacing" = 0 ]; then
-        release_dns || result=1
+    elif [ "$dns_held" = 1 ] && [ "$retain_handoff_work" = 0 ] &&
+         [ "$start_attempted" = 0 ] && [ "$replacing" = 0 ]; then
+        complete_dns_return || result=1
     fi
     if [ "$dns_held" = 1 ] || [ "$retain_handoff_work" = 1 ]; then
-        echo "KeenProxy: DNS handoff state retained at $work; restore the guarded release from the LAN" >&2
+        if [ "$return_record" = 1 ]; then
+            echo "KeenProxy: DNS handoff retained at $work; run --resume-dns-handoff from the LAN" >&2
+        else
+            echo "KeenProxy: DNS handoff retained at $work; restore the guarded release from the LAN" >&2
+        fi
         keep_work=1
     fi
     if [ "$held4$held6" != 00 ]; then
         echo 'KeenProxy: forwarding guard remains active; restore a working release from the LAN' >&2
+    fi
+    if [ "$return_record" = 1 ] && [ "$keep_work" = 0 ]; then
+        finalizer="$work/dns-handoff"
+        if [ "$resume_dns" = 1 ]; then finalizer="$prefix/$binary_path"; fi
+        if "$finalizer" -release-dns finalize-return -release-state "$state"; then
+            if [ "$resume_dns" = 1 ]; then echo 'KeenProxy: DNS handoff completed'; fi
+        else
+            echo 'KeenProxy: DNS returned but its transaction could not be finalized' >&2
+            result=1
+        fi
+        exit "$result"
     fi
     if [ -n "$service_lock" ] && [ "$dns_held$retain_handoff_work" = 00 ]; then
         rm -f "$service_lock/owner" || :
         rmdir "$service_lock" || :
     fi
     if [ -n "$work" ] && [ "$keep_work" = 0 ]; then rm -rf "$work"; fi
-    rmdir "$lock" || :
+    if [ "$lock_created" = 1 ] && { [ "$platform" != openwrt ] || [ "$keep_work" = 0 ]; }; then
+        rmdir "$lock" 2>/dev/null || :
+    fi
     exit "$result"
 }
 
@@ -701,7 +797,13 @@ if [ -e "$service" ] || [ -L "$service" ]; then
 fi
 mkdir -p "$prefix/tmp" "$prefix/var/lock"
 lock="$prefix/var/lock/keenproxy-install.lock"
-mkdir "$lock" 2>/dev/null || fail 'another installer is active or an interrupted run left a lock'
+lock_created=0
+if [ "$resume_dns" = 0 ]; then
+    mkdir "$lock" 2>/dev/null || fail 'another installer is active or an interrupted run left a lock'
+    lock_created=1
+fi
+return_lock_held=0
+return_record=0
 work=
 service_lock=
 config_kept=
@@ -723,6 +825,10 @@ dns_held=0
 retain_handoff_work=0
 trap finish EXIT
 trap 'exit 1' HUP INT TERM
+if [ "$resume_dns" = 1 ]; then
+    resume_dns_return
+    exit 0
+fi
 if [ "$platform" = openwrt ]; then
     mkdir -p "$prefix/usr/share/keenproxy"
     work=$(mktemp -d "$prefix/usr/share/keenproxy/keenproxy-release.XXXXXX")
@@ -836,6 +942,9 @@ fi
 if [ -f "$service" ]; then
     # A previous failed transaction may have deliberately left these rules in place.
     find_forwarding_guard
+    if [ "$platform" = openwrt ] && [ "$held4$held6" != 00 ]; then
+        fail 'a previous forwarding guard remains; inspect its owning transaction from the LAN'
+    fi
     if [ "$changed" = 1 ] || [ "$was_running" = 0 ]; then
         hold_release_dns
         hold_forwarding
@@ -859,7 +968,7 @@ if [ "$changed" = 1 ]; then
     if [ "$platform" = openwrt ] && [ "$autostart_saved" = 0 ]; then
         service_action enable || fail 'could not enable service autostart'
     fi
-    if ! release_dns; then
+    if [ "$dns_held" = 1 ] && ! complete_dns_return; then
         # A partial DNS return may already direct new clients to the live
         # replacement. Avoid stopping that resolver during cleanup recovery.
         replacing=0

@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"crypto/rand"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -36,50 +37,153 @@ func maintenanceBarrier(action, state, iptables, previous, candidate string) err
 	if !isOpenWrt() || os.Geteuid() != 0 {
 		return errors.New("requires native OpenWrt root")
 	}
-	if info, err := os.Lstat(filepath.Join(state, "action.lock", "owner")); err != nil || !info.Mode().IsRegular() {
-		return errors.New("requires the maintenance service lock")
+	token, err := installerToken(state)
+	if err != nil {
+		return err
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
 	run := netfilter.ExecRunner{}
 	path := filepath.Join(state, "maintenance-policy.json")
 	if action == "prepare" {
-		return prepareMaintenance(ctx, run, path, iptables, previous, candidate)
+		return prepareMaintenance(ctx, run, path, token, iptables, previous, candidate)
 	}
-	raw, err := os.ReadFile(path)
+	owner, err := readMaintenanceOwner(path, token)
 	if err != nil {
 		return err
 	}
-	var saved maintenanceScope
-	if err := json.Unmarshal(raw, &saved); err != nil {
+	if err := verifyMaintenanceNoOffload(ctx, run); err != nil {
 		return err
 	}
-	if err := run.Run(ctx, "", "nft", "list", "table", "inet", maintenanceTable); err != nil {
-		return errors.New("maintenance barrier is absent or cannot be verified")
+	if action == "released" {
+		if !owner.Releasing {
+			return errors.New("maintenance barrier release has not been authorized")
+		}
+		tables, err := run.Output(ctx, "nft", "list", "tables")
+		if err != nil {
+			return err
+		}
+		if slices.Contains(strings.Split(string(tables), "\n"), "table inet "+maintenanceTable) {
+			return errors.New("maintenance barrier is still installed")
+		}
+		return verifyMaintenanceRelease(ctx, run, iptables, owner)
 	}
-	if action == "verify" {
+	if err := verifyMaintenanceBarrier(ctx, run, owner); err != nil {
+		return err
+	}
+	switch action {
+	case "verify":
 		return nil
-	}
-	if action != "release" && action != "recheck" {
+	case "rollback-check":
+		running, err := verifyMaintenanceRollbackProcess(ctx, run, "/usr/bin/keenproxy")
+		if err != nil {
+			return err
+		}
+		if running {
+			fmt.Println("running")
+		} else {
+			fmt.Println("stopped")
+		}
+		return nil
+	case "recheck":
+		live, port, err := inspectMaintenance(ctx, run, iptables)
+		if err != nil {
+			return err
+		}
+		if !reflect.DeepEqual(owner.Scope, live) {
+			return errors.New("live DNS interception sources differ from the guarded sources")
+		}
+		cfg, err := model.Load("/etc/keenproxy/config.yaml")
+		if err != nil {
+			return err
+		}
+		if err := verifyNativeReleasePath(ctx, run, iptables, cfg, live.LAN, live.Sources, port); err != nil {
+			return err
+		}
+		return nil
+	case "release":
+		if err := verifyMaintenanceRelease(ctx, run, iptables, owner); err != nil {
+			return err
+		}
+		owner.Releasing = true
+		if err := writeMaintenanceOwner(path, owner, false); err != nil {
+			return err
+		}
+		return run.Run(ctx, "", "nft", "delete", "table", "inet", maintenanceTable)
+	default:
 		return errors.New("unknown maintenance barrier action")
 	}
-	live, err := inspectMaintenance(ctx, run, iptables)
+}
+
+func prepareMaintenance(ctx context.Context, run dnsHandoffRunner, path, token, iptables, previous, candidate string) error {
+	if err := verifyMaintenanceNoOffload(ctx, run); err != nil {
+		return err
+	}
+	scope, _, err := inspectMaintenance(ctx, run, iptables)
 	if err != nil {
 		return err
 	}
-	if !reflect.DeepEqual(saved, live) {
-		return errors.New("live DNS interception sources differ from the guarded sources")
+	for _, config := range []string{previous, candidate} {
+		expected, err := configuredMaintenanceScope(config)
+		if err != nil || !reflect.DeepEqual(scope, expected) {
+			return errors.New("maintenance requires both saved configurations to match the live static source scope")
+		}
 	}
-	if action == "recheck" {
-		return nil
-	}
-	if err := run.Run(ctx, "", "nft", "delete", "table", "inet", maintenanceTable); err != nil {
+	local, err := maintenanceLocalAddresses()
+	if err != nil {
 		return err
 	}
-	return os.Remove(path)
+	owner := maintenanceOwner{ID: strings.ToLower(rand.Text()), Token: token, Scope: scope, Local: local}
+	batch, err := owner.batch()
+	if err != nil {
+		return err
+	}
+	if err := writeMaintenanceOwner(path, owner, true); err != nil {
+		return err
+	}
+	if err := run.Run(ctx, string(batch), "nft", "-j", "-f", "-"); err != nil {
+		if ctx.Err() == nil {
+			_ = os.Remove(path)
+		}
+		return err
+	}
+	return verifyMaintenanceBarrier(ctx, run, owner)
 }
 
-func prepareMaintenance(ctx context.Context, run netfilter.ExecRunner, path, iptables, previous, candidate string) error {
+func writeMaintenanceOwner(path string, owner maintenanceOwner, newRecord bool) error {
+	tmp, err := os.CreateTemp(filepath.Dir(path), ".maintenance-policy-*")
+	if err != nil {
+		return err
+	}
+	defer os.Remove(tmp.Name())
+	if err := errors.Join(json.NewEncoder(tmp).Encode(owner), tmp.Sync(), tmp.Close()); err != nil {
+		return err
+	}
+	if newRecord {
+		return os.Link(tmp.Name(), path)
+	}
+	return os.Rename(tmp.Name(), path)
+}
+
+func verifyMaintenanceRelease(ctx context.Context, run dnsHandoffRunner, iptables string, owner maintenanceOwner) error {
+	if running, err := verifyMaintenanceProcess(ctx, run, "/proc", "/usr/bin/keenproxy"); err != nil || !running {
+		return errors.New("cannot verify the running managed process; retaining maintenance state")
+	}
+	live, port, err := inspectMaintenance(ctx, run, iptables)
+	if err != nil {
+		return err
+	}
+	if !reflect.DeepEqual(owner.Scope, live) {
+		return errors.New("live DNS interception sources differ from the guarded sources")
+	}
+	cfg, err := model.Load("/etc/keenproxy/config.yaml")
+	if err != nil {
+		return err
+	}
+	return verifyNativeReleasePath(ctx, run, iptables, cfg, live.LAN, live.Sources, port)
+}
+
+func verifyMaintenanceNoOffload(ctx context.Context, run netfilter.Lister) error {
 	raw, err := run.Output(ctx, "nft", "-j", "-t", "list", "ruleset")
 	if err != nil {
 		return err
@@ -96,34 +200,6 @@ func prepareMaintenance(ctx context.Context, run netfilter.ExecRunner, path, ipt
 		if len(object.Flowtable) != 0 {
 			return errors.New("maintenance requires flow offload to be disabled")
 		}
-	}
-	scope, err := inspectMaintenance(ctx, run, iptables)
-	if err != nil {
-		return err
-	}
-	for _, config := range []string{previous, candidate} {
-		expected, err := configuredMaintenanceScope(config)
-		if err != nil || !reflect.DeepEqual(scope, expected) {
-			return errors.New("maintenance requires both saved configurations to match the live static source scope")
-		}
-	}
-	local, err := maintenanceLocalAddresses()
-	if err != nil {
-		return err
-	}
-	file, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
-	if err != nil {
-		return err
-	}
-	if err := errors.Join(json.NewEncoder(file).Encode(scope), file.Close()); err != nil {
-		_ = os.Remove(path)
-		return err
-	}
-	if err := run.Run(ctx, maintenanceRules(scope, local), "nft", "-f", "-"); err != nil {
-		if ctx.Err() == nil {
-			_ = os.Remove(path)
-		}
-		return err
 	}
 	return nil
 }
@@ -152,33 +228,56 @@ func configuredMaintenanceScope(path string) (maintenanceScope, error) {
 	return scope, nil
 }
 
-func inspectMaintenance(ctx context.Context, run netfilter.ExecRunner, iptables string) (maintenanceScope, error) {
+func inspectMaintenance(ctx context.Context, run dnsHandoffRunner, iptables string) (maintenanceScope, uint16, error) {
+	scope, port, err := inspectMaintenanceHooks(ctx, run, iptables)
+	if err != nil {
+		return scope, 0, err
+	}
+	if err := probeReleaseDNS(ctx, port, ""); err != nil {
+		return scope, 0, fmt.Errorf("live maintenance DNS sockets: %w", err)
+	}
+	return scope, port, nil
+}
+
+// Native release supports the dual-stack NAT DNS shape checked above. Derive
+// expected data interception from the same saved mode, marks and socket ports.
+func verifyNativeReleasePath(ctx context.Context, run netfilter.Runner, iptables string, cfg *model.Config, lan string, sources []netip.Prefix, port uint16) error {
+	fw := netfilter.NewFirewall()
+	fw.Run, fw.IPTables = run, iptables
+	fw.IP6Tables = siblingTool("", iptables, "ip6tables")
+	fw.Restore6 = siblingTool("", iptables, "ip6tables-restore")
+	p := netfilter.Plan{
+		Mode: cfg.Intercept.Mode, IPv6: true, LAN: lan, Sources: sources,
+		DNSListen: netip.AddrPortFrom(netip.IPv6Unspecified(), port), FWMark: cfg.Intercept.FWMark,
+		TCPPort: cfg.Intercept.TCPPort, UDPPort: cfg.Intercept.UDPPort,
+	}
+	return fw.VerifyReleasePath(ctx, p, cfg.Intercept.RouteTable)
+}
+
+func inspectMaintenanceHooks(ctx context.Context, run dnsHandoffRunner, iptables string) (maintenanceScope, uint16, error) {
 	var scope maintenanceScope
 	port := 0
 	tools := []string{iptables, siblingTool("", iptables, "ip6tables")}
 	for i, tool := range tools {
 		version, err := run.Output(ctx, tool, "--version")
 		if err != nil || !strings.Contains(string(version), "(nf_tables)") {
-			return scope, errors.New("maintenance requires both iptables-nft families")
+			return scope, 0, errors.New("maintenance requires both iptables-nft families")
 		}
 		if err := run.Run(ctx, "", tool, "-w", "-t", "nat", "-C", "PREROUTING", "-j", netfilter.ChainDNS); err != nil {
-			return scope, fmt.Errorf("live DNS hook: %w", err)
+			return scope, 0, fmt.Errorf("live DNS hook: %w", err)
 		}
 		raw, err := run.Output(ctx, tool, "-w", "-t", "nat", "-S", netfilter.ChainDNS)
 		if err != nil {
-			return scope, err
+			return scope, 0, err
 		}
 		ipv6 := i == 1
 		sources, err := maintenanceSources(string(raw), ipv6, &scope.LAN, &port)
 		if err != nil {
-			return scope, err
+			return scope, 0, err
 		}
 		scope.Sources = append(scope.Sources, sources...)
 	}
-	if err := probeReleaseDNS(ctx, uint16(port), ""); err != nil {
-		return scope, fmt.Errorf("live maintenance DNS sockets: %w", err)
-	}
-	return scope, nil
+	return scope, uint16(port), nil
 }
 
 // maintenanceSources accepts the existing static REDIRECT rule grammar.
@@ -274,26 +373,4 @@ func maintenanceLocalAddresses() (map[string][]string, error) {
 		local[family] = slices.Compact(local[family])
 	}
 	return local, nil
-}
-
-func maintenanceRules(scope maintenanceScope, local map[string][]string) string {
-	var b strings.Builder
-	fmt.Fprintf(&b, "create table inet %s\n", maintenanceTable)
-	fmt.Fprintf(&b, "add chain inet %s local_guard { type filter hook input priority -5; policy accept; }\n", maintenanceTable)
-	fmt.Fprintf(&b, "add chain inet %s forward_guard { type filter hook forward priority -5; policy accept; }\n", maintenanceTable)
-	for _, prefix := range scope.Sources {
-		family := "ip"
-		if prefix.Addr().Is6() {
-			family = "ip6"
-		}
-		source := fmt.Sprintf("iifname %q %s saddr %s", scope.LAN, family, prefix)
-		fmt.Fprintf(&b, "add rule inet %s local_guard %s meta l4proto { tcp, udp } th dport 53 drop\n", maintenanceTable, source)
-		fmt.Fprintf(&b, "add rule inet %s local_guard %s ct status dnat drop\n", maintenanceTable, source)
-		// TPROXY keeps the original destination on INPUT. Allow only the
-		// router's own destinations so a marked remote flow cannot pass.
-		fmt.Fprintf(&b, "add rule inet %s local_guard %s %s daddr != { %s } meta l4proto { tcp, udp } drop\n",
-			maintenanceTable, source, family, strings.Join(local[family], ", "))
-		fmt.Fprintf(&b, "add rule inet %s forward_guard %s drop\n", maintenanceTable, source)
-	}
-	return b.String()
 }

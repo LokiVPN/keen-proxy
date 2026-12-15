@@ -47,8 +47,19 @@ install_file() {
 }
 
 finish_maintenance() {
-    rm -f "$state/action.lock/owner"
-    rmdir "$state/action.lock"
+    local owner retired
+    if [ "${1:-}" = released ]; then
+        read -r owner <"$state/action.lock/owner" && [ "$owner" = "$work" ] ||
+            fail 'maintenance action owner changed'
+        retired=$(mktemp -d "$state/.maintenance-retired.XXXXXX") ||
+            fail 'could not stage maintenance finalization'
+        mv "$state/action.lock" "$retired/" || fail 'could not retire the owned maintenance action'
+        rm -f "$retired/action.lock/owner" "$state/maintenance-policy.json"
+        rmdir "$retired/action.lock" "$retired"
+    else
+        rm -f "$state/action.lock/owner"
+        rmdir "$state/action.lock"
+    fi
     # Only paths created by this transaction are removed.
     rm -f "$work/old-binary" "$work/old-service" "$work/old-config" "$work/old-release" \
         "$work/candidate" "$work/candidate-service" "$work/candidate-config" "$work/phase" "$work/new-release"
@@ -57,21 +68,35 @@ finish_maintenance() {
 }
 
 rollback() {
-    local owner=
+    local owner= status=
     [ -f "$work/phase" ] && [ -r "$state/action.lock/owner" ] || fail 'no owned maintenance transaction'
     read -r owner <"$state/action.lock/owner" || fail 'cannot read the transaction owner'
     [ "$owner" = "$work" ] || fail 'another action owns the service lock'
+    if barrier released >/dev/null 2>&1; then
+        finish_maintenance released
+        echo 'KeenProxy maintenance: the previous return had completed'
+        return
+    fi
     barrier verify >/dev/null || fail 'cannot verify the barrier; service left untouched'
-    if [ ! -f "$work/replace-started" ]; then
-        barrier release || fail 'live interception differs; service left untouched'
-        finish_maintenance
+    if [ ! -f "$work/replace-started" ] && barrier release; then
+        finish_maintenance released
         echo 'KeenProxy maintenance: previous version did not stop'
         return
     fi
-    if service_action running; then
-        barrier recheck || fail 'live interception differs; service left untouched'
-        service_action stop || fail 'service did not stop; barrier retained'
-    fi
+    [ ! -L "$binary" ] && [ ! -L "$service" ] &&
+        { cmp -s "$binary" "$work/old-binary" || cmp -s "$binary" "$work/candidate"; } &&
+        { cmp -s "$service" "$work/old-service" || cmp -s "$service" "$work/candidate-service"; } ||
+        fail 'installed files are not part of this transaction; service left untouched'
+    "$work/old-binary" -dry-run -config "$work/old-config" >/dev/null 2>&1 ||
+        fail 'saved configuration does not pass the previous release validation; service left untouched'
+    status=$(barrier rollback-check) || fail 'cannot verify protection or process ownership; service left untouched'
+    touch "$work/replace-started" || fail 'cannot record rollback; service left untouched'
+    case "$status" in
+        running) service_action stop || fail 'service did not stop; barrier retained' ;;
+        stopped) ;;
+        *) fail 'unknown managed service state; service left untouched' ;;
+    esac
+    ! pidof keenproxy >/dev/null 2>&1 || fail 'unmanaged KeenProxy process is running; barrier retained'
     install_file "$work/old-binary" "$binary" &&
         install_file "$work/old-service" "$service" &&
         install_file "$work/old-config" "$config" ||
@@ -83,7 +108,7 @@ rollback() {
     fi
     service_action start || fail 'old service failed to restart; barrier retained'
     barrier release || fail 'old interception not verified; barrier retained'
-    finish_maintenance
+    finish_maintenance released
     echo 'KeenProxy maintenance: previous version restored'
 }
 
@@ -158,5 +183,5 @@ printf 'current %s\nprevious %s\nvariant %s\n' "$6" "$previous" "$7" >"$work/new
 install_file "$work/new-release" "$record" || fail 'could not record replacement; barrier retained'
 rm -f "$work/new-release"
 barrier release || fail 'new interception not verified; use rollback from the LAN'
-finish_maintenance
+finish_maintenance released
 echo 'KeenProxy maintenance: replacement active'

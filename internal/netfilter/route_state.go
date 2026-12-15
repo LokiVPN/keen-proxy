@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -72,6 +73,33 @@ func loadRouteState(path string) ([]TProxyRoute, error) {
 		}
 	}
 	return routes, nil
+}
+
+// CheckRecordedCleanup preserves both receipts when an earlier IPv6 policy
+// cannot be inspected and removed with the current backend.
+func (f *Firewall) CheckRecordedCleanup(configPath string) (bool, error) {
+	plans, err := LoadApplyScope(ApplyScopePath(configPath))
+	if err != nil {
+		return false, err
+	}
+	routes, err := loadRouteState(RouteStatePath(configPath))
+	if err != nil {
+		return false, err
+	}
+	ipv6 := slices.ContainsFunc(plans, func(p Plan) bool { return p.IPv6 || p.TProxy6 || p.Block6 != nil }) ||
+		slices.ContainsFunc(routes, func(r TProxyRoute) bool { return r.IPv6 })
+	if !ipv6 {
+		return false, nil
+	}
+	if !f.IPv6() || !f.kernelIPv6() {
+		return true, errors.New("recorded IPv6 interception requires the IPv6 firewall backend for cleanup")
+	}
+	for _, tool := range []string{f.IP6Tables, f.Restore6} {
+		if _, err := exec.LookPath(tool); err != nil {
+			return true, fmt.Errorf("recorded IPv6 interception cannot be cleaned up: %w", err)
+		}
+	}
+	return true, nil
 }
 
 func SaveApplyScope(path string, plans []Plan) error { return writeOwnedState(path, plans) }

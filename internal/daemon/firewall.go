@@ -100,6 +100,10 @@ func (d *Daemon) applyFirewallOrBlock6(ctx context.Context, verify bool) (*netfi
 	if err == nil && after == nil {
 		if d.fenceReady {
 			if d.opt.OwnershipPath != "" {
+				if err := d.opt.Firewall.ReconcileInterception(ctx, d.plan); err != nil {
+					d.planOn, d.planPending = false, true
+					return nil, fmt.Errorf("reconcile owned interception hooks: %w", err)
+				}
 				var keep *netfilter.TProxyRoute
 				if d.routeOn {
 					if present, err := tproxyRoutePresent(d.route); !present || err != nil {
@@ -111,6 +115,12 @@ func (d *Daemon) applyFirewallOrBlock6(ctx context.Context, verify bool) (*netfi
 				if err := netfilter.CleanTrackedRoutes(netfilter.RouteStatePath(d.opt.OwnershipPath), keep); err != nil {
 					d.planOn, d.planPending = false, true
 					return nil, err
+				}
+				if keep != nil {
+					if present, err := tproxyRoutePresent(*keep); !present || err != nil {
+						d.planOn, d.planPending = false, true
+						return nil, errors.Join(errors.New("replacement policy route is not verified after cleanup"), err)
+					}
 				}
 				if err := netfilter.SaveApplyScope(netfilter.ApplyScopePath(d.opt.OwnershipPath), []netfilter.Plan{d.plan}); err != nil {
 					d.planOn, d.planPending = false, true

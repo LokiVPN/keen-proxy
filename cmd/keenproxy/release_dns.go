@@ -19,6 +19,7 @@ import (
 
 	"github.com/miekg/dns"
 	"github.com/ordo-systems/keen-proxy/internal/daemon"
+	"github.com/ordo-systems/keen-proxy/internal/model"
 	"github.com/ordo-systems/keen-proxy/internal/netfilter"
 )
 
@@ -81,6 +82,17 @@ func liveReleasePolicy(ctx context.Context, state string) (daemon.ReleaseDNSPoli
 	if err := json.NewDecoder(body).Decode(&policy); err != nil {
 		return policy, err
 	}
+	root, ok := strings.CutSuffix(filepath.Clean(state), "/var/run/keenproxy")
+	if !ok || !filepath.IsAbs(state) {
+		return policy, errors.New("invalid native DNS state directory")
+	}
+	cfg, err := model.Load(filepath.Join("/", root, "etc/keenproxy/config.yaml"))
+	if err != nil || model.ConfigRevision(cfg.Clone()) != policy.Revision {
+		return policy, errors.New("saved configuration differs from the live DNS policy")
+	}
+	if err := verifyNativeReleasePath(ctx, netfilter.ExecRunner{}, filepath.Join("/", root, "usr/sbin/iptables"), cfg, policy.LAN, policy.Sources, policy.Port); err != nil {
+		return policy, err
+	}
 	if err := probeReleaseDNS(ctx, policy.Port, ""); err != nil {
 		return policy, fmt.Errorf("live DNS sockets: %w", err)
 	}
@@ -88,12 +100,35 @@ func liveReleasePolicy(ctx context.Context, state string) (daemon.ReleaseDNSPoli
 }
 
 func runReleaseDNS(action, state string) error {
+	if action == "resume-protocol" {
+		fmt.Println("3")
+		return nil
+	}
 	if action == "protocol" {
 		fmt.Println("2")
 		return nil
 	}
 	if !isOpenWrt() || os.Geteuid() != 0 {
 		return errors.New("requires native OpenWrt root")
+	}
+	switch action {
+	case "preflight-return":
+		return preflightDNSReturn(state)
+	case "confirm-return":
+		return confirmDNSReturn(state)
+	case "finalize-return":
+		return finalizeDNSReturn(state)
+	case "verify-path":
+		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+		defer cancel()
+		_, err := liveReleasePolicy(ctx, state)
+		return err
+	}
+	if guards, record := strings.CutPrefix(action, "record-return:"); record {
+		return recordDNSReturn(state, guards)
+	}
+	if action == "verify-return" {
+		return verifyDNSReturn(state)
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
@@ -108,8 +143,8 @@ func runReleaseDNS(action, state string) error {
 	switch action {
 	case "prepare":
 		return prepareReleaseDNS(ctx, state)
-	case "release":
-		return finishReleaseDNS(ctx, state)
+	case "release", "resume":
+		return finishReleaseDNS(ctx, state, action == "resume")
 	case "stop":
 		// The operator explicitly relinquished KeenProxy's policy.
 		return removeReleaseDNS(ctx, netfilter.ExecRunner{}, state)
@@ -263,17 +298,7 @@ func probeStandbyUpstream(ctx context.Context, names []string) error {
 				request := new(dns.Msg).SetQuestion(dns.Fqdn(name), dns.TypeA)
 				client := dns.Client{Net: protocol, Timeout: time.Second}
 				answer, _, err := client.ExchangeContext(ctx, request, net.JoinHostPort(address, fmt.Sprint(resolverPort)))
-				if err != nil || answer.Rcode != dns.RcodeSuccess {
-					ok = false
-					break
-				}
-				usable := false
-				for _, rr := range answer.Answer {
-					if _, isA := rr.(*dns.A); isA && strings.EqualFold(rr.Header().Name, request.Question[0].Name) {
-						usable = true
-					}
-				}
-				if !usable {
+				if err != nil || !usableStandbyAnswer(answer, request.Question[0].Name, names) {
 					ok = false
 					break
 				}
@@ -290,6 +315,50 @@ func probeStandbyUpstream(ctx context.Context, names []string) error {
 		}
 	}
 	return errors.New("standby upstream did not answer an allowed A question on all sockets")
+}
+
+// Follow only aliases whose owners and targets can be queried under the
+// temporary policy. Answers for unrelated names cannot establish readiness.
+func usableStandbyAnswer(answer *dns.Msg, question string, allowed []string) bool {
+	if answer == nil || answer.Rcode != dns.RcodeSuccess || answer.Truncated {
+		return false
+	}
+	addresses := make(map[string]bool)
+	aliases := make(map[string]string)
+	for _, rr := range answer.Answer {
+		if rr.Header().Class != dns.ClassINET {
+			continue
+		}
+		owner := strings.ToLower(dns.Fqdn(rr.Header().Name))
+		switch record := rr.(type) {
+		case *dns.A:
+			addresses[owner] = record.A.To4() != nil
+		case *dns.CNAME:
+			target := strings.ToLower(dns.Fqdn(record.Target))
+			if previous, exists := aliases[owner]; exists && previous != target {
+				return false
+			}
+			aliases[owner] = target
+		}
+	}
+	visited := make(map[string]bool)
+	for owner := strings.ToLower(dns.Fqdn(question)); !visited[owner]; owner = aliases[owner] {
+		permitted := false
+		for _, suffix := range allowed {
+			if dns.IsSubDomain(dns.Fqdn(suffix), owner) {
+				permitted = true
+				break
+			}
+		}
+		if !permitted {
+			return false
+		}
+		if addresses[owner] || aliases[owner] == "" {
+			return addresses[owner] && aliases[owner] == ""
+		}
+		visited[owner] = true
+	}
+	return false
 }
 
 func releaseRules(policy daemon.ReleaseDNSPolicy) string {
@@ -312,10 +381,19 @@ func releaseRules(policy daemon.ReleaseDNSPolicy) string {
 	return b.String()
 }
 
-func finishReleaseDNS(ctx context.Context, state string) error {
+func finishReleaseDNS(ctx context.Context, state string, resume bool) error {
+	run := netfilter.ExecRunner{}
 	record, err := readReleaseOwner(state, true)
 	if errors.Is(err, os.ErrNotExist) {
-		return verifyNoHandoff(ctx, netfilter.ExecRunner{})
+		if resume {
+			if _, err := installerToken(state); err != nil {
+				return err
+			}
+			if _, err := liveReleasePolicy(ctx, state); err != nil {
+				return err
+			}
+		}
+		return verifyNoHandoff(ctx, run)
 	}
 	if err != nil {
 		return err
@@ -327,35 +405,7 @@ func finishReleaseDNS(ctx context.Context, state string) error {
 	if !reflect.DeepEqual(record.Policy, current) {
 		return errors.New("replacement DNS policy differs from the guarded policy")
 	}
-	run := netfilter.ExecRunner{}
-	phase, err := handoffPhase(ctx, run, record)
-	if err != nil {
-		return err
-	}
-	if phase == "redirect_dns" {
-		// Switch new DNS flows before stopping the standby listener. Keep
-		// the DNS fence and existing standby translations during the swap.
-		var rules strings.Builder
-		fmt.Fprintf(&rules, "flush chain inet %s redirect_dns\ndelete chain inet %s redirect_dns\nadd chain inet %s return_dns\n",
-			resolverTable, resolverTable, resolverTable)
-		for _, source := range record.Policy.Sources {
-			family := "ip"
-			if source.Addr().Is6() {
-				family = "ip6"
-			}
-			fmt.Fprintf(&rules, "insert rule inet %s ingress iifname %q %s saddr %s meta l4proto { tcp, udp } th dport %d ct status dnat ct original proto-dst 53 accept\n",
-				resolverTable, record.Policy.LAN, family, source, current.Port)
-		}
-		if err := run.Run(ctx, rules.String(), "nft", "-f", "-"); err != nil {
-			return err
-		}
-	}
-	if phase == "redirect_dns" || phase == "return_dns" {
-		if err := resetDNSConntrack(ctx, run, record.Policy, resolverPort); err != nil {
-			return err
-		}
-	}
-	return removeOwnedReleaseDNS(ctx, run, state, record)
+	return removeOwnedReleaseDNS(ctx, run, state, record, current.Port)
 }
 
 func removeReleaseDNS(ctx context.Context, run netfilter.ExecRunner, state string) error {
@@ -366,10 +416,29 @@ func removeReleaseDNS(ctx context.Context, run netfilter.ExecRunner, state strin
 	if err != nil {
 		return err
 	}
-	return removeOwnedReleaseDNS(ctx, run, state, record)
+	return removeOwnedReleaseDNS(ctx, run, state, record, 0)
 }
 
-func removeOwnedReleaseDNS(ctx context.Context, run netfilter.ExecRunner, state string, record releaseOwner) error {
+func returnReleaseRules(record releaseOwner, port uint16) string {
+	// Switch new flows before resetting retired translations or stopping the
+	// standby. An explicit stop keeps the existing drops until cleanup ends.
+	var rules strings.Builder
+	fmt.Fprintf(&rules, "flush chain inet %s redirect_dns\ndelete chain inet %s redirect_dns\nadd chain inet %s return_dns\n",
+		resolverTable, resolverTable, resolverTable)
+	if port != 0 {
+		for _, source := range record.Policy.Sources {
+			family := "ip"
+			if source.Addr().Is6() {
+				family = "ip6"
+			}
+			fmt.Fprintf(&rules, "insert rule inet %s ingress iifname %q %s saddr %s meta l4proto { tcp, udp } th dport %d ct status dnat ct original proto-dst 53 accept\n",
+				resolverTable, record.Policy.LAN, family, source, port)
+		}
+	}
+	return rules.String()
+}
+
+func removeOwnedReleaseDNS(ctx context.Context, run dnsHandoffRunner, state string, record releaseOwner, port uint16) error {
 	phase, err := handoffPhase(ctx, run, record)
 	if err != nil {
 		return err
@@ -378,8 +447,23 @@ func removeOwnedReleaseDNS(ctx context.Context, run netfilter.ExecRunner, state 
 	if err != nil {
 		return err
 	}
+	if phase == "redirect_dns" {
+		if err := run.Run(ctx, returnReleaseRules(record, port), "nft", "-f", "-"); err != nil {
+			return err
+		}
+	}
+	if phase == "redirect_dns" || phase == "return_dns" {
+		if err := resetDNSConntrack(ctx, run, record.Policy, resolverPort); err != nil {
+			return err
+		}
+	}
 	if owned {
 		if err := stopStandbyDNS(ctx, run); err != nil {
+			return err
+		}
+	} else if phase != "" {
+		// procd can remove the registration before the sockets close.
+		if err := waitStandbyDown(ctx); err != nil {
 			return err
 		}
 	}
@@ -402,30 +486,48 @@ func verifyNoHandoff(ctx context.Context, run netfilter.ExecRunner) error {
 	return nil
 }
 
-func stopStandbyDNS(ctx context.Context, run netfilter.ExecRunner) error {
+func stopStandbyDNS(ctx context.Context, run dnsHandoffRunner) error {
 	if err := run.Run(ctx, "", "ubus", "-t", "3", "call", "service", "delete", `{"name":"`+resolverService+`"}`); err != nil {
 		return err
 	}
 	return waitStandbyDown(ctx)
 }
 
+// The standby is launched on wildcard sockets. Check both transports and
+// families before removing its ingress fence, even after procd forgot it.
 func waitStandbyDown(ctx context.Context) error {
+	for attempt := 0; ; attempt++ {
+		err := checkStandbyDown()
+		if err == nil {
+			return nil
+		}
+		if !errors.Is(err, syscall.EADDRINUSE) {
+			return err
+		}
+		if attempt >= 10 {
+			return errors.New("standby DNS is still listening")
+		}
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(200 * time.Millisecond):
+		}
+	}
+}
+
+func checkStandbyDown() error {
 	for _, host := range []string{"127.0.0.1", "::1"} {
 		address := net.JoinHostPort(host, fmt.Sprint(resolverPort))
-		for attempt := 0; ; attempt++ {
-			conn, err := (&net.Dialer{Timeout: time.Second}).DialContext(ctx, "tcp", address)
-			if errors.Is(err, syscall.ECONNREFUSED) {
-				break
-			}
-			if err != nil {
-				return err
-			}
-			_ = conn.Close()
-			if attempt >= 10 {
-				return errors.New("standby DNS is still listening")
-			}
-			time.Sleep(200 * time.Millisecond)
+		tcp, err := net.Listen("tcp", address)
+		if err != nil {
+			return err
 		}
+		defer tcp.Close()
+		udp, err := net.ListenPacket("udp", address)
+		if err != nil {
+			return err
+		}
+		defer udp.Close()
 	}
 	return nil
 }
