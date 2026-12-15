@@ -40,6 +40,9 @@ func (r *watchdogRunner) Run(_ context.Context, input string, name string, args 
 		return nil // the conntrack preflight changes nothing
 	}
 	if name == "iptables-restore" {
+		if strings.Contains(input, ":KEENPROXY_APPLY_IN ") {
+			return nil // Fence restores do not install a candidate plan.
+		}
 		r.applyCalls++
 		r.restoreInput = input
 		time.Sleep(r.applyDelay)
@@ -49,6 +52,9 @@ func (r *watchdogRunner) Run(_ context.Context, input string, name string, args 
 		return nil
 	}
 	if args[3] == "-D" {
+		if strings.HasPrefix(args[len(args)-1], "KEENPROXY_APPLY_") {
+			return &exec.ExitError{Stderr: []byte("Bad rule (does a matching rule exist in that chain?)")}
+		}
 		if args[len(args)-1] == netfilter.ChainTCP {
 			r.missing = true
 		}

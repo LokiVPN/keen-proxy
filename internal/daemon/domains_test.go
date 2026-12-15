@@ -2,16 +2,18 @@ package daemon
 
 import (
 	"context"
+	"net"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
 	"github.com/miekg/dns"
 	"github.com/ordo-systems/keen-proxy/internal/compile"
 	"github.com/ordo-systems/keen-proxy/internal/domaincache"
 	"github.com/ordo-systems/keen-proxy/internal/model"
-	"net"
-	"os"
-	"path/filepath"
-	"strings"
-	"testing"
-	"time"
 )
 
 // domainRecords returns the fresh cache records of the published DNS names.
@@ -27,6 +29,16 @@ func (d *Daemon) domainRecords() []domaincache.Record {
 		}
 	}
 	return out
+}
+
+// refreshDomainNames lists configured roots and observed subdomains for the
+// eligibility tests, before the scheduler applies retries and answer TTLs.
+func refreshDomainNames(cfg *model.Config, records []domaincache.Record, now time.Time) []string {
+	return slices.Collect(newDomainRefreshIndex(cfg).candidates(records, now, nil))
+}
+
+func containsName(names []string, name string) bool {
+	return slices.ContainsFunc(names, func(n string) bool { return strings.EqualFold(n, name) })
 }
 
 func TestDomainsObserveAndReconcile(t *testing.T) {

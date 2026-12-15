@@ -14,6 +14,19 @@ The optional NDM netfilter hook is specific to compatible Keenetic/Netcraze firm
 
 Keep SSH/LAN recovery access, back up the configuration, and stop competing DNS/traffic interceptors. As soon as a network or device policy includes devices, the service intercepts their DNS. Ensure enough persistent overlay storage for the binary and one downloaded replacement; the rollback copy shares the installed file. A full build needs about 45 MiB and a lite build about 35 MiB, so a first install or a lite-to-full update on an overlay with less free space fails before anything changes. `/tmp` free space alone is not sufficient.
 
+Protected bootstrap replacement on native OpenWrt requires a live, compatible old release and a candidate with the same DNS policy. In the supported profile, split networks use direct routing by default, DNS uses one explicitly configured, non-local UDP resolver, and direct groups name the public suffixes allowed during replacement. The firmware needs procd, nftables and dnsmasq. For the duration of the handoff, a separate cache-free dnsmasq serves those suffixes for participating clients, including requests addressed to the router itself. Protected and unknown names are answered locally. The bootstrap refuses replacement before stopping the old service if it cannot prepare the handoff. Configurations using a tunneled DNS resolver, per-client overrides or DNS bypass sources currently require a planned fresh installation to change releases. Use LAN or SSH access for recovery when the bootstrap reports that a guard remains armed.
+
+Install `conntrack` for protected DNS replacement. The installer tests a permitted A answer on both standby transports before stopping the old service. The standby suppresses AAAA and HTTPS/SVCB records during the transition, and local-zone names are unavailable. Use the router's LAN address for management during replacement. If the installer retains the DNS handoff executable, use that file with `-release-dns release` after the guarded policy is running again. This completes only DNS handoff, and requires the saved installation owner and the same live DNS policy.
+
+The source archive includes a separate, disruptive maintenance tool for migrating a legacy native installation with one LAN and the same IPv4 and IPv6 DNS source scopes in both releases. It requires nftables, iptables-nft, `flock`, and both native controllers to support the installer lock. This path can also replace a strict tunneled DNS configuration. Use verified local release files and do not edit the live rules or Apply a draft during maintenance. Only the participating sources lose DNS and forwarding. Router management stays reachable by LAN address. The kernel barrier and the backups survive an interrupted installer while the router remains up.
+
+```sh
+sh keenproxy-maintenance.openwrt replace --accept-outage ./keenproxy-linux-arm64 ./keenproxy.openwrt ./config.yaml vX.Y.Z full
+sh keenproxy-maintenance.openwrt rollback
+```
+
+Run `rollback` if replacement fails or is interrupted. The tool removes the barrier only after verifying the restored or replacement service has both DNS sockets and the guarded interception scopes. Active flowtables, unsupported rule layouts and changed source scopes prevent completing the migration.
+
 Install CA certificates and compatible iptables tools using the package manager for your firmware (`opkg` or `apk`). Package names vary by release; common choices include `ca-bundle` and `iptables-nft`. The bootstrap downloads with `curl` when it is installed and otherwise with the stock `uclient-fetch`, which verifies the server certificate. It never falls back to other `wget` implementations, which may skip certificate checks; Entware still requires `curl`. On OpenWrt 24.10 and 25.12, which enable IPv6 forwarding by default, these packages were sufficient in testing:
 
 ```sh

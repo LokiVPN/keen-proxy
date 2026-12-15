@@ -10,6 +10,8 @@ import (
 	"os/exec"
 	"strings"
 	"time"
+
+	"github.com/ordo-systems/keen-proxy/internal/model"
 )
 
 // Runner executes external commands and permits recording substitutes in tests.
@@ -63,11 +65,15 @@ func (ExecRunner) Output(ctx context.Context, name string, args ...string) ([]by
 // Firewall installs and removes rules through iptables and, for plans with
 // IPv6 enabled, ip6tables. Empty IPv6 commands leave IPv6 untouched.
 type Firewall struct {
-	Run       Runner
-	IPTables  string // iptables executable name or path
-	Restore   string // iptables-restore executable name or path
-	IP6Tables string // ip6tables executable name or path; "" disables IPv6
-	Restore6  string // ip6tables-restore executable name or path
+	Run        Runner
+	IPTables   string // iptables executable name or path
+	Restore    string // iptables-restore executable name or path
+	IP6Tables  string // ip6tables executable name or path; "" disables IPv6
+	Restore6   string // ip6tables-restore executable name or path
+	NftCleanup string // optional native nft executable for atomic explicit cleanup
+	// KeepIPv6OnError retains kernel interception when a native OpenWrt
+	// replacement fails, including during a procd restart.
+	KeepIPv6OnError bool
 	// KernelIPv6 is a file present only with kernel IPv6; empty means
 	// /proc/net/if_inet6.
 	KernelIPv6 string
@@ -101,10 +107,14 @@ type family struct {
 // families returns IPv4 first, then IPv6 when the plan asks for it and the
 // commands exist. Every operation applies to the families in this order.
 func (f *Firewall) families(p Plan) []family {
+	return f.planFamilies(p, false)
+}
+
+func (f *Firewall) planFamilies(p Plan, includeFailedIPv6 bool) []family {
 	v4 := p.only(false)
 	v4.noPortForward = f.portForwardErr != nil
 	out := []family{{f.IPTables, f.Restore, v4}}
-	if p.IPv6 && f.ipv6Ready() {
+	if p.IPv6 && f.IPv6() && (includeFailedIPv6 || f.ipv6Err == nil) && f.kernelIPv6() {
 		out = append(out, family{f.IP6Tables, f.Restore6, p.only(true)})
 	}
 	return out
@@ -132,12 +142,6 @@ func (f *Firewall) IPv6Err() error {
 	return f.ipv6Err
 }
 
-// ipv6Ready requires the commands, kernel IPv6 (without it ip6tables only
-// fails, even when detaching) and no earlier installation failure.
-func (f *Firewall) ipv6Ready() bool {
-	return f.IPv6() && f.ipv6Err == nil && f.kernelIPv6()
-}
-
 func (f *Firewall) kernelIPv6() bool {
 	_, err := os.Stat(cmp.Or(f.KernelIPv6, "/proc/net/if_inet6"))
 	return err == nil
@@ -149,11 +153,10 @@ var jumpRetryDelay = 250 * time.Millisecond
 
 // each runs op for every family. A jump whose owned target disappeared
 // between restore and insert (NDM rebuilt the table) reruns that family's op
-// once after jumpRetryDelay. Then an IPv4 error is returned; an IPv6 error
-// turns IPv6 off for good, removes what IPv6 had installed, and lets the
-// IPv4 result stand.
-func (f *Firewall) each(ctx context.Context, p Plan, op func(family) error) error {
-	for _, fam := range f.families(p) {
+// once after jumpRetryDelay. A guarded transition must preserve the IPv6
+// policy on failure. Ordinary Apply can degrade to IPv4 and an IPv6 block.
+func (f *Firewall) each(ctx context.Context, p Plan, guarded bool, op func(family) error) error {
+	for _, fam := range f.planFamilies(p, guarded) {
 		err := op(fam)
 		if missingTarget(err) && sleep(ctx, jumpRetryDelay) {
 			err = op(fam)
@@ -161,7 +164,7 @@ func (f *Firewall) each(ctx context.Context, p Plan, op func(family) error) erro
 		if err == nil {
 			continue
 		}
-		if !fam.plan.v6 {
+		if !fam.plan.v6 || guarded {
 			return err
 		}
 		f.ipv6Err = err
@@ -181,7 +184,7 @@ func (f *Firewall) each(ctx context.Context, p Plan, op func(family) error) erro
 // its own and has no such fallback.
 func (f *Firewall) Apply(ctx context.Context, p Plan) error {
 	f.portForwardErr = nil
-	err := f.each(ctx, p, func(fam family) error {
+	err := f.each(ctx, p, f.KeepIPv6OnError, func(fam family) error {
 		err := f.load(ctx, fam)
 		if err != nil && fam.plan.portForwardRules() && ctx.Err() == nil && conntrackSuspect(err) {
 			fam.plan.noPortForward = true
@@ -232,7 +235,7 @@ func (f *Firewall) load(ctx context.Context, fam family) error {
 // would bypass the replacement plan. A failed jump check is a verification
 // result so the caller can retry after a firmware rebuild.
 func (f *Firewall) ApplyProtected(ctx context.Context, p Plan) (*CheckFailure, error) {
-	err := f.each(ctx, p, func(fam family) error {
+	err := f.each(ctx, p, f.KeepIPv6OnError, func(fam family) error {
 		var rules strings.Builder
 		fam.plan.renderPrerouting(&rules)
 		if err := f.restore(ctx, fam, rules.String()); err != nil {
@@ -246,10 +249,10 @@ func (f *Firewall) ApplyProtected(ctx context.Context, p Plan) (*CheckFailure, e
 	// The block is independent of the guard; install it before the check
 	// that also covers its jumps.
 	f.applyBlock6(ctx, p.Block6)
-	if failure := f.Check(ctx, p); failure != nil {
+	if failure := f.check(ctx, p, f.KeepIPv6OnError); failure != nil {
 		return failure, nil
 	}
-	return nil, f.each(ctx, p, func(fam family) error {
+	return nil, f.each(ctx, p, f.KeepIPv6OnError, func(fam family) error {
 		var rules strings.Builder
 		fam.plan.renderFilter(&rules, true)
 		return f.restore(ctx, fam, rules.String())
@@ -260,7 +263,7 @@ func (f *Firewall) ApplyProtected(ctx context.Context, p Plan) (*CheckFailure, e
 // the entry jumps. Probe DNS first because another local resolver can receive
 // queries as soon as the drops are removed if that jump has disappeared.
 func (f *Firewall) ReleaseProtection(ctx context.Context, p Plan) (*CheckFailure, error) {
-	err := f.each(ctx, p, func(fam family) error {
+	err := f.each(ctx, p, f.KeepIPv6OnError, func(fam family) error {
 		var rules strings.Builder
 		fam.plan.renderFilter(&rules, false)
 		return f.restore(ctx, fam, rules.String())
@@ -268,7 +271,7 @@ func (f *Firewall) ReleaseProtection(ctx context.Context, p Plan) (*CheckFailure
 	if err != nil {
 		return nil, err
 	}
-	for _, fam := range f.families(p) {
+	for _, fam := range f.planFamilies(p, f.KeepIPv6OnError) {
 		jumps := fam.plan.Jumps()
 		for i, j := range jumps {
 			if j.To == ChainDNS {
@@ -280,17 +283,27 @@ func (f *Firewall) ReleaseProtection(ctx context.Context, p Plan) (*CheckFailure
 			return failure, nil
 		}
 	}
+	if p.IPv6 && f.KeepIPv6OnError {
+		f.ipv6Err = nil
+	}
 	return nil, nil
 }
 
 // Protect installs temporary drops in the normal filter chains. DNSListen
 // is unset when the frontend is unavailable and cannot accept local DNS.
 func (f *Firewall) Protect(ctx context.Context, p Plan) error {
-	return f.each(ctx, p, func(fam family) error {
+	return f.each(ctx, p, f.KeepIPv6OnError, func(fam family) error {
 		if err := f.restore(ctx, fam, fam.plan.renderProtection()); err != nil {
 			return err
 		}
-		return f.installJumps(ctx, fam, filterJumps())
+		jumps := filterJumps()
+		if err := f.installJumps(ctx, fam, jumps); err != nil {
+			return err
+		}
+		if failure := f.checkJumps(ctx, fam, jumps); failure != nil {
+			return errors.New(failure.Error)
+		}
+		return nil
 	})
 }
 
@@ -398,6 +411,24 @@ func (f *Firewall) Detach(ctx context.Context, p Plan) error {
 	return errors.Join(errs...)
 }
 
+// HasHooks detects both complete and partial interception left by an earlier
+// process. An inspection failure is distinct from verified absence.
+func (f *Firewall) HasHooks(ctx context.Context) (bool, error) {
+	p := Plan{Mode: model.InterceptTProxy, IPv6: true}
+	for _, fam := range f.planFamilies(p, true) {
+		for _, j := range fam.plan.Jumps() {
+			err := f.Run.Run(ctx, "", fam.iptables, "-w", "-t", j.Table, "-C", j.From, "-j", j.To)
+			if err == nil {
+				return true, nil
+			}
+			if !jumpAbsent(err, j) {
+				return false, err
+			}
+		}
+	}
+	return false, nil
+}
+
 func (f *Firewall) detach(ctx context.Context, fam family, jumps []Jump) error {
 	var errs []error
 	for i := len(jumps) - 1; i >= 0; i-- {
@@ -434,26 +465,45 @@ func jumpAbsent(err error, j Jump) bool {
 // DNS immediately returns to the router resolver (fail-open). The IPv6
 // block is removed too, whatever the plan.
 func (f *Firewall) Remove(ctx context.Context, p Plan) error {
+	if f.NftCleanup != "" {
+		handled, err := f.removeNft(ctx, p)
+		if handled || err != nil {
+			return err
+		}
+	}
 	var errs []error
 	for _, fam := range f.families(p) {
-		errs = append(errs, f.remove(ctx, fam, fam.plan.Jumps()))
+		errs = append(errs, f.remove(ctx, fam, append(applyFenceJumps(), fam.plan.Jumps()...)))
 	}
-	errs = append(errs, f.removeBlock6(ctx))
-	return errors.Join(errs...)
+	if err := errors.Join(errs...); err != nil {
+		return err
+	}
+	return f.removeBlock6(ctx)
 }
 
 // RemovePrerouting retires obsolete interception chains on a mode change
 // while keeping any rollback protection attached to the filter hooks.
 func (f *Firewall) RemovePrerouting(ctx context.Context, p Plan) error {
 	var errs []error
-	for _, fam := range f.families(p) {
+	for _, fam := range f.planFamilies(p, true) {
 		errs = append(errs, f.remove(ctx, fam, fam.plan.preroutingJumps()))
 	}
 	return errors.Join(errs...)
 }
 
+// RetireIPv6Filter removes the old IPv6 interception filter after a verified
+// handoff to a plan without IPv6 interception. The separate Block6 is retained.
+func (f *Firewall) RetireIPv6Filter(ctx context.Context) error {
+	if !f.IPv6() || !f.kernelIPv6() {
+		return nil
+	}
+	return f.remove(ctx, family{iptables: f.IP6Tables}, filterJumps())
+}
+
 func (f *Firewall) remove(ctx context.Context, fam family, jumps []Jump) error {
-	_ = f.detach(ctx, fam, jumps)
+	if err := f.detach(ctx, fam, jumps); err != nil {
+		return err
+	}
 	var errs []error
 	seen := map[string]bool{}
 	for _, j := range jumps {
@@ -462,9 +512,11 @@ func (f *Firewall) remove(ctx context.Context, fam family, jumps []Jump) error {
 			continue
 		}
 		seen[key] = true
-		_ = f.Run.Run(ctx, "", fam.iptables, "-w", "-t", j.Table, "-F", j.To)
-		if err := f.Run.Run(ctx, "", fam.iptables, "-w", "-t", j.Table, "-X", j.To); err != nil {
-			errs = append(errs, err)
+		for _, action := range []string{"-F", "-X"} {
+			if err := f.Run.Run(ctx, "", fam.iptables, "-w", "-t", j.Table, action, j.To); err != nil && !jumpAbsent(err, j) {
+				errs = append(errs, err)
+				break
+			}
 		}
 	}
 	return errors.Join(errs...)

@@ -378,7 +378,7 @@ func (r *applyCancellationFirewall) Run(ctx context.Context, input, name string,
 		r.dnsLossesAfterInsert--
 		delete(r.jumps, [3]string{"nat", "PREROUTING", netfilter.ChainDNS})
 	}
-	if _, rules, found := strings.Cut(input, "*filter\n"); found {
+	if _, rules, found := strings.Cut(input, "*filter\n"); found && !strings.Contains(rules, ":KEENPROXY_APPLY_IN ") {
 		if r.loseDNSAtGuardRemoval && strings.Contains(r.filterRules, "-j DROP") && !strings.Contains(rules, "-j DROP") {
 			r.loseDNSAtGuardRemoval = false
 			delete(r.jumps, [3]string{"nat", "PREROUTING", netfilter.ChainDNS})

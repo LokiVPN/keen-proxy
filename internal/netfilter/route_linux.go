@@ -16,6 +16,10 @@ import (
 // rules (priorities 0 and 1158 on Netcraze Titan SE).
 const RulePriority = 10100
 
+// ownedRouteProtocol identifies routes and rules created from persisted
+// KeenProxy intent. A matching untagged object can be borrowed.
+const ownedRouteProtocol = 215
+
 // TProxyRoute installs a fwmark policy rule and a local default route via lo.
 // These deliver marked TPROXY packets to the sing-box socket.
 type TProxyRoute struct {
@@ -120,10 +124,20 @@ type routeOps interface {
 }
 
 func (r TProxyRoute) acquire(ops routeOps, rt *netlink.Route) (func() error, error) {
+	return r.acquirePolicy(ops, rt, false)
+}
+
+func (r TProxyRoute) acquirePolicy(ops routeOps, rt *netlink.Route, owned bool) (func() error, error) {
 	rule := r.ruleFor(cmp.Or(rt.Family, unix.AF_INET))
 	borrowRule, err := existingPolicyRule(ops, rule)
 	if err != nil {
 		return nil, fmt.Errorf("ip rule fwmark 0x%x: %w", r.Mark, err)
+	}
+	if owned {
+		rt.Protocol, rule.Protocol = ownedRouteProtocol, ownedRouteProtocol
+		if err := reservedPolicyTable(ops, rt, rule); err != nil {
+			return nil, err
+		}
 	}
 	routeErr := ops.RouteAdd(rt)
 	if errors.Is(routeErr, unix.EEXIST) {
@@ -152,6 +166,13 @@ func (r TProxyRoute) acquire(ops routeOps, rt *netlink.Route) (func() error, err
 	if err := ops.RuleAdd(rule); err != nil {
 		return nil, errors.Join(fmt.Errorf("ip rule fwmark 0x%x: %w", r.Mark, err), releaseRoute())
 	}
+	if owned {
+		rules, err := ownedRules(ops, rule)
+		if err != nil || len(rules) == 0 {
+			return nil, errors.Join(errors.New("kernel did not verify policy rule ownership"), err,
+				ops.RuleDel(rule), releaseRoute())
+		}
+	}
 	return func() error {
 		err := ops.RuleDel(rule)
 		if err != nil && !errors.Is(err, unix.ESRCH) {
@@ -159,6 +180,131 @@ func (r TProxyRoute) acquire(ops routeOps, rt *netlink.Route) (func() error, err
 		}
 		return releaseRoute()
 	}, nil
+}
+
+// A new local default must not take over a table already used for another
+// path. A matching existing local default is borrowed, not replaced.
+func reservedPolicyTable(ops routeOps, rt *netlink.Route, rule *netlink.Rule) error {
+	routes, err := ops.RouteListFiltered(rule.Family, &netlink.Route{Table: rt.Table}, netlink.RT_FILTER_TABLE)
+	if err != nil {
+		return err
+	}
+	if len(routes) != 0 {
+		for _, route := range routes {
+			if isLocalDefault(&route, rt) {
+				return nil
+			}
+		}
+		return fmt.Errorf("policy table %d already has another route", rt.Table)
+	}
+	rules, err := ops.RuleListFiltered(rule.Family, rule, netlink.RT_FILTER_TABLE)
+	if err != nil {
+		return err
+	}
+	for _, existing := range rules {
+		if existing.Mask == nil || *existing.Mask != *rule.Mask {
+			return fmt.Errorf("policy table %d already has another rule mask", rt.Table)
+		}
+		existing.Mask, existing.Type = rule.Mask, rule.Type
+		if existing != *rule {
+			return fmt.Errorf("policy table %d already has another rule", rt.Table)
+		}
+	}
+	return nil
+}
+
+// ApplyOwned borrows matching pre-existing objects and tags only newly
+// acquired objects. Older kernels that cannot verify a new rule fail closed.
+func (r TProxyRoute) ApplyOwned() error {
+	for _, family := range r.families() {
+		rt, err := r.routeFor(family)
+		if err != nil {
+			return err
+		}
+		if _, err := r.acquirePolicy(&netlink.Handle{}, rt, true); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func ownedRules(ops routeOps, want *netlink.Rule) ([]netlink.Rule, error) {
+	rules, err := ops.RuleListFiltered(want.Family, want, netlink.RT_FILTER_TABLE|netlink.RT_FILTER_PRIORITY|netlink.RT_FILTER_MARK|netlink.RT_FILTER_MASK)
+	if err != nil {
+		return nil, err
+	}
+	expected := *want
+	var owned []netlink.Rule
+	for _, rule := range rules {
+		if rule.Protocol != ownedRouteProtocol {
+			continue
+		}
+		rule.Mask, rule.Type = expected.Mask, expected.Type
+		if rule == expected {
+			owned = append(owned, rule)
+		}
+	}
+	if len(owned) != 0 && len(owned) != len(rules) {
+		return nil, errors.New("owned policy rule has a conflicting foreign selector")
+	}
+	return owned, nil
+}
+
+// RemoveOwned reconciles persisted route intent with kernel protocol tags.
+// Leave a borrowed object or a local default shared by the kept mark.
+func (r TProxyRoute) RemoveOwned(keep *TProxyRoute) error {
+	var errs []error
+	for _, family := range r.families() {
+		rt, err := r.routeFor(family)
+		if err == nil {
+			err = r.releaseOwnedFamily(&netlink.Handle{}, rt, keep)
+		}
+		if err != nil {
+			errs = append(errs, err)
+		}
+	}
+	return errors.Join(errs...)
+}
+
+func (r TProxyRoute) releaseOwnedFamily(ops routeOps, rt *netlink.Route, keep *TProxyRoute) error {
+	rule := r.ruleFor(rt.Family)
+	rule.Protocol, rule.Type = ownedRouteProtocol, unix.RTN_UNICAST
+	rules, err := ownedRules(ops, rule)
+	if err != nil {
+		return err
+	}
+	for range rules {
+		if err := ops.RuleDel(rule); err != nil && !policyObjectAbsent(err) {
+			return fmt.Errorf("remove owned policy rule: %w", err)
+		}
+	}
+	if keep != nil && keep.Table == r.Table {
+		for _, family := range keep.families() {
+			if family == rt.Family {
+				return nil
+			}
+		}
+	}
+	routes, err := ops.RouteListFiltered(rt.Family, &netlink.Route{Table: r.Table}, netlink.RT_FILTER_TABLE)
+	if err != nil {
+		return err
+	}
+	for _, route := range routes {
+		if route.Protocol != ownedRouteProtocol || !isLocalDefault(&route, rt) {
+			continue
+		}
+		dependents, err := ops.RuleListFiltered(rt.Family, &netlink.Rule{Table: r.Table}, netlink.RT_FILTER_TABLE)
+		if err != nil {
+			return err
+		}
+		if len(dependents) != 0 {
+			return fmt.Errorf("keep owned local route in table %d while another policy rule uses it", r.Table)
+		}
+		if err := ops.RouteDel(&route); err != nil && !policyObjectAbsent(err) {
+			return fmt.Errorf("remove owned local default route: %w", err)
+		}
+	}
+	return nil
 }
 
 func existingPolicyRule(ops routeOps, want *netlink.Rule) (bool, error) {
@@ -197,13 +343,17 @@ func matchingLocalDefault(ops routeOps, want *netlink.Route) (bool, error) {
 	}
 	for _, rt := range routes {
 		// A dumped default can omit RTA_DST entirely.
-		if (rt.Dst == nil || rt.Dst.String() == want.Dst.String()) &&
-			rt.Type == want.Type && rt.LinkIndex == want.LinkIndex &&
-			sameScopeAndMetric(&rt, want) && rt.Tos == want.Tos && len(rt.Gw) == 0 && len(rt.MultiPath) == 0 {
+		if isLocalDefault(&rt, want) {
 			return true, nil
 		}
 	}
 	return false, nil
+}
+
+func isLocalDefault(got, want *netlink.Route) bool {
+	return (got.Dst == nil || got.Dst.String() == want.Dst.String()) &&
+		got.Type == want.Type && got.LinkIndex == want.LinkIndex &&
+		sameScopeAndMetric(got, want) && got.Tos == want.Tos && len(got.Gw) == 0 && len(got.MultiPath) == 0
 }
 
 // Present reports whether every family's policy rule and local default route
@@ -229,15 +379,27 @@ func (r TProxyRoute) Present() (bool, error) {
 func (r TProxyRoute) Remove() error {
 	var errs []error
 	for _, family := range r.families() {
-		for netlink.RuleDel(r.ruleFor(family)) == nil {
+		rule := r.ruleFor(family)
+		err := netlink.RuleDel(rule)
+		for err == nil {
+			err = netlink.RuleDel(rule)
+		}
+		if !policyObjectAbsent(err) {
+			errs = append(errs, fmt.Errorf("remove ip rule fwmark 0x%x: %w", r.Mark, err))
+			continue
 		}
 		rt, err := r.routeFor(family)
-		if err == nil {
-			err = netlink.RouteDel(rt)
-		}
-		if err != nil && !errors.Is(err, unix.ESRCH) {
+		if err != nil {
 			errs = append(errs, err)
+			continue
+		}
+		if err := netlink.RouteDel(rt); err != nil && !policyObjectAbsent(err) {
+			errs = append(errs, fmt.Errorf("remove local default route in table %d: %w", r.Table, err))
 		}
 	}
 	return errors.Join(errs...)
+}
+
+func policyObjectAbsent(err error) bool {
+	return errors.Is(err, unix.ESRCH) || errors.Is(err, unix.ENOENT)
 }

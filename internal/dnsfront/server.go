@@ -30,6 +30,8 @@ const (
 
 // Config fixes resolver routing, bootstrap data, and observation callbacks for one server.
 type Config struct {
+	// ProgressKey enables a loopback-only challenge in the live DNS handler.
+	ProgressKey      string
 	TLSRoots         *x509.CertPool
 	DialContext      func(context.Context, string, string) (net.Conn, error)
 	Bootstrap        map[string]string
@@ -177,6 +179,11 @@ func WithClient(ctx context.Context, client string) context.Context {
 }
 
 func (s *Server) serve(w dns.ResponseWriter, req *dns.Msg) {
+	if s.cfg.ProgressKey != "" && len(req.Question) == 1 &&
+		strings.HasSuffix(strings.ToLower(req.Question[0].Name), progressSuffix) {
+		writeProgress(w, req, s.cfg.ProgressKey)
+		return
+	}
 	ctx := WithClient(context.Background(), w.RemoteAddr().String())
 	resp := s.Resolve(ctx, req)
 	// Only device replies follow the routing policy; internal lookups through
@@ -337,6 +344,19 @@ func (s *Server) isLocal(name string) bool {
 		}
 	}
 	return false
+}
+
+// LocalResolverZones lists the multi-label suffixes reserved for the router
+// resolver. A DNS handoff must also exclude parents of each reserved suffix.
+func (s *Server) LocalResolverZones() []string {
+	zones := slices.Clone(localZones)
+	for _, zone := range s.cfg.LocalDomains {
+		zone = dns.Fqdn(strings.ToLower(zone))
+		if zone != "." {
+			zones = append(zones, zone)
+		}
+	}
+	return zones
 }
 
 // resolveLocal asks only the system resolver, directly even when DNS uses a

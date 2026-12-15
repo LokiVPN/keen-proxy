@@ -37,13 +37,21 @@ ip -n wan route add default via 198.51.100.1
 ip -n lan -6 route add default via 2001:db8:1::1
 ip -n wan -6 route add default via 2001:db8:2::1
 echo 1 >/proc/sys/net/ipv6/conf/all/forwarding
+ip netns exec wan dnsmasq -k --no-resolv --no-hosts --bind-interfaces --listen-address=198.51.100.2 \
+    --host-record=ordinary.test,198.51.100.2 >/tmp/fixture-dns.log 2>&1 &
 
 mkdir -p /etc/keenproxy
 cat >/etc/keenproxy/config.yaml <<'YAML'
 lan: {interface: kp-lan}
 api: {listen: '127.0.0.1:8086', token_file: /etc/keenproxy/token}
-dns: {listen: '127.0.0.1:5354', upstreams: ['udp://198.51.100.2:53']}
-intercept: {mode: redirect}
+dns: {listen: '0.0.0.0:5354', route: direct, upstreams: ['udp://198.51.100.2:53']}
+geoip: {databases: [{id: dbip, enabled: false}]}
+groups:
+  - {name: Direct, target: direct, entries: ['ordinary.test']}
+networks:
+  - {name: LAN4, cidr: 192.0.2.2/32, mode: split}
+  - {name: LAN6, cidr: '2001:db8:1::2/128', mode: split}
+intercept: {mode: redirect, ipv6: 'on'}
 YAML
 cat >/usr/bin/probe-forwarding <<'SH'
 #!/bin/sh
@@ -97,7 +105,13 @@ for tag in v1.2.3 v1.2.4 v1.2.5; do
         tail -n +2 /work/tools/keenproxy.openwrt
     } >"$dir/keenproxy.openwrt"
     if [ "$tag" = v1.2.4 ]; then
-        printf '%s\n' '#!/bin/sh' '[ "$1" = -dry-run ]' >"$dir/keenproxy-linux-arm64"
+        cat >"$dir/keenproxy-linux-arm64" <<'FAIL'
+#!/bin/sh
+case "$1" in
+    -dry-run|-release-dns|-startup-state-protocol) exec /work/keenproxy "$@" ;;
+esac
+exit 1
+FAIL
     fi
     (cd "$dir" && sha256sum keenproxy-linux-arm64 keenproxy.openwrt >SHA256SUMS)
 done

@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"fmt"
+	"iter"
 	"maps"
 	"net/netip"
 	"os"
@@ -45,9 +46,10 @@ func holdsAddress(ip string) func(domaincache.Record) bool {
 // dnsNamesState is the DNS names published during compilation, with the
 // configuration and provider rules they were built from.
 type dnsNamesState struct {
-	cfg   *model.Config
-	rules *compile.ProviderRules
-	names *compile.DNSNames
+	cfg     *model.Config
+	rules   *compile.ProviderRules
+	names   *compile.DNSNames
+	refresh *domainRefreshIndex
 }
 
 // dnsNamesLocked returns the DNS names of the configuration being compiled and
@@ -58,11 +60,17 @@ func (d *Daemon) dnsNamesLocked() *compile.DNSNames {
 	if applied := d.subscriptions.states[providerRulesSource(d.cfg)].snapshot.Rules; applied != nil {
 		rules = applied.Built
 	}
-	if s := d.dnsNames.Load(); s != nil && s.cfg == d.cfg && s.rules == rules {
-		return s.names
+	var refresh *domainRefreshIndex
+	if s := d.dnsNames.Load(); s != nil && s.cfg == d.cfg {
+		if s.rules == rules {
+			return s.names
+		}
+		refresh = s.refresh
+	} else {
+		refresh = newDomainRefreshIndex(d.cfg)
 	}
 	names := compile.NewDNSNames(d.cfg, d.providerRulesLocked())
-	state := &dnsNamesState{cfg: d.cfg, rules: rules, names: names}
+	state := &dnsNamesState{cfg: d.cfg, rules: rules, names: names, refresh: refresh}
 	accepted := d.acceptedDNSNames
 	// Keep accepted own names until Apply succeeds, including during rollback.
 	d.domains.SetRetentionPolicy(func(name string) bool {
@@ -208,7 +216,12 @@ func (d *Daemon) RefreshDomains(ctx context.Context, names []string) error {
 	if cfg == nil {
 		return fmt.Errorf("daemon is not running")
 	}
-	matcher := compile.NewDomainMatcher(cfg)
+	var matcher *compile.DomainMatcher
+	if state := d.dnsNames.Load(); state != nil && state.cfg == cfg {
+		matcher = state.refresh.matcher
+	} else {
+		matcher = compile.NewDomainMatcher(cfg)
+	}
 	clean := make([]string, 0, len(names))
 	seen := map[string]bool{}
 	for _, name := range names {
@@ -285,74 +298,97 @@ func (d *Daemon) runDomains(ctx context.Context) {
 		}
 		go func() {
 			defer func() { <-busy }()
-			cfg := d.live.Load()
-			state := d.dnsNames.Load()
-			if state == nil || state.cfg != cfg {
-				return
-			}
-			// Schedule only names in the current own lists.
-			records := d.domains.Snapshot(func(r domaincache.Record) bool {
-				return state.names.InGroups(r.Name)
-			})
-			now := time.Now()
-			names := refreshDomainNames(cfg, records, now)
-			existing := make(map[string]domaincache.Record, len(records))
-			for _, r := range records {
-				existing[r.Name] = r
-			}
-			due := []string{}
-			for _, name := range names {
-				r := existing[name]
-				if now.Sub(r.AttemptedAt) < 30*time.Second {
-					continue
-				}
-				fresh := false
-				for _, a := range r.Addresses {
-					if a.ExpiresAt.After(now.Add(5 * time.Second)) {
-						fresh = true
-						break
-					}
-				}
-				if !fresh {
-					due = append(due, name)
-				}
-				if len(due) == 100 {
-					break
-				}
-			}
-			if len(due) > 0 {
+			if due := d.domainRefreshes(time.Now()); len(due) > 0 {
 				_ = d.RefreshDomains(ctx, due)
 			}
 		}()
 	}
 }
-func containsName(names []string, name string) bool {
-	for _, n := range names {
-		if strings.EqualFold(n, name) {
-			return true
-		}
-	}
-	return false
+
+// domainRefreshIndex describes the own lists of an immutable configuration.
+// Provider rule updates do not change the names scheduled for active resolution.
+type domainRefreshIndex struct {
+	roots   []string
+	matcher *compile.DomainMatcher
 }
 
-// refreshDomainNames keeps the configured roots of own lists and their recently
-// observed subdomains warm; service refreshes do not count as device use.
-// Provider names are never resolved here: they fill DNS fallback sets only
-// from answers devices received.
-func refreshDomainNames(cfg *model.Config, records []domaincache.Record, now time.Time) []string {
-	names := compile.DomainNames(cfg)
-	matcher := compile.NewDomainMatcher(cfg)
-	seen := map[string]bool{}
-	for _, n := range names {
-		seen[n] = true
+func newDomainRefreshIndex(cfg *model.Config) *domainRefreshIndex {
+	return &domainRefreshIndex{roots: compile.DomainNames(cfg), matcher: compile.NewDomainMatcher(cfg)}
+}
+
+// recentSubdomain excludes exact roots, which are scheduled independently of
+// device activity. Only device observations keep subdomains in rotation.
+func (i *domainRefreshIndex) recentSubdomain(r domaincache.Record, now time.Time) bool {
+	if r.ObservedAt.IsZero() || now.Sub(r.ObservedAt) >= 10*time.Minute || !i.matcher.Match(r.Name) {
+		return false
 	}
-	for _, r := range records {
-		if matcher.Match(r.Name) && !seen[r.Name] && !r.ObservedAt.IsZero() && now.Sub(r.ObservedAt) < 10*time.Minute {
-			names = append(names, r.Name)
-			seen[r.Name] = true
+	_, root := slices.BinarySearch(i.roots, r.Name)
+	return !root
+}
+
+// candidates yields roots first, followed by recently observed subdomains.
+// The roots and cache snapshot are sorted by name, so one pass finds cached
+// roots without building a map. An absent root always needs a first lookup.
+func (i *domainRefreshIndex) candidates(records []domaincache.Record, now time.Time, ready func(domaincache.Record) bool) iter.Seq[string] {
+	return func(yield func(string) bool) {
+		next := 0
+		for _, root := range i.roots {
+			for next < len(records) && records[next].Name < root {
+				next++
+			}
+			if ready != nil && next < len(records) && records[next].Name == root && !ready(records[next]) {
+				continue
+			}
+			if !yield(root) {
+				return
+			}
+		}
+		for _, r := range records {
+			if (ready == nil || ready(r)) && i.recentSubdomain(r, now) && !yield(r.Name) {
+				return
+			}
 		}
 	}
-	return names
+}
+
+// domainRefreshes selects the next batch from the published live configuration.
+// Provider-only names never refresh.
+func (d *Daemon) domainRefreshes(now time.Time) []string {
+	state := d.dnsNames.Load()
+	if state == nil || state.cfg != d.live.Load() || len(state.refresh.roots) == 0 {
+		return nil
+	}
+	// Without provider rules, Snapshot can preallocate the complete snapshot.
+	// With provider rules, leave observation-only records out before sorting.
+	var keep func(domaincache.Record) bool
+	if state.rules != nil {
+		keep = func(r domaincache.Record) bool { return state.names.InGroups(r.Name) }
+	}
+	records := d.domains.Snapshot(keep)
+	ready := func(r domaincache.Record) bool { return domainRefreshDue(r, now) }
+	const maxBatch = 100
+	var due []string
+	for name := range state.refresh.candidates(records, now, ready) {
+		if !state.names.InGroups(name) {
+			continue
+		}
+		due = append(due, name)
+		if len(due) == maxBatch {
+			break
+		}
+	}
+	return due
+}
+
+// domainRefreshDue enforces the retry interval and leaves time for an exchange
+// before the current answer expires.
+func domainRefreshDue(r domaincache.Record, now time.Time) bool {
+	if now.Sub(r.AttemptedAt) < 30*time.Second {
+		return false
+	}
+	return !slices.ContainsFunc(r.Addresses, func(a domaincache.Address) bool {
+		return a.ExpiresAt.After(now.Add(5 * time.Second))
+	})
 }
 
 // domainConflicts identifies cached IPs shared by distinct group rule-sets.

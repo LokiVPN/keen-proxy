@@ -32,6 +32,8 @@ func Context(ctx context.Context) context.Context {
 	direct.RegisterInbound(in)
 
 	out := include.OutboundRegistry()
+	registerLimitedVLESS(out)
+	registerLimitedHysteria2(out)
 	registerSubscriptionBalance(out)
 	return box.Context(ctx, in,
 		out,

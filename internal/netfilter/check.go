@@ -21,7 +21,11 @@ type CheckFailure struct {
 // Check inspects required entry jumps and retains the first command failure.
 // A nil result means every required jump passed at the time it was checked.
 func (f *Firewall) Check(ctx context.Context, p Plan) *CheckFailure {
-	for _, fam := range f.families(p) {
+	return f.check(ctx, p, false)
+}
+
+func (f *Firewall) check(ctx context.Context, p Plan, includeFailedIPv6 bool) *CheckFailure {
+	for _, fam := range f.planFamilies(p, includeFailedIPv6) {
 		if failure := f.checkJumps(ctx, fam, fam.plan.Jumps()); failure != nil {
 			return failure
 		}

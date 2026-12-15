@@ -38,7 +38,7 @@ func (g *gateRunner) Run(_ context.Context, _, _ string, args ...string) error {
 	// No rules are installed by this fake; deletion must report that none remain.
 	for _, arg := range args {
 		if arg == "-D" {
-			return errors.New("rule absent")
+			return &exec.ExitError{Stderr: []byte("Bad rule (does a matching rule exist in that chain?)")}
 		}
 	}
 	return nil

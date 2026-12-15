@@ -125,7 +125,9 @@ A connection can point to another connection or Direct as its immediate fallback
 
 Disabling a connection keeps its incoming group, client, network, and DNS references. The referring rule skips disabled chain members and uses the next enabled backup. If none remain, traffic is blocked. A disabled connection stays stopped and is excluded from health checks. To restore its saved settings, open it on **Connections**, turn on **Enabled**, and choose **Save**. DNS follows its separate strict/direct failure policy.
 
-Periodic health checks measure HTTP requests, not ICMP ping. They are separate from the manual HTTPS and transfer checks in Diagnostics.
+Periodic health checks measure the time for an HTTP request. KeenProxy checks up to four enabled manual connections at a time to limit load on the router. Each check gets its full timeout once it starts. Results are applied at the end of the round, then the configured interval elapses before the next round starts. If many profiles time out, switching to a backup or returning to the primary may take longer. The manual HTTPS and transfer checks in Diagnostics run separately.
+
+KeenProxy limits simultaneous client connection setups through VLESS and Hysteria2 to bound the memory used by stalled connections. Excess attempts can fail immediately during overload. They follow the selected route and do not trigger a fallback or count as failed health checks.
 
 ## Default route for split policies { #default-route }
 

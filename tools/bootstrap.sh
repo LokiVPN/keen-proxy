@@ -532,6 +532,35 @@ restore_autostart() {
     if [ "$was_enabled" = 1 ]; then service_action enable; else service_action disable; fi
 }
 
+# A native replacement may reach the router's own resolver while FORWARD
+# is held. Arm DNS against the live old policy before stopping either binary.
+hold_release_dns() {
+    [ "$platform" = openwrt ] || return 0
+    [ "$was_running" = 1 ] || fail 'protected DNS handoff requires a running old release'
+    case "$("$prefix/$binary_path" -release-dns protocol 2>/dev/null)" in
+        1|2) ;;
+        *) fail 'installed release lacks protected DNS handoff; previous service left running' ;;
+    esac
+    [ "$("$work/payload/$binary_path" -release-dns protocol 2>/dev/null)" = 2 ] ||
+        fail 'candidate release lacks protected DNS handoff; previous service left running'
+    ln "$work/payload/$binary_path" "$work/dns-handoff" ||
+        fail 'could not retain the DNS handoff executable; previous service left running'
+    if ! "$work/dns-handoff" -release-dns prepare -release-state "$state"; then
+        if [ -f "$state/release-policy.json" ] &&
+            ! "$work/dns-handoff" -release-dns release -release-state "$state"; then
+            retain_handoff_work=1
+        fi
+        fail 'could not arm protected DNS handoff; previous service left running'
+    fi
+    dns_held=1
+}
+
+release_dns() {
+    [ "$dns_held" = 1 ] || return 0
+    "$work/dns-handoff" -release-dns release -release-state "$state" || return 1
+    dns_held=0
+}
+
 save_autostart() {
     [ "$platform" = openwrt ] || return 0
     autostart_saved=1
@@ -561,15 +590,25 @@ finish() {
     fi
     if [ "$restart_previous" = 1 ] && [ "$keep_work" = 0 ]; then
         if start_release; then
-            release_forwarding routed || result=1
+            if release_dns; then
+                release_forwarding routed || result=1
+            else
+                result=1
+            fi
         else
             echo 'KeenProxy: previous service did not restore routing; check its status' >&2
         fi
+    elif [ "$dns_held" = 1 ] && [ "$start_attempted" = 0 ] && [ "$replacing" = 0 ]; then
+        release_dns || result=1
+    fi
+    if [ "$dns_held" = 1 ] || [ "$retain_handoff_work" = 1 ]; then
+        echo "KeenProxy: DNS handoff state retained at $work; restore the guarded release from the LAN" >&2
+        keep_work=1
     fi
     if [ "$held4$held6" != 00 ]; then
         echo 'KeenProxy: forwarding guard remains active; restore a working release from the LAN' >&2
     fi
-    if [ -n "$service_lock" ]; then
+    if [ -n "$service_lock" ] && [ "$dns_held$retain_handoff_work" = 00 ]; then
         rm -f "$service_lock/owner" || :
         rmdir "$service_lock" || :
     fi
@@ -597,6 +636,13 @@ uninstall_release() {
             fi
             rm -f "$prefix/$hook" || fail "could not remove $hook"
         fi
+        find_forwarding_guard
+        if [ "$held4$held6" != 00 ]; then
+            if pidof keenproxy >/dev/null 2>&1; then
+                fail 'unmanaged process is running; forwarding guard retained'
+            fi
+            release_forwarding || fail 'could not release the retained forwarding guard'
+        fi
         echo 'KeenProxy: no managed installation found'
         return
     fi
@@ -613,6 +659,18 @@ uninstall_release() {
     elif pidof keenproxy >/dev/null 2>&1; then
         fail 'unmanaged process is running; no files removed'
     fi
+    if [ -f "$state/cleanup-required" ] ||
+       [ -f "$prefix/etc/keenproxy/config.yaml.apply-scope.json" ] ||
+       [ -f "$prefix/etc/keenproxy/config.yaml.route-state.json" ]; then
+        "$prefix/$binary_path" -cleanup -config "$prefix/etc/keenproxy/config.yaml" \
+            -iptables "$guard4" -iptables-restore "$prefix/$firewall_path/iptables-restore" ||
+            fail 'could not remove retained interception; no files removed'
+        rm -f "$state/cleanup-required" || fail 'could not clear the interception cleanup marker'
+    fi
+    if [ "$platform" = openwrt ] && [ -f "$state/release-policy.json" ]; then
+        "$prefix/$binary_path" -release-dns stop -release-state "$state" ||
+            fail 'could not stop the DNS handoff; no files removed'
+    fi
     # Clean shutdown normally removed the hook. Include any owned leftover in
     # the transaction so uninstall rollback also restores it.
     if owned_netfilter_hook "$prefix/$hook"; then
@@ -620,11 +678,11 @@ uninstall_release() {
         payload="$payload $hook"
     fi
     if [ "$platform" = openwrt ]; then service_action disable || fail 'could not disable service autostart'; fi
+    release_forwarding || fail 'could not release forwarding guard; installation retained'
     replacing=1
     for path in $payload; do rm -f "$prefix/$path" || fail "could not remove $path"; done
     replacing=0
     restart_previous=0
-    release_forwarding || fail 'could not release forwarding guard'
     printf 'KeenProxy uninstalled. Settings retained in %s/etc/keenproxy\n' "$prefix"
 }
 
@@ -661,6 +719,8 @@ guard4="$prefix/$firewall_path/iptables"
 guard6="$prefix/$firewall_path/ip6tables"
 held4=0
 held6=0
+dns_held=0
+retain_handoff_work=0
 trap finish EXIT
 trap 'exit 1' HUP INT TERM
 if [ "$platform" = openwrt ]; then
@@ -776,7 +836,10 @@ fi
 if [ -f "$service" ]; then
     # A previous failed transaction may have deliberately left these rules in place.
     find_forwarding_guard
-    if [ "$changed" = 1 ] || [ "$was_running" = 0 ]; then hold_forwarding; fi
+    if [ "$changed" = 1 ] || [ "$was_running" = 0 ]; then
+        hold_release_dns
+        hold_forwarding
+    fi
 fi
 if [ "$changed" = 1 ]; then
     if [ "$was_running" = 1 ]; then
@@ -795,6 +858,13 @@ if [ "$changed" = 1 ]; then
     start_release || fail 'new service failed to start with routing'
     if [ "$platform" = openwrt ] && [ "$autostart_saved" = 0 ]; then
         service_action enable || fail 'could not enable service autostart'
+    fi
+    if ! release_dns; then
+        # A partial DNS return may already direct new clients to the live
+        # replacement. Avoid stopping that resolver during cleanup recovery.
+        replacing=0
+        restart_previous=0
+        fail 'new service is running; DNS handoff needs completion from the LAN'
     fi
     restart_previous=0
     replacing=0

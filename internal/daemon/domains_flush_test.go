@@ -405,6 +405,58 @@ func TestRejectedApplyKeepsOwnSubdomainRefreshHistory(t *testing.T) {
 	requireScheduledDomainRefresh(t, d, name, "198.51.100.7")
 }
 
+func TestDomainRefreshBatchFollowsLargeOwnListApply(t *testing.T) {
+	holdMemoryLimit(t)
+	cfg := quietConfig(t)
+	cfg.DNS.Upstreams = []string{"udp://127.0.0.1:9"}
+	cfg.Groups = []model.Group{{Name: "Own", Target: model.TargetDirect,
+		Entries: []string{"old.example", "keep.example"}}}
+	for i := range 1716 {
+		name := fmt.Sprintf("bulk-%04d.example", i)
+		cfg.Groups[0].Entries = append(cfg.Groups[0].Entries, name)
+	}
+	d := newMemoryDaemon(t, writeSavedConfig(t, cfg), &watchdogRunner{})
+	t.Cleanup(d.shutdown)
+	now := time.Now()
+	d.domains = domaincache.New(func() time.Time { return now })
+	if err := d.Apply(t.Context(), cfg); err != nil {
+		t.Fatal(err)
+	}
+
+	ip := net.IPv4(198, 51, 100, 1)
+	bulk := cfg.Groups[0].Entries[2:]
+	first := d.domainRefreshes(now)
+	if !slices.Equal(first, bulk[:100]) {
+		t.Fatalf("initial refresh batch = %v, want %v", first, bulk[:100])
+	}
+	for _, root := range first {
+		d.domains.Observe(root, answerA(dns.Fqdn(root), 120, ip), "resolved")
+	}
+	if got, want := d.domainRefreshes(now), bulk[100:200]; !slices.Equal(got, want) {
+		t.Fatalf("second refresh batch = %v, want %v", got, want)
+	}
+	d.observeDomain("keep.example", answerA("keep.example.", 120, ip))
+	for _, root := range bulk[100:] {
+		d.observeDomain(root, answerA(dns.Fqdn(root), 120, ip))
+	}
+	for _, name := range []string{"www.keep.example", "www.old.example"} {
+		d.observeDomain(name, answerA(dns.Fqdn(name), 33, ip))
+	}
+	now = now.Add(31 * time.Second)
+	if got, want := d.domainRefreshes(now), []string{"old.example", "www.keep.example", "www.old.example"}; !slices.Equal(got, want) {
+		t.Fatalf("refresh batch before Apply = %v, want %v", got, want)
+	}
+
+	next := cfg.Clone()
+	next.Groups[0].Entries[0] = "new.example"
+	if err := d.Apply(t.Context(), next); err != nil {
+		t.Fatal(err)
+	}
+	if got, want := d.domainRefreshes(now), []string{"new.example", "www.keep.example"}; !slices.Equal(got, want) {
+		t.Fatalf("refresh batch after Apply = %v, want %v", got, want)
+	}
+}
+
 // requireScheduledDomainRefresh waits for the daemon's normal DNS worker to
 // replace a specific subdomain's device answer with the test resolver's IP.
 func requireScheduledDomainRefresh(t *testing.T, d *Daemon, name, ip string) {

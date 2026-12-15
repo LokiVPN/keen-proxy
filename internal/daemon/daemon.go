@@ -76,6 +76,16 @@ type Options struct {
 	// OpenWrt marks a native OpenWrt system, where intercept.ipv6: auto
 	// turns IPv6 interception on.
 	OpenWrt bool
+	// ReleaseLock is the OpenWrt installer's owner file. A live DNS snapshot
+	// remains valid until that transaction relinquishes the service lock.
+	ReleaseLock string
+	// OnCleanupNeeded reports rules left behind when the daemon stops.
+	OnCleanupNeeded func()
+	// OwnershipPath identifies the configuration whose interception state
+	// has to survive a daemon crash.
+	OwnershipPath string
+	// DNSProgressKey identifies the router process in local DNS acknowledgements.
+	DNSProgressKey string
 }
 
 // BrokenConfig describes a configuration file that did not load at startup.
@@ -105,21 +115,24 @@ type Daemon struct {
 	// during the first interception start only.
 	startingInterception bool
 
-	mu           sync.Mutex // serializes apply and protects runtime state below, except atomic live
-	runCtx       context.Context
-	closed       bool
-	cfg          *model.Config
-	eng          engine.Engine
-	dns          *dnsfront.Server
-	route        netfilter.TProxyRoute
-	routeOn      bool
-	routeRelease func() error // ownership-aware cleanup for a recovered TPROXY route
-	plan         netfilter.Plan
-	planOn       bool
-	planPending  bool            // installation failed after the plan and its dependencies were prepared
-	planGuard    *netfilter.Plan // desired protection until a replacement plan is verified
-	neighbors    map[string]netip.Addr
-	local4       []netip.Addr // router-owned IPv4 addresses bypassed by interception
+	mu            sync.Mutex // serializes apply and protects runtime state below, except atomic live
+	runCtx        context.Context
+	closed        bool
+	cfg           *model.Config
+	eng           engine.Engine
+	dns           *dnsfront.Server
+	route         netfilter.TProxyRoute
+	routeOn       bool
+	routeRelease  func() error // ownership-aware cleanup for a recovered TPROXY route
+	plan          netfilter.Plan
+	planOn        bool
+	planPending   bool            // installation failed after the plan and its dependencies were prepared
+	confirmedPlan *netfilter.Plan // last successfully installed firewall policy, even during rollback
+	planGuard     *netfilter.Plan // desired protection until a replacement plan is verified
+	applyFence    []netfilter.Plan
+	fenceReady    bool // the candidate's core, DNS and policy route are ready
+	neighbors     map[string]netip.Addr
+	local4        []netip.Addr // router-owned IPv4 addresses bypassed by interception
 	// portForwardNoted is the last logged port-forward failure class.
 	portForwardNoted string
 	addrs6           addresses6 // IPv6 neighbors and LAN prefixes while IPv6 is intercepted
@@ -272,7 +285,7 @@ func (d *Daemon) Run(ctx context.Context) error {
 		d.runWatchdog(ctx)
 	}
 	d.log.Info("stopping keenProxy")
-	d.audit("system", "Stop keenProxy", "core", "info", "interception rules removed, network uses direct routing")
+	d.audit("system", "Stop keenProxy", "core", "info", "")
 	return nil
 }
 
@@ -312,6 +325,13 @@ func (d *Daemon) startLocked(ctx context.Context) (<-chan struct{}, error) {
 	}
 	timing.end("configuration", phase, true)
 	d.started = time.Now()
+	if d.opt.OwnershipPath != "" {
+		plans, err := netfilter.LoadApplyScope(netfilter.ApplyScopePath(d.opt.OwnershipPath))
+		if err != nil {
+			return nil, fmt.Errorf("read saved apply scope: %w", err)
+		}
+		d.applyFence = plans
+	}
 	phase = timing.begin("interception preflight")
 	d.autoloadTProxyLocked()
 	blocked := d.tproxyPreflight(ctx, cfg)
@@ -337,9 +357,31 @@ func (d *Daemon) startLocked(ctx context.Context) (<-chan struct{}, error) {
 	d.addrs6 = d.readAddresses6(cfg)
 	timing.end("LAN neighbors", phase, true)
 	if blocked != nil {
-		d.stopInterceptionLocked()
-		if err := d.detachStartupJumps(); err != nil {
-			return nil, fmt.Errorf("detach residual interception rules: %w", err)
+		if len(d.applyFence) != 0 {
+			if err := d.opt.Firewall.FenceApply(ctx, d.applyFence); err != nil {
+				return nil, errors.Join(blocked, fmt.Errorf("restore saved apply fence: %w", err))
+			}
+		} else {
+			d.stopInterceptionLocked()
+		}
+		// A procd restart can encounter missing userspace modules while the
+		// kernel still holds the last working interception rules.
+		if len(d.applyFence) != 0 {
+			// Keep management available while the saved scope stays protected.
+		} else if d.opt.OpenWrt {
+			checkCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
+			hasHooks, err := d.opt.Firewall.HasHooks(checkCtx)
+			cancel()
+			if err != nil {
+				return nil, errors.Join(blocked, fmt.Errorf("inspect residual interception rules: %w", err))
+			}
+			if hasHooks {
+				return nil, blocked
+			}
+		} else {
+			if err := d.detachStartupJumps(); err != nil {
+				return nil, fmt.Errorf("detach residual interception rules: %w", err)
+			}
 		}
 		if ctx.Err() != nil {
 			return nil, nil
@@ -453,6 +495,11 @@ func (d *Daemon) applyAdmissionLocked(ctx context.Context) error {
 	if d.closed || (d.runCtx != nil && d.runCtx.Err() != nil) {
 		return errors.New("daemon is stopping")
 	}
+	if d.opt.ReleaseLock != "" {
+		if _, err := os.Lstat(d.opt.ReleaseLock); !errors.Is(err, fs.ErrNotExist) {
+			return errors.New("configuration is locked by a release transaction")
+		}
+	}
 	return ctx.Err()
 }
 
@@ -484,6 +531,9 @@ func (d *Daemon) applyConfigLocked(ctx context.Context, cfg *model.Config, save 
 	defer cancel()
 	prev := d.cfg
 	previousPlan := d.plan
+	if d.confirmedPlan != nil {
+		previousPlan = *d.confirmedPlan
+	}
 	changes := configChanges(prev, cfg)
 	activation := d.startupBlocked
 	neighbors := d.neighbors
@@ -557,6 +607,7 @@ func (d *Daemon) applyConfigLocked(ctx context.Context, cfg *model.Config, save 
 		close(activation)
 	}
 	d.cancelSupersededSubscriptionWorkLocked(previousSubscriptions)
+	d.cancelSubscriptionProbesLocked(prev != nil && prev.Failover != cfg.Failover)
 	d.commitDomainCacheLocked()
 	d.stats.ForgetConnections(removedConnections)
 	d.stats.RetainSubscriptionNodes(d.subscriptions.members)
@@ -848,7 +899,8 @@ func syncDir(dir string, log *slog.Logger) error {
 // applyLocked reconciles runtime state with cfg while d.mu is held.
 func (d *Daemon) applyLocked(ctx context.Context, cfg *model.Config) error {
 	prev := d.cfg
-	hadPlan := d.planOn || d.planPending || d.planGuard != nil
+	previousPlan := d.plan
+	hadPlan := d.planOn || d.planPending || d.confirmedPlan != nil || d.planGuard != nil
 	var timing startupTiming
 	if d.startingInterception {
 		timing.log = d.log
@@ -860,8 +912,6 @@ func (d *Daemon) applyLocked(ctx context.Context, cfg *model.Config) error {
 	if d.startupBlocked != nil || prev == nil || prev.Intercept != cfg.Intercept || !slices.EqualFunc(prev.Networks, cfg.Networks, func(a, b model.Network) bool { return a.CIDR == b.CIDR }) {
 		d.addrs6 = d.readAddresses6(cfg)
 	}
-	// A new attempt may change the old plan's dependencies before it reaches iptables.
-	d.planPending = false
 	if err := d.stageMemoryLimit(cfg); err != nil {
 		return inPhase(ApplyPhaseMemoryLimit, err)
 	}
@@ -871,20 +921,30 @@ func (d *Daemon) applyLocked(ctx context.Context, cfg *model.Config) error {
 			debug.SetMemoryLimit(d.memoryActive)
 		}
 	}()
-	d.resetDomainGeneration()
 	if prev != nil && !reflect.DeepEqual(prev.GeoIP, cfg.GeoIP) {
 		d.reloadGeoLocked(cfg)
 	}
 	d.cfg = cfg
-	if d.startupBlocked == nil {
-		d.live.Store(cfg)
-	}
 	d.coreRestarted = false
 	phase := timing.begin("compile configuration")
 	out, err := d.compileRuntimeLocked()
 	timing.end("compile configuration", phase, err == nil)
 	if err != nil {
 		return inPhase(ApplyPhaseCompile, err)
+	}
+	if err := d.fenceApplyLocked(ctx, out.Plan); err != nil {
+		return inPhase(ApplyPhaseFirewall, err)
+	}
+	d.resetDomainGeneration()
+	if d.startupBlocked == nil {
+		d.live.Store(cfg)
+	}
+	retire := hadPlan && (previousPlan.Mode != out.Plan.Mode ||
+		previousPlan.IPv6 && (!out.Plan.IPv6 || previousPlan.TProxy6 != out.Plan.TProxy6))
+	if retire && d.confirmedPlan != nil && d.requestFirewallGuard(*d.confirmedPlan) {
+		if err := d.armFirewallGuard(ctx, netip.AddrPort{}); err != nil {
+			return inPhase(ApplyPhaseFirewall, err)
+		}
 	}
 	phase = timing.begin("publish rule sets")
 	err = d.publishCompiledLocked(out)
@@ -920,12 +980,24 @@ func (d *Daemon) applyLocked(ctx context.Context, cfg *model.Config) error {
 		IPv6Only: cfg.Intercept.Mode != model.InterceptTProxy}
 	wantRoute := cfg.Intercept.Mode == model.InterceptTProxy || out.Plan.TProxy6
 	if d.routeOn && (!wantRoute || newRoute != d.route) {
-		d.removeRouteLocked()
+		if err := d.removeRouteLocked(); err != nil {
+			return inPhase(ApplyPhaseRoute, err)
+		}
 	}
-	if wantRoute && !d.routeOn {
+	needRoute := wantRoute && !d.routeOn
+	if wantRoute && d.routeOn && d.opt.OwnershipPath != "" {
+		present, err := tproxyRoutePresent(newRoute)
+		if err != nil {
+			return inPhase(ApplyPhaseRoute, err)
+		}
+		needRoute = !present
+	}
+	if needRoute {
 		var err error
 		phase = timing.begin("TPROXY policy route")
-		if d.startupBlocked != nil {
+		if d.opt.OwnershipPath != "" {
+			err = netfilter.InstallTrackedRoute(netfilter.RouteStatePath(d.opt.OwnershipPath), newRoute)
+		} else if d.startupBlocked != nil {
 			d.routeRelease, err = newRoute.Acquire()
 		} else {
 			err = applyTProxyRoute(newRoute)
@@ -940,10 +1012,13 @@ func (d *Daemon) applyLocked(ctx context.Context, cfg *model.Config) error {
 
 	// Mode changes retire the old prerouting chains. Keep recovery drops
 	// attached until the replacement can take over.
-	if hadPlan && (d.plan.Mode != out.Plan.Mode || d.plan.IPv6 != out.Plan.IPv6 || d.plan.TProxy6 != out.Plan.TProxy6) {
-		d.removeFirewall(d.planGuard != nil)
+	if retire {
+		if err := d.opt.Firewall.RemovePrerouting(ctx, previousPlan); err != nil {
+			return inPhase(ApplyPhaseFirewall, fmt.Errorf("retire previous interception: %w", err))
+		}
 	}
 	d.setFirewallPlan(out.Plan)
+	d.fenceReady = true
 	phase = timing.begin("firewall")
 	err = d.installFirewall(ctx)
 	timing.end("firewall", phase, err == nil)
@@ -980,8 +1055,8 @@ func dnsGroupsChanged(prev, next []model.Group) bool {
 	})
 }
 
-// shutdown removes interception before stopping the services it depends on
-// and restores the process memory limit captured at initialization.
+// shutdown restores the initial memory limit and closes interception services.
+// A failed transaction may still own the only rules protecting the LAN.
 func (d *Daemon) shutdown() {
 	d.mu.Lock()
 	defer d.mu.Unlock()
@@ -989,7 +1064,14 @@ func (d *Daemon) shutdown() {
 	if g := d.domainGeneration.Load(); g != nil {
 		g.cancel()
 	}
-	d.stopInterceptionLocked()
+	if len(d.applyFence) != 0 || d.planGuard != nil || (d.planPending && (d.confirmedPlan != nil || d.opt.OpenWrt)) {
+		d.closeInterceptionLocked()
+	} else {
+		d.stopInterceptionLocked()
+	}
+	if d.opt.OnCleanupNeeded != nil && (d.planOn || d.planPending || d.planGuard != nil || d.confirmedPlan != nil || d.routeOn || len(d.applyFence) != 0) {
+		d.opt.OnCleanupNeeded()
+	}
 	d.geo.set.Close()
 	d.geo.cats.Close()
 	d.geo.set, d.geo.cats = nil, nil
@@ -999,10 +1081,26 @@ func (d *Daemon) shutdown() {
 
 // stopInterceptionLocked detaches firewall and routing state before closing listeners.
 func (d *Daemon) stopInterceptionLocked() {
-	if d.planOn || d.planPending || d.planGuard != nil {
-		d.removeFirewall(false)
+	var err error
+	if d.planOn || d.planPending || d.planGuard != nil || d.confirmedPlan != nil || len(d.applyFence) != 0 {
+		err = d.removeFirewall()
 	}
-	d.removeRouteLocked()
+	if err == nil {
+		err = d.removeRouteLocked()
+	}
+	if err == nil && d.opt.OwnershipPath != "" {
+		err = netfilter.CleanTrackedRoutes(netfilter.RouteStatePath(d.opt.OwnershipPath), nil)
+		if err == nil {
+			err = netfilter.ClearOwnedState(netfilter.ApplyScopePath(d.opt.OwnershipPath))
+		}
+	}
+	if err != nil {
+		d.log.Warn("remove rules", "err", err)
+	}
+	d.closeInterceptionLocked()
+}
+
+func (d *Daemon) closeInterceptionLocked() {
 	if d.dns != nil {
 		d.dns.Close()
 		d.dns = nil
@@ -1010,26 +1108,37 @@ func (d *Daemon) stopInterceptionLocked() {
 	d.eng.Close()
 }
 
-func (d *Daemon) removeRouteLocked() {
+func (d *Daemon) removeRouteLocked() error {
 	if !d.routeOn {
-		return
+		return nil
 	}
 	release := d.routeRelease
 	if release == nil {
 		release = d.route.Remove
+		if d.opt.OwnershipPath != "" {
+			release = func() error {
+				return netfilter.RemoveTrackedRoute(netfilter.RouteStatePath(d.opt.OwnershipPath), d.route)
+			}
+		}
 	}
 	if err := release(); err != nil {
-		d.log.Warn("remove TPROXY route", "err", err)
+		return fmt.Errorf("remove TPROXY route: %w", err)
 	}
 	d.routeOn, d.routeRelease = false, nil
+	return nil
 }
 
 // restoreInactiveLocked tears down a failed first activation without activating
 // the saved configuration that was intentionally skipped at startup.
 func (d *Daemon) restoreInactiveLocked(cfg *model.Config) {
-	d.stopInterceptionLocked()
+	if d.opt.OwnershipPath != "" && len(d.applyFence) != 0 {
+		d.closeInterceptionLocked()
+	} else {
+		d.stopInterceptionLocked()
+	}
 	debug.SetMemoryLimit(d.memoryActive)
 	d.plan = netfilter.Plan{}
+	d.confirmedPlan = nil
 	if cfg != nil && !reflect.DeepEqual(d.cfg.GeoIP, cfg.GeoIP) {
 		d.reloadGeoLocked(cfg)
 	}
@@ -1037,6 +1146,7 @@ func (d *Daemon) restoreInactiveLocked(cfg *model.Config) {
 	d.chains, d.serverHosts = nil, nil
 	d.subscriptions.selectors, d.subscriptions.balances, d.subscriptions.members = nil, nil, nil
 	d.subscriptions.generation++
+	d.cancelSubscriptionProbesLocked(true)
 	if cfg != nil {
 		d.reselectLocked()
 	} else {
@@ -1073,6 +1183,7 @@ func (d *Daemon) startDNS() error {
 	}
 	m := lists.New(blocks)
 	cfg := d.dnsConfig(d.cfg.DNS)
+	cfg.ProgressKey = d.opt.DNSProgressKey
 	cfg.Observe = d.observeDomain
 	cfg.StripECH = d.echPolicy(compile.NewDomainMatcher(d.cfg))
 	cfg.DropAAAA = true
@@ -1108,6 +1219,12 @@ func (d *Daemon) watch(ctx context.Context) {
 // watchLocked refreshes addresses, recompiling and reinstalling the plan
 // when they changed, and otherwise checks the firewall for trigger.
 func (d *Daemon) watchLocked(ctx context.Context, trigger string) {
+	if len(d.applyFence) != 0 && !d.fenceReady {
+		d.checkFirewall(ctx, trigger)
+		if !d.neighborUpdatePending {
+			return
+		}
+	}
 	d.checkRouteLocked()
 	if d.planGuard != nil {
 		// Repair the guard or the prepared plan before recompiling neighbors.
@@ -1121,7 +1238,13 @@ func (d *Daemon) watchLocked(ctx context.Context, trigger string) {
 	if d.neighborUpdatePending || !maps.Equal(n, d.neighbors) || !a6.equal(d.addrs6) || !slices.Equal(l4, d.local4) {
 		previous, previous6, previous4 := d.neighbors, d.addrs6, d.local4
 		d.neighbors, d.addrs6, d.local4 = n, a6, l4
-		out, err := d.compileLocked()
+		out, err := d.compileRuntimeLocked()
+		if err == nil {
+			err = d.fenceApplyLocked(ctx, out.Plan)
+		}
+		if err == nil {
+			err = d.publishCompiledLocked(out)
+		}
 		if err != nil {
 			d.neighbors, d.addrs6, d.local4 = previous, previous6, previous4
 			d.neighborUpdatePending = true
@@ -1142,10 +1265,14 @@ func (d *Daemon) watchLocked(ctx context.Context, trigger string) {
 		// pick up changes without restarting.
 		if restarted, err := d.applyCoreLocked(out); err != nil {
 			d.log.Error("restart sing-box", "err", err)
+			d.neighbors, d.addrs6, d.local4 = previous, previous6, previous4
+			d.neighborUpdatePending = true
+			return
 		} else if restarted {
 			d.log.Warn("sing-box configuration changed after address updates, core restarted")
 		}
 		d.setFirewallPlan(out.Plan)
+		d.fenceReady = true
 		if !d.planPending {
 			if err := d.installFirewall(ctx); err != nil && ctx.Err() == nil {
 				d.log.Error("rule update", "err", err)
@@ -1288,20 +1415,18 @@ func (d *Daemon) readNeighbors(cfg *model.Config) map[string]netip.Addr {
 }
 
 // removeFirewall removes active interception rules using a fresh bounded context.
-func (d *Daemon) removeFirewall(keepProtection bool) {
+func (d *Daemon) removeFirewall() error {
 	// Use a fresh context because cleanup must run after the serving context is canceled.
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
-	remove := d.opt.Firewall.Remove
-	if keepProtection {
-		remove = d.opt.Firewall.RemovePrerouting
-	} else {
-		d.planGuard = nil
+	plan := d.plan
+	plan.IPv6 = plan.IPv6 || slices.ContainsFunc(d.applyFence, func(p netfilter.Plan) bool { return p.IPv6 })
+	if err := d.opt.Firewall.Remove(ctx, plan); err != nil {
+		return err
 	}
-	if err := remove(ctx, d.plan); err != nil && !errors.Is(err, context.Canceled) {
-		d.log.Warn("remove rules", "err", err)
-	}
-	d.planOn, d.planPending = false, false
+	d.planOn, d.planPending, d.planGuard, d.confirmedPlan = false, false, nil, nil
+	d.applyFence, d.fenceReady = nil, false
+	return nil
 }
 
 // Config returns a deep copy of the current configuration.

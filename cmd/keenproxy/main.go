@@ -3,6 +3,7 @@ package main
 
 import (
 	"context"
+	"crypto/rand"
 	"flag"
 	"fmt"
 	"log/slog"
@@ -47,7 +48,33 @@ func main() {
 	keeneticAuth := flag.String("keenetic-auth-origin", os.Getenv("KEENPROXY_KEENETIC_AUTH_ORIGIN"), "local KeeneticOS HTTP origin for browser sign-in; empty derives it on Keenetic, off disables")
 	startupProtocol := flag.Bool("startup-state-protocol", false, "print the service readiness protocol version and exit")
 	cleanup := flag.Bool("cleanup", false, "remove interception rules left by a stopped daemon and exit")
+	releaseDNS := flag.String("release-dns", "", "manage the native OpenWrt DNS handoff (protocol, prepare, release)")
+	releaseState := flag.String("release-state", "/var/run/keenproxy", "OpenWrt service state directory")
+	watchDNS := flag.String("watch-dns", "", "observe the DNS handler in the OpenWrt service process")
+	maintenance := flag.String("dns-maintenance", "", "manage an explicit OpenWrt DNS maintenance barrier")
+	maintenancePrevious := flag.String("maintenance-previous", "", "saved configuration of the old maintenance release")
 	flag.Parse()
+	if *maintenance != "" {
+		if err := maintenanceBarrier(*maintenance, *releaseState, *iptables, *maintenancePrevious, *configPath); err != nil {
+			fmt.Fprintln(os.Stderr, "KeenProxy maintenance:", err)
+			os.Exit(1)
+		}
+		return
+	}
+	if *watchDNS != "" {
+		if err := watchServiceDNS(*watchDNS, *releaseState); err != nil {
+			fmt.Fprintln(os.Stderr, "KeenProxy: DNS progress observer:", err)
+			os.Exit(1)
+		}
+		return
+	}
+	if *releaseDNS != "" {
+		if err := runReleaseDNS(*releaseDNS, *releaseState); err != nil {
+			fmt.Fprintln(os.Stderr, "KeenProxy: DNS handoff:", err)
+			os.Exit(1)
+		}
+		return
+	}
 	if *startupProtocol {
 		fmt.Println("1")
 		return
@@ -65,11 +92,20 @@ func main() {
 		return
 	}
 
+	openWrt := isOpenWrt()
+	// The Entware controller can also run on OpenWrt with its own xtables.
+	nativeOpenWrt := openWrt && filepath.Clean(*iptables) == "/usr/sbin/iptables"
 	if *cleanup {
 		fw := netfilter.NewFirewall()
 		fw.IPTables, fw.Restore = *iptables, *restore
 		fw.IP6Tables, fw.Restore6 = siblingTool(*ip6tables, *iptables, "ip6tables"), siblingTool(*restore6, *restore, "ip6tables-restore")
-		cleanupInterception(*configPath, fw, os.Stderr)
+		if nativeOpenWrt {
+			fw.NftCleanup = "nft"
+		}
+		if err := cleanupInterception(*configPath, fw); err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(1)
+		}
 		return
 	}
 
@@ -106,9 +142,18 @@ func main() {
 	fw := netfilter.NewFirewall()
 	fw.IPTables, fw.Restore = *iptables, *restore
 	fw.IP6Tables, fw.Restore6 = siblingTool(*ip6tables, *iptables, "ip6tables"), siblingTool(*restore6, *restore, "ip6tables-restore")
+	fw.KeepIPv6OnError = nativeOpenWrt
+	var releaseLock, releaseSocket, progressKey string
+	if path := os.Getenv("KEENPROXY_STARTUP_STATE_FILE"); path != "" && fw.KeepIPv6OnError {
+		state := filepath.Dir(path)
+		releaseLock = filepath.Join(state, "action.lock", "owner")
+		releaseSocket = releasePolicySocket(state)
+		progressKey = rand.Text()
+	}
 	var onStartupActive func()
 	var onStartupBlocked func()
 	var onAPIListening func(context.Context)
+	var onCleanupNeeded func()
 	// Keep the environment variable compatible with existing service controllers.
 	if path := os.Getenv("KEENPROXY_STARTUP_STATE_FILE"); path != "" {
 		state := make(chan string, 1)
@@ -117,6 +162,12 @@ func main() {
 		onStartupActive = func() { state <- "active" }
 		onStartupBlocked = func() { state <- "management-only" }
 		onAPIListening = func(ctx context.Context) { listening <- ctx }
+		onCleanupNeeded = func() {
+			path := filepath.Join(filepath.Dir(path), "cleanup-required")
+			if err := writeStartupState(path, "interception"); err != nil {
+				log.Warn("could not report retained interception", "err", err)
+			}
+		}
 		go publishStartupState(ctx, state, listening, path, log)
 	}
 	d := daemon.New(daemon.Options{
@@ -125,8 +176,17 @@ func main() {
 		OnStartupActive:  onStartupActive,
 		OnStartupBlocked: onStartupBlocked,
 		BrokenConfig:     broken,
-		OpenWrt:          isOpenWrt(),
+		OpenWrt:          nativeOpenWrt,
+		ReleaseLock:      releaseLock,
+		OnCleanupNeeded:  onCleanupNeeded,
+		OwnershipPath:    *configPath,
+		DNSProgressKey:   progressKey,
 	})
+	if releaseSocket != "" {
+		if server := serveReleasePolicy(releaseSocket, d, log); server != nil {
+			defer server.Close()
+		}
+	}
 	hook, err := ndmhook.Start(*configPath, d.NotifyFirewallChange, log)
 	if err != nil {
 		log.Warn("netfilter event hook unavailable; polling remains active", "err", err)

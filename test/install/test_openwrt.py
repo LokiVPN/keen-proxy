@@ -59,6 +59,21 @@ esac''')
 
     def release(self, tag, **kwargs):
         binary = super().release(tag, **kwargs)
+        script = binary.read_text()
+        newline = script.index('\n') + 1
+        binary.write_text(script[:newline] + '''
+if [ "$1" = -release-dns ]; then
+    case "$2" in
+        protocol) echo 2 ;;
+        prepare) test -f "$KEENPROXY_PREFIX/running" && test -f "$4/action.lock/owner" &&
+                 touch "$KEENPROXY_PREFIX/handoff" ;;
+        release) test -f "$KEENPROXY_PREFIX/running" &&
+                 test -f "$KEENPROXY_PREFIX/handoff" && rm "$KEENPROXY_PREFIX/handoff" ;;
+        *) exit 2 ;;
+    esac
+    exit $?
+fi
+''' + script[newline:])
         self.executable(binary.parent / 'keenproxy.openwrt', '''# KeenProxy OpenWrt service
 native_action() {
     state="$KEENPROXY_PREFIX/running"
@@ -80,6 +95,7 @@ native_action() {
         self.assertNotIn('Access URL', result.stdout)
 
     def assert_clean(self):
+        self.assertFalse((self.prefix / 'handoff').exists())
         self.assertFalse((self.prefix / 'var/lock/keenproxy-install.lock').exists())
         self.assertFalse((self.prefix / 'var/run/keenproxy/action.lock').exists())
         self.assertEqual(list((self.prefix / 'usr/share/keenproxy').glob('keenproxy-release.*')), [])

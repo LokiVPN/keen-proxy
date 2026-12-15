@@ -903,41 +903,49 @@ func clientClass(p policy) string {
 	}
 }
 
-// clientClasses lists stable classes even when no clients currently occupy
-// them. Split classes cover every route a configured client can take in any
-// network, or outside them, so address changes never change the set.
+// clientClasses covers every policy a configured client can take, even when
+// it has no address yet. Unreachable full-tunnel classes would keep their
+// transport referenced by the router and create unused file watchers.
 func clientClasses(c *model.Config, rules *ProviderRules) []class {
-	classes := []class{{classOff, policy{mode: model.ModeOff}}}
-	for _, cn := range c.Connections {
-		classes = append(classes, class{classFull + cn.ID, policy{mode: model.ModeFull, target: cn.ID}})
-	}
-	for _, target := range subscriptionTargets(c) {
-		classes = append(classes, class{classFull + target, policy{mode: model.ModeFull, target: target}})
-	}
-	classes = append(classes, class{classSplit, policy{mode: model.ModeSplit}})
+	full := map[string]bool{}
 	split := map[string]policy{}
-	needsBlock := false
 	add := func(p policy, ok bool) {
-		if !ok || p.mode != model.ModeSplit {
+		if !ok {
 			return
 		}
-		if name := clientClass(p); name != classSplit {
-			split[name] = p
+		switch p.mode {
+		case model.ModeFull:
+			full[p.target] = true
+		case model.ModeSplit:
+			if name := clientClass(p); name != classSplit {
+				split[name] = p
+			}
 		}
 	}
 	vpnGroups := usesVPNGroups(c)
 	needsTarget := c.ActiveProviderRules() != nil || vpnGroups
 	for _, cl := range c.Clients {
 		outside, ok := clientPolicy(cl, nil, rules, needsTarget)
-		outside = withVPN(outside, vpnGroups)
-		needsBlock = needsBlock || outside.target == model.TargetBlock
-		add(outside, ok)
+		add(withVPN(outside, vpnGroups), ok)
 		for i := range c.Networks {
 			p, ok := clientPolicy(cl, &c.Networks[i], rules, needsTarget)
 			add(withVPN(p, vpnGroups), ok)
 		}
 	}
-	if needsBlock {
+	classes := []class{{classOff, policy{mode: model.ModeOff}}}
+	addFull := func(target string) {
+		if full[target] {
+			classes = append(classes, class{classFull + target, policy{mode: model.ModeFull, target: target}})
+		}
+	}
+	for _, cn := range c.Connections {
+		addFull(cn.ID)
+	}
+	for _, target := range subscriptionTargets(c) {
+		addFull(target)
+	}
+	classes = append(classes, class{classSplit, policy{mode: model.ModeSplit}})
+	if full[model.TargetBlock] {
 		classes = append(classes, class{classFull + model.TargetBlock, policy{mode: model.ModeFull, target: model.TargetBlock}})
 	}
 	for _, name := range slices.Sorted(maps.Keys(split)) {

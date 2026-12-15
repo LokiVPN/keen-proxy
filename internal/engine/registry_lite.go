@@ -23,7 +23,6 @@ import (
 	"github.com/sagernet/sing-box/protocol/socks"
 	"github.com/sagernet/sing-box/protocol/trojan"
 	"github.com/sagernet/sing-box/protocol/trusttunnel"
-	"github.com/sagernet/sing-box/protocol/vless"
 	"github.com/sagernet/sing-box/protocol/wireguard"
 	// The with_xhttp tag compiles the constructor. This import is what runs it;
 	// a tag alone leaves "xhttp" unregistered in the curated lite registry.
@@ -51,7 +50,7 @@ func Context(ctx context.Context) context.Context {
 	socks.RegisterOutbound(out)
 	shadowsocks.RegisterOutbound(out)
 	trojan.RegisterOutbound(out)
-	vless.RegisterOutbound(out)
+	registerLimitedVLESS(out)
 	trusttunnel.RegisterOutbound(out)
 	registerSubscriptionBalance(out)
 

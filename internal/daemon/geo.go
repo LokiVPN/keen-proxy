@@ -347,6 +347,12 @@ func (d *Daemon) pruneGeo(dbs []model.GeoIPDatabase) {
 // cannot close a database in use.
 func (d *Daemon) refreshConnCountries(ctx context.Context) {
 	d.mu.Lock()
+	if d.geo.set.Len() == 0 {
+		// Country flags are empty without an open country database.
+		d.geo.conns = nil
+		d.mu.Unlock()
+		return
+	}
 	hosts := map[string]string{}
 	for k, v := range d.serverHosts {
 		hosts[k] = v

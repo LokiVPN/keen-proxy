@@ -33,6 +33,7 @@ func (d *Daemon) restoreSubscriptionSelectorsLocked(out compile.Output, restarte
 	d.subscriptions.balances = out.SubscriptionBalances
 	if restarted {
 		d.subscriptions.generation++
+		d.cancelSubscriptionProbesLocked(true)
 		if len(out.SubscriptionOutbounds) > 0 {
 			wakeSubscriptionWorker(d.subscriptions.probeWake)
 		}
@@ -215,8 +216,8 @@ func (d *Daemon) runSubscriptionHealth(ctx context.Context) {
 		tags, wait := d.subscriptionProbeBatchLocked(time.Now())
 		targets := d.subscriptionProbeTargetsLocked(tags)
 		generation, failover := d.subscriptions.generation, d.cfg.Failover
-		d.mu.Unlock()
 		if len(targets) == 0 {
+			d.mu.Unlock()
 			select {
 			case <-ctx.Done():
 				return
@@ -226,7 +227,8 @@ func (d *Daemon) runSubscriptionHealth(ctx context.Context) {
 			continue
 		}
 
-		results := d.probeSubscriptionMembers(ctx, targets, failover)
+		results := d.probeSubscriptionMembersLocked(ctx, targets, failover)
+		d.mu.Unlock()
 		for range targets {
 			completed := <-results
 			d.mu.Lock()
@@ -242,6 +244,7 @@ func (d *Daemon) runSubscriptionHealth(ctx context.Context) {
 		}
 		// Legacy automatic selection evaluates the whole batch in provider order.
 		d.mu.Lock()
+		d.subscriptions.activeProbes = nil
 		if ctx.Err() == nil && !d.closed && generation == d.subscriptions.generation && failover == d.cfg.Failover {
 			d.switchSubscriptionsLocked(time.Now())
 		}
@@ -396,7 +399,23 @@ type completedSubscriptionProbe struct {
 	result DiagnosticResult
 }
 
-func (d *Daemon) probeSubscriptionMembers(ctx context.Context, targets []subscriptionProbeTarget, f model.Failover) <-chan completedSubscriptionProbe {
+// subscriptionProbeRun lets activation stop work whose result it can no longer use.
+type subscriptionProbeRun struct {
+	source string
+	epoch  *byte
+	cancel context.CancelFunc
+}
+
+func (d *Daemon) cancelSubscriptionProbesLocked(all bool) {
+	for _, run := range d.subscriptions.activeProbes {
+		state, exists := d.subscriptions.states[run.source]
+		if all || !exists || state.probeEpoch != run.epoch {
+			run.cancel()
+		}
+	}
+}
+
+func (d *Daemon) probeSubscriptionMembersLocked(ctx context.Context, targets []subscriptionProbeTarget, f model.Failover) <-chan completedSubscriptionProbe {
 	checkURL := diagnosticHTTPSURL
 	if u, err := url.Parse(f.URL); err == nil && u.Scheme == "https" && u.Hostname() != "" && u.User == nil {
 		checkURL = f.URL
@@ -404,9 +423,12 @@ func (d *Daemon) probeSubscriptionMembers(ctx context.Context, targets []subscri
 	test := diagnosticTest{kind: "https", url: checkURL}
 	timeout := subscriptionProbeTimeout(f)
 	results := make(chan completedSubscriptionProbe, len(targets))
+	d.subscriptions.activeProbes = make([]subscriptionProbeRun, 0, len(targets))
 	for _, target := range targets {
+		source, _, _ := model.ParseManagedTarget(target.tag)
+		pctx, cancel := context.WithTimeout(ctx, timeout)
+		d.subscriptions.activeProbes = append(d.subscriptions.activeProbes, subscriptionProbeRun{source, target.epoch, cancel})
 		go func() {
-			pctx, cancel := context.WithTimeout(ctx, timeout)
 			defer cancel()
 			result := d.probeSubscriptionMember(pctx, target, test)
 			results <- completedSubscriptionProbe{target: target, result: result}
