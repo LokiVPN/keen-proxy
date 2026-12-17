@@ -6,6 +6,7 @@ User-facing changes, compatibility notes, and upgrade guidance by version. This 
 
 | Version | Status | Notes |
 | --- | --- | --- |
+| [0.18.0](0.18.0.md) | LokiVPN release | Bounded tunnel setup and background probes; IPv4/IPv6 recovery; native OpenWrt protected DNS replacement and planned maintenance for v0.17.0. |
 | [0.17.0](0.17.0.md) | LokiVPN release | Optional group routes confined to one subscription node; SSH instructions for incomplete LuCI installations; Go and dependency security updates; preset catalog v0.7.0 with Roblox and official Telegram IP ranges. |
 | [0.16.1](0.16.1.md) | LokiVPN release | Diagnostics: the failed Apply step in the panel and the diagnostic ZIP, storage damage checks (unreadable journal records, installed-file SHA256), system resolver counters, subscription events in the ZIP; journal persistence recovery. |
 | [0.16.0](0.16.0.md) | LokiVPN release | Upstream fixes: security dependency updates, domain routing with ECH, WireGuard/AmneziaWG imports, presets v0.5.1 and `.ru` suffixes, IPv4 port forwards and hairpin NAT, firewall and installer recovery, sing-box-lx lx.37, release SBOM and provenance; configuration schema 6. |
