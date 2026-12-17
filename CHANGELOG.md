@@ -11,6 +11,7 @@ This release bounds pending tunnel setup and background probes, reduces retained
 - Restore policy routes after failed startup and reconcile stale UDP interception after interrupted Apply. Verify both IP families before releasing native OpenWrt forwarding protection.
 - Add protected native DNS replacement and a separate disruptive maintenance path for compatible legacy installations. Document stock bootstrap refusal on v0.17.0, transaction rollback, planned downgrade and loss of runtime protection across reboot.
 - Preserve the unresolved original PR 48 AWG TCP reset as a known limitation; later passing tests do not establish its cause or a fix.
+- Disclose the separate local ARM64 AWG progress-gate failure on integrated source and the limits of later diagnostics; successful CI does not erase the failed measurement or explain its cause.
 
 ## 0.17.0
 
