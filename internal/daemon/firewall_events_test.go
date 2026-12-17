@@ -28,6 +28,8 @@ func eventDaemon(t *testing.T, interval time.Duration) (*Daemon, *watchdogRunner
 		Firewall: &netfilter.Firewall{Run: runner, IPTables: "iptables", Restore: "iptables-restore"}})
 	d.cfg = &model.Config{}
 	d.cfg.Defaults()
+	d.cfg.Intercept.TCPPort = freeTCPPort(t)
+	t.Cleanup(func() { _ = d.eng.Close() })
 	d.plan = netfilter.Plan{Mode: model.InterceptTProxy}
 	d.planOn = true
 	return d, runner

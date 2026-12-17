@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"net/netip"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -89,6 +90,12 @@ func (r *keeneticFirewall) Run(ctx context.Context, input, name string, args ...
 	if !strings.HasPrefix(name, "ip6tables") {
 		return r.applyCancellationFirewall.Run(ctx, input, name, args...)
 	}
+	if slices.Contains(args, "-D") {
+		if slices.Contains(args, "nat") {
+			return &exec.ExitError{Stderr: []byte("can't initialize ip6tables table `nat': Table does not exist")}
+		}
+		return &exec.ExitError{Stderr: []byte("Bad rule (does a matching rule exist in that chain?)")}
+	}
 	if strings.Contains(input, "*nat") || slices.Contains(args, "nat") {
 		return errors.New("can't initialize ip6tables table `nat': Table does not exist")
 	}
@@ -117,7 +124,9 @@ func TestTProxyLoadFailureRestoresThePreviousPlan(t *testing.T) {
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
 	runner := &keeneticFirewall{applyCancellationFirewall: newRecoveryTestFirewall()}
-	tproxyModuleState = func() netfilter.TProxyModule { return netfilter.TProxyModule{Present: true, Loaded: runner.tproxyLoaded} }
+	tproxyModuleState = func() netfilter.TProxyModule {
+		return netfilter.TProxyModule{Present: true, Loaded: runner.tproxyLoaded}
+	}
 	loadTProxyModule = func() error {
 		runner.tproxyLoaded = true
 		cancel() // the page closes once the module has loaded
@@ -173,7 +182,9 @@ func TestWatchdogRestoresARemovedPolicyRoute(t *testing.T) {
 		present = true
 		return nil
 	}
-	t.Cleanup(func() { tproxyRoutePresent, applyTProxyRoute = netfilter.TProxyRoute.Present, netfilter.TProxyRoute.Apply })
+	t.Cleanup(func() {
+		tproxyRoutePresent, applyTProxyRoute = netfilter.TProxyRoute.Present, netfilter.TProxyRoute.Apply
+	})
 
 	if st := d.Status(t.Context()); st.IPv6 != IPv6Degraded || st.IPv6Detail.Failure != netfilter.FailRouteMissing {
 		t.Fatalf("missing route: %+v", st.IPv6Detail)

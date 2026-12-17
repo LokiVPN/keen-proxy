@@ -98,14 +98,15 @@ type subscriptionRuntime struct {
 	// tunnel is running. Tests replace it.
 	geoTunnel func(source string) geoDialer
 
-	states     map[string]appliedSubscription
-	previews   map[subscription.Source]subscriptionAttempt
-	previewSeq uint64
-	selectors  []compile.SubscriptionSelector
-	balances   []compile.SubscriptionBalance
-	members    []string
-	generation uint64
-	savedPath  string
+	states       map[string]appliedSubscription
+	previews     map[subscription.Source]subscriptionAttempt
+	previewSeq   uint64
+	selectors    []compile.SubscriptionSelector
+	balances     []compile.SubscriptionBalance
+	members      []string
+	generation   uint64
+	activeProbes []subscriptionProbeRun
+	savedPath    string
 }
 
 type appliedSubscription struct {
@@ -664,6 +665,16 @@ func (d *Daemon) runSubscriptions(ctx context.Context) {
 		}
 		now := d.subscriptions.now()
 		d.expireSubscriptionPreviewsLocked(now)
+		if d.applyAdmissionLocked(ctx) != nil {
+			d.mu.Unlock()
+			// A lock owned by the installer can disappear without a daemon event.
+			select {
+			case <-ctx.Done():
+			case <-d.subscriptions.wake:
+			case <-time.After(time.Second):
+			}
+			continue
+		}
 		if id, report, sendCtx := d.dueProbeReportLocked(ctx, now); report != nil {
 			d.mu.Unlock()
 			d.sendProbeReport(sendCtx, id, report)
@@ -689,6 +700,25 @@ func (d *Daemon) runSubscriptions(ctx context.Context) {
 // runSubscriptionRequest performs one claimed request: downloads run without
 // d.mu and the result is committed under it.
 func (d *Daemon) runSubscriptionRequest(ctx context.Context, request *subscriptionRefresh) {
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	defer func() {
+		d.mu.Lock()
+		defer d.mu.Unlock()
+		id := request.source.ID
+		if state := d.subscriptions.states[id]; state.request == request {
+			state.request = nil
+			d.subscriptions.states[id] = state
+		}
+	}()
+	d.mu.Lock()
+	if state := d.subscriptions.states[request.source.ID]; state.request != request || d.applyAdmissionLocked(ctx) != nil {
+		d.mu.Unlock()
+		return
+	}
+	request.cancel = cancel
+	d.mu.Unlock()
+
 	if request.rulesOnly {
 		rules := d.evaluateProviderRules(ctx, request.source.ID, subscription.Result{
 			Routing: request.previous.Profile, HWIDFingerprint: request.previous.HWIDFingerprint,
@@ -700,15 +730,6 @@ func (d *Daemon) runSubscriptionRequest(ctx context.Context, request *subscripti
 		}
 		return
 	}
-	ctx, cancel := context.WithCancel(ctx)
-	defer cancel()
-	d.mu.Lock()
-	if state := d.subscriptions.states[request.source.ID]; state.request != request || d.applyAdmissionLocked(ctx) != nil {
-		d.mu.Unlock()
-		return
-	}
-	request.cancel = cancel
-	d.mu.Unlock()
 	attempt := d.fetchSubscription(ctx, request.source, false)
 	if request.rules && attempt.result.State == subscription.StateReady {
 		attempt.rules = d.evaluateProviderRules(ctx, request.source.ID, attempt.result, request.previous)
@@ -794,6 +815,7 @@ func (d *Daemon) finishSubscriptionRefreshLocked(request *subscriptionRefresh, a
 		}})
 		return
 	}
+	d.cancelSubscriptionProbesLocked(false)
 	if sameNodes {
 		d.reorderSubscriptionCandidatesLocked(id, state.snapshot.Nodes)
 	} else {

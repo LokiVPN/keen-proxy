@@ -44,20 +44,151 @@ keenproxy_running() {
     return 1
 }
 
-keenproxy_startup_reported() {
+keenproxy_procd_pid() {
     local pid target
-    [ -f "$keenproxy_startup_state" ] && [ ! -L "$keenproxy_startup_state" ] || return 1
-    # Match the marker to procd's exact instance, not an arbitrary process name.
     pid=$(ubus call service list '{"name":"keenproxy"}' |
         jsonfilter -e '@.keenproxy.instances.instance1.pid') || return 1
     case "$pid" in ''|*[!0-9]*|0|1) return 1 ;; esac
+    target=$(readlink "/proc/$pid/exe" 2>/dev/null) || return 1
+    [ "$target" = "$keenproxy_binary" ] || return 1
+    printf '%s\n' "$pid"
+}
+
+keenproxy_startup_reported() {
+    local pid
+    [ -f "$keenproxy_startup_state" ] && [ ! -L "$keenproxy_startup_state" ] || return 1
+    # Match the marker to procd's exact instance, not an arbitrary process name.
+    pid=$(keenproxy_procd_pid) || return 1
     case "$(cat "$keenproxy_startup_state")" in
-        "active $pid"|"management-only $pid") ;;
+        "active $pid"|"management-only $pid") return 0 ;;
         *) return 1 ;;
     esac
-    target=$(readlink "/proc/$pid/exe" 2>/dev/null) || return 1
-    [ "$target" = "$keenproxy_binary" ]
 }
+
+# The launcher execs the daemon in procd's own PID. A small independent
+# observer handles a sustained SIGSTOP; procd still owns the restart budget.
+keenproxy_supervise() {
+    keenproxy_watch_stops "$$" "$1" &
+    if [ "$("$1" -watch-dns protocol 2>/dev/null)" = 1 ]; then
+        if ucode -e 'import * as socket from "socket";' >/dev/null 2>&1; then
+            keenproxy_watch_dns "$$" "$1" &
+        else
+            logger -t keenproxy 'DNS progress observer requires ucode-mod-socket'
+        fi
+    fi
+    exec "$@"
+}
+
+keenproxy_watch_stops() (
+    set -f
+    worker=$1
+    executable=$2
+    identity=
+    stopped=0
+    while read -r process 2>/dev/null <"/proc/$worker/stat"; do
+        set -- ${process##*) }
+        [ "$#" -ge 20 ] || exit 1
+        if [ -z "$identity" ]; then identity=${20}; fi
+        [ "${20}" = "$identity" ] || exit 0
+        if [ "$1" = T ] && [ ! -d "$keenproxy_state/action.lock" ]; then
+            stopped=$((stopped + 1))
+            if [ "$stopped" -ge 3 ] &&
+                [ "$(readlink "/proc/$worker/exe" 2>/dev/null)" = "$executable" ]; then
+                read -r process 2>/dev/null <"/proc/$worker/stat" || exit 0
+                set -- ${process##*) }
+                if [ "$#" -ge 20 ] && [ "$1" = T ] && [ "${20}" = "$identity" ] &&
+                    [ ! -d "$keenproxy_state/action.lock" ]; then
+                    logger -t keenproxy 'OpenWrt supervisor observed a persistently stopped daemon'
+                    kill -KILL "$worker"
+                    exit
+                fi
+            fi
+        else
+            stopped=0
+        fi
+        sleep 2
+    done
+)
+
+keenproxy_dns_probe() {
+    ucode -e '
+        import * as socket from "socket";
+        const path = ARGV[0], pid = ARGV[1], challenge = ARGV[2];
+        const sock = socket.connect({ family: socket.AF_UNIX, path: path }, null, null, 1000);
+        if (!sock) exit(4);
+        sock.setopt(socket.SOL_SOCKET, socket.SO_RCVTIMEO, { tv_sec: 4, tv_usec: 0 });
+        const req = "GET /dns-progress?pid=" + pid + "&challenge=" + challenge +
+            " HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n";
+        if (sock.send(req) != length(req)) exit(4);
+        let response = "";
+        while (index(response, "\r\n\r\n") < 0 && length(response) < 2048) {
+            let chunk = sock.recv(2048);
+            if (!chunk) exit(4);
+            response += chunk;
+        }
+        sock.close();
+        if (index(response, "\r\nX-Keenproxy-Challenge: " + challenge + "\r\n") < 0) exit(4);
+        if (index(response, "HTTP/1.1 204 ") == 0) exit(0);
+        if (index(response, "HTTP/1.1 425 ") == 0) exit(2);
+        if (index(response, "HTTP/1.1 422 ") == 0) exit(3);
+        if (index(response, "HTTP/1.1 503 ") == 0) exit(5);
+        exit(4);
+    ' "$keenproxy_state/release-control/policy.sock" "$1" "$2"
+}
+
+# Bound the startup and Apply grace periods using monotonic uptime.
+# Ordinary upstream failures never affect the local challenge.
+keenproxy_watch_dns() (
+    set -f
+    worker=$1
+    executable=$2
+    identity=
+    seen=0
+    misses=0
+    sequence=0
+    busy=
+    read -r tick _ </proc/uptime
+    boot=$((${tick%%.*} + 100))
+    while read -r process 2>/dev/null <"/proc/$worker/stat"; do
+        set -- ${process##*) }
+        [ "$#" -ge 20 ] || exit 1
+        if [ -z "$identity" ]; then identity=${20}; fi
+        [ "${20}" = "$identity" ] || exit 0
+        sleep 3
+        if [ -d "$keenproxy_state/action.lock" ]; then
+            misses=0
+            busy=
+            continue
+        fi
+        read -r tick _ </proc/uptime
+        tick=${tick%%.*}
+        sequence=$((sequence + 1))
+        result=0
+        keenproxy_dns_probe "$worker" "$identity-$tick-$sequence" || result=$?
+        case "$result" in
+            0) seen=1; misses=0; busy=; continue ;;
+            2) busy=${busy:-$tick}
+               if [ $((tick - busy)) -lt 75 ]; then continue; fi ;;
+            3) logger -t keenproxy 'DNS progress observer requires a locally reachable listener'
+               exit 0 ;;
+            5) seen=1 ;;
+        esac
+        if [ "$seen" = 0 ] && [ "$tick" -lt "$boot" ]; then continue; fi
+        misses=$((misses + 1))
+        [ "$misses" -ge 3 ] || continue
+        [ ! -d "$keenproxy_state/action.lock" ] || continue
+        fresh=0
+        keenproxy_dns_probe "$worker" "$identity-$tick-$sequence-1" || fresh=$?
+        case "$fresh" in
+            0|3) misses=0; busy=; continue ;;
+            2) busy=${busy:-$tick}
+               if [ $((tick - busy)) -lt 75 ]; then continue; fi ;;
+        esac
+        logger -t keenproxy 'DNS handler made no local progress; handing recovery to procd'
+        "$executable" -watch-dns "$worker/$identity" -release-state "$keenproxy_state"
+        exit
+    done
+)
 
 start_service() {
     local probe_status=0 protocol
@@ -75,7 +206,8 @@ start_service() {
         rm -f "$keenproxy_startup_state" || return 1
     fi
     procd_open_instance instance1
-    procd_set_param command "$keenproxy_binary" \
+    procd_set_param command /bin/sh -c '. "$1"; shift; keenproxy_supervise "$@"' \
+        keenproxy-launch "$keenproxy_root/etc/init.d/keenproxy" "$keenproxy_binary" \
         -config "$keenproxy_root/etc/keenproxy/config.yaml" \
         -rule-sets "$keenproxy_root/var/lib/keenproxy/rule-sets" \
         -iptables "$keenproxy_root/usr/sbin/iptables" \
@@ -83,7 +215,8 @@ start_service() {
     # luci-app-keenproxy relays LuCI pages through this socket; the daemon
     # keeps its directory private to root.
     set -- "KEENPROXY_STARTUP_STATE_FILE=$keenproxy_startup_state" \
-        "KEENPROXY_LUCI_SOCKET=$keenproxy_state/luci/relay.sock"
+        "KEENPROXY_LUCI_SOCKET=$keenproxy_state/luci/relay.sock" \
+        "KEENPROXY_PREFIX=$keenproxy_root"
     if [ -r "$keenproxy_root/etc/ssl/certs/ca-certificates.crt" ]; then
         set -- "$@" "SSL_CERT_FILE=$keenproxy_root/etc/ssl/certs/ca-certificates.crt"
     fi
@@ -139,7 +272,14 @@ service_started() {
 # protection rules on purpose. Only a daemon that was already gone, killed
 # or crashed, leaves stale rules that the stop must remove.
 stop_service() {
-    keenproxy_running || keenproxy_crashed=1
+    local pid process
+    if ! keenproxy_running; then
+        keenproxy_crashed=1
+    elif [ "${action:-}" = stop ] && [ -z "${KEENPROXY_SERVICE_LOCK_TOKEN:-}" ] &&
+        pid=$(keenproxy_procd_pid) && read -r process 2>/dev/null <"/proc/$pid/stat"; then
+        # A stopped daemon cannot run its own SIGTERM cleanup.
+        case "${process##*) }" in 'T '*) keenproxy_crashed=1 ;; esac
+    fi
     return 0
 }
 
@@ -155,11 +295,20 @@ service_stopped() {
         echo 'KeenProxy: process did not stop cleanly' >&2
         return 1
     fi
-    if [ "${keenproxy_crashed:-0}" = 1 ]; then
-        # Releases before -cleanup reject the flag; the rules then stay as before.
+    if [ "${action:-}" = stop ] && [ -z "${KEENPROXY_SERVICE_LOCK_TOKEN:-}" ] &&
+        { [ "${keenproxy_crashed:-0}" = 1 ] || [ -f "$keenproxy_state/cleanup-required" ] ||
+          [ -f "$keenproxy_root/etc/keenproxy/config.yaml.apply-scope.json" ] ||
+          [ -f "$keenproxy_root/etc/keenproxy/config.yaml.route-state.json" ]; }; then
+        # Only an explicit operator stop relinquishes stale interception.
+        # Installer and restart operations still need the last protection.
         "$keenproxy_binary" -cleanup -config "$keenproxy_root/etc/keenproxy/config.yaml" \
             -iptables "$keenproxy_root/usr/sbin/iptables" \
-            -iptables-restore "$keenproxy_root/usr/sbin/iptables-restore" >/dev/null 2>&1 || :
+            -iptables-restore "$keenproxy_root/usr/sbin/iptables-restore" || return 1
+        rm -f "$keenproxy_state/cleanup-required" || return 1
+    fi
+    if [ "${action:-}" = stop ] && [ -z "${KEENPROXY_SERVICE_LOCK_TOKEN:-}" ] &&
+        [ -f "$keenproxy_state/release-policy.json" ]; then
+        "$keenproxy_binary" -release-dns stop -release-state "$keenproxy_state" || return 1
     fi
     rm -f "$keenproxy_startup_state"
     # Remove a socket left by a crashed daemon, but only while no daemon holds

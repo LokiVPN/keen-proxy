@@ -127,6 +127,8 @@ Disabling a connection keeps its incoming group, client, network, and DNS refere
 
 Periodic health checks measure the time for an HTTP request. KeenProxy checks up to four enabled manual connections at a time to limit load on the router. Each check gets its full timeout once it starts. Results are applied at the end of the round, then the configured interval elapses before the next round starts. If many profiles time out, switching to a backup or returning to the primary may take longer. The manual HTTPS and transfer checks in Diagnostics run separately.
 
+KeenProxy limits simultaneous client connection setups through VLESS and Hysteria2 to bound the memory used by stalled connections. Excess attempts can fail immediately during overload. They follow the selected route and do not trigger a fallback or count as failed health checks.
+
 ## Default route for split policies { #default-route }
 
 In split mode, traffic that matches no group goes direct. A network can set `default` to send that traffic elsewhere: a connection ID or a managed subscription target tunnels it, `direct` (or empty) keeps it direct, and `profile` follows the [provider rules](#provider-rules): such traffic uses the policy's target, unless the applied provider profile says `GlobalProxy: false`, which keeps it direct. Without provider rules, `profile` uses the target too. `block` is rejected; add a block group instead. Devices in the network that split inherit its default. Groups always win over the default.

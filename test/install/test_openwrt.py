@@ -1,6 +1,7 @@
 """Native release transactions against an isolated OpenWrt filesystem."""
 from pathlib import Path
 import subprocess
+import sys
 import unittest
 
 from test_bootstrap import BootstrapFixture, REPOSITORY_URL, ROOT
@@ -17,8 +18,8 @@ class NativeFixture(BootstrapFixture):
             (self.prefix / directory).mkdir(parents=True, exist_ok=True)
         (self.prefix / 'etc/openwrt_release').write_text("DISTRIB_ID='OpenWrt'\n")
         self.executable(self.prefix / 'sbin/procd', 'exit 0')
-        for name in ('iptables', 'iptables-restore', 'ip6tables'):
-            self.executable(self.prefix / 'usr/sbin' / name, 'exit 0')
+        self.install_firewall_fixture()
+        self.install_dns_return_fixture()
         # rc.common is an external OpenWrt boundary, not an alternative installer.
         self.executable(self.prefix / 'etc/rc.common', '''
 service=$1
@@ -45,6 +46,200 @@ case "$*" in
     *) exec /usr/bin/grep "$@" ;;
 esac''')
 
+    def install_firewall_fixture(self):
+        # The installer owns one exact rule per family. A successful -C on
+        # an absent rule would look like an abandoned update transaction.
+        firewall = r'''
+guard="$KEENPROXY_PREFIX/forwarding-guard-${0##*/}"
+missing() {
+    echo 'Bad rule (does a matching rule exist in that chain?).' >&2
+    exit 1
+}
+case "$*" in
+    '-t nat -S') printf '%s\n' '-P PREROUTING ACCEPT' ;;
+    '-w -t nat -C PREROUTING -j KEENPROXY_DNS')
+        test -f "$KEENPROXY_PREFIX/native-dns-hook" || missing ;;
+    '-w -t nat -C PREROUTING -j KEENPROXY_TCP')
+        test -f "$KEENPROXY_PREFIX/native-tcp-hook" || missing ;;
+    '-w -t mangle -S') printf '%s\n' '-P PREROUTING ACCEPT' ;;
+    '-w -t filter -S FORWARD')
+        printf '%s\n' '-P FORWARD ACCEPT'
+        if [ -s "$guard" ]; then cat "$guard"; fi ;;
+    '-w -t filter -C FORWARD -m comment --comment keenproxy-release-guard -j DROP')
+        test -s "$guard" || missing ;;
+    '-w -t filter -I FORWARD -m comment --comment keenproxy-release-guard -j DROP')
+        printf '%s\n' '-A FORWARD -m comment --comment keenproxy-release-guard -j DROP' >>"$guard" ;;
+    '-w -t filter -D FORWARD -m comment --comment keenproxy-release-guard -j DROP')
+        test -s "$guard" || missing
+        sed '1d' "$guard" >"$guard.next" && mv "$guard.next" "$guard" ;;
+    *) exit 2 ;;
+esac
+'''
+        for tool in ('iptables', 'ip6tables'):
+            self.executable(self.prefix / 'usr/sbin' / tool, firewall)
+        self.executable(self.prefix / 'usr/sbin/iptables-restore', 'exit 2')
+
+    def install_dns_return_fixture(self):
+        self.env['FIXTURE_PYTHON'] = sys.executable
+        helper = self.root / 'dns-return.py'
+        self.env['FIXTURE_DNS_RETURN'] = str(helper)
+        self.command('flock', 'exec "$FIXTURE_PYTHON" "$FIXTURE_DNS_RETURN" "$@"')
+        # The router's root-owned paths are owned by the local test user.
+        # Keep the real descriptor lease and terminal checkpoint lifecycle.
+        helper.write_text(r'''
+import fcntl
+import hashlib
+import json
+import os
+from pathlib import Path
+import re
+import shutil
+import stat
+import sys
+import tempfile
+
+prefix = Path(os.environ["KEENPROXY_PREFIX"])
+state = prefix / "var/run/keenproxy"
+lock = prefix / "var/lock/keenproxy-install.lock"
+action_dir = state / "action.lock"
+checkpoint = lock / "dns-return"
+policy = state / "release-policy.json"
+handoff = prefix / "handoff"
+running = prefix / "running"
+config = prefix / "etc/keenproxy/config.yaml"
+
+def require(condition, message):
+    if not condition:
+        raise ValueError(message)
+
+def private_dir(path):
+    info = path.lstat()
+    require(info.st_uid == os.geteuid() and info.st_mode == (stat.S_IFDIR | 0o700),
+            "not a private installer directory")
+    return [info.st_dev, info.st_ino]
+
+def lease():
+    key = private_dir(lock)
+    info = os.fstat(9)
+    require([info.st_dev, info.st_ino] == key, "wrong installer lock descriptor")
+    fcntl.flock(9, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    return key
+
+def atomic_record(path, data):
+    with tempfile.NamedTemporaryFile(mode="w", dir=path.parent, delete=False) as temp:
+        source = Path(temp.name)
+        try:
+            json.dump(data, temp)
+            temp.flush()
+            os.fsync(temp.fileno())
+            os.replace(source, path)
+        finally:
+            if source.exists():
+                source.unlink()
+
+def read_owner():
+    private_dir(action_dir)
+    owner_file = action_dir / "owner"
+    info = owner_file.lstat()
+    require(info.st_uid == os.geteuid() and info.st_mode == (stat.S_IFREG | 0o600),
+            "not a private service owner record")
+    owner = Path(owner_file.read_text().removesuffix("\n"))
+    require(owner.parent == prefix / "usr/share/keenproxy" and
+            re.fullmatch(r"keenproxy-release\.[A-Za-z0-9]{6}", owner.name),
+            "service owner is outside the staged release directory")
+    private_dir(owner)
+    return owner
+
+def guards():
+    return "".join(str(int(path.exists() and path.stat().st_size > 0))
+                   for path in (prefix / "forwarding-guard-iptables",
+                                prefix / "forwarding-guard-ip6tables"))
+
+def live_path():
+    require(all(path.is_file() for path in
+                (running, config, prefix / "native-dns-hook", prefix / "native-tcp-hook")),
+            "no running release with a live path")
+
+def staged_digests(owner):
+    files = (owner / "dns-handoff", prefix / "usr/bin/keenproxy",
+             prefix / "etc/init.d/keenproxy", config)
+    return [hashlib.sha256(path.read_bytes()).hexdigest() for path in files]
+
+def guard_owner(owner):
+    require(handoff.is_file() and policy.read_text() == str(owner),
+            "no guarded DNS policy for this service owner")
+
+def manage(action):
+    if action == "verify-path":
+        live_path()
+        return
+    owner = read_owner()
+    key = lease()
+    if action == "preflight-return":
+        require(not os.path.lexists(checkpoint), "checkpoint already exists")
+        probe = lock / "dns-return.preflight"
+        atomic_record(probe, {})
+        probe.unlink()
+    elif action == "prepare":
+        live_path()
+        require(not policy.exists() and not handoff.exists(), "DNS is already held")
+        policy.write_text(str(owner))
+        handoff.touch()
+    elif action.startswith("record-return:"):
+        held = action.split(":", 1)[1]
+        require(not os.path.lexists(checkpoint) and held == guards(), "invalid FORWARD guard state")
+        guard_owner(owner)
+        atomic_record(checkpoint, {
+            "owner": str(owner), "lock": key, "action": private_dir(action_dir),
+            "guards": held, "digests": staged_digests(owner), "installer": os.getppid(),
+            "returned": False,
+        })
+    elif action == "release":
+        live_path()
+        guard_owner(owner)
+        policy.unlink()
+        handoff.unlink()
+    elif action in ("confirm-return", "finalize-return"):
+        record = json.loads(checkpoint.read_text())
+        require((record["owner"], record["lock"], record["action"], record["installer"]) ==
+                (str(owner), key, private_dir(action_dir), os.getppid()),
+                "checkpoint does not match the installer and service action")
+        if action == "confirm-return":
+            live_path()
+            require(staged_digests(owner) == record["digests"], "staged or installed files changed")
+            require(not policy.exists() and not handoff.exists(), "standby DNS is still held")
+            require(not any(held == "1" and present == "1"
+                            for held, present in zip(record["guards"], guards())),
+                    "a recorded FORWARD guard is still held")
+            record["returned"] = True
+            atomic_record(checkpoint, record)
+        else:
+            require(record["returned"] and list(lock.iterdir()) == [checkpoint],
+                    "DNS return is not confirmed")
+            (action_dir / "owner").unlink()
+            action_dir.rmdir()
+            with tempfile.TemporaryDirectory(prefix=".keenproxy-retired-", dir=lock.parent) as retired:
+                retired_lock = Path(retired) / "lock"
+                lock.rename(retired_lock)
+                shutil.rmtree(owner)
+                (retired_lock / checkpoint.name).unlink()
+                retired_lock.rmdir()
+    else:
+        raise ValueError("unsupported fixture DNS action")
+
+try:
+    args = sys.argv[1:]
+    if args == ["-n", "9"]:
+        fcntl.flock(9, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    else:
+        require(len(args) == 4 and args[0] == "-release-dns" and
+                args[2] == "-release-state" and Path(args[3]) == state,
+                "invalid fixture DNS command")
+        manage(args[1])
+except (KeyError, OSError, ValueError) as error:
+    sys.exit(str(error))
+''')
+
     @property
     def binary(self):
         return self.prefix / 'usr/bin/keenproxy'
@@ -59,14 +254,29 @@ esac''')
 
     def release(self, tag, **kwargs):
         binary = super().release(tag, **kwargs)
+        script = binary.read_text()
+        newline = script.index('\n') + 1
+        binary.write_text(script[:newline] + '''
+if [ "$1" = -release-dns ]; then
+    case "$2" in
+        protocol) echo 2 ;;
+        resume-protocol) echo 3 ;;
+        *) exec "$FIXTURE_PYTHON" "$FIXTURE_DNS_RETURN" "$@" ;;
+    esac
+    exit $?
+fi
+''' + script[newline:])
         self.executable(binary.parent / 'keenproxy.openwrt', '''# KeenProxy OpenWrt service
 native_action() {
     state="$KEENPROXY_PREFIX/running"
+    dns_hook="$KEENPROXY_PREFIX/native-dns-hook"
+    tcp_hook="$KEENPROXY_PREFIX/native-tcp-hook"
     case "$1" in
-        start) "$KEENPROXY_PREFIX/usr/bin/keenproxy" --fixture-start && touch "$state" ;;
+        start) "$KEENPROXY_PREFIX/usr/bin/keenproxy" --fixture-start &&
+               touch "$state" "$dns_hook" "$tcp_hook" ;;
         check|status|running) test -f "$state" ;;
         stop) [ ! -f "$KEENPROXY_PREFIX/fail-stop" ] || return 1
-              rm -f "$state" ;;
+              rm -f "$state" "$dns_hook" "$tcp_hook" ;;
         *) return 2 ;;
     esac
 }''')
@@ -80,6 +290,7 @@ native_action() {
         self.assertNotIn('Access URL', result.stdout)
 
     def assert_clean(self):
+        self.assertFalse((self.prefix / 'handoff').exists())
         self.assertFalse((self.prefix / 'var/lock/keenproxy-install.lock').exists())
         self.assertFalse((self.prefix / 'var/run/keenproxy/action.lock').exists())
         self.assertEqual(list((self.prefix / 'usr/share/keenproxy').glob('keenproxy-release.*')), [])

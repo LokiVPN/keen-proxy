@@ -13,6 +13,7 @@ import (
 	box "github.com/sagernet/sing-box"
 	"github.com/sagernet/sing-box/adapter"
 	"github.com/sagernet/sing-box/option"
+	"github.com/sagernet/sing/service"
 )
 
 // Engine owns the embedded sing-box instance and serializes lifecycle operations.
@@ -29,6 +30,7 @@ type Engine struct {
 	current []byte
 
 	subscriptionSessions map[string]*subscriptionBalanceSessions
+	clientSetups         *clientSetupBudget
 }
 
 // Apply starts sing-box or restarts it when configuration changes. It reports
@@ -39,7 +41,10 @@ func (e *Engine) Apply(config []byte) (bool, error) {
 	if e.box != nil && bytes.Equal(e.current, config) {
 		return false, nil
 	}
-	ctx, cancel := context.WithCancel(Context(context.Background()))
+	if e.clientSetups == nil {
+		e.clientSetups = new(clientSetupBudget)
+	}
+	ctx, cancel := context.WithCancel(service.ContextWith(Context(context.Background()), e.clientSetups))
 	opts, err := decodeOptions(ctx, config)
 	if err != nil {
 		cancel()
@@ -111,9 +116,9 @@ func (e *Engine) closeLocked() error {
 	if e.box == nil {
 		return nil
 	}
-	err := e.box.Close()
 	e.cancel()
-	e.box, e.current = nil, nil
+	err := e.box.Close()
+	e.ctx, e.cancel, e.box, e.current = nil, nil, nil, nil
 	return err
 }
 

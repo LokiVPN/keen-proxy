@@ -11,6 +11,7 @@ import (
 	"net"
 	"net/netip"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"regexp"
 	"runtime/debug"
@@ -401,7 +402,7 @@ type noFirewall struct{}
 
 func (noFirewall) Run(_ context.Context, _, _ string, args ...string) error {
 	if slices.Contains(args, "-D") {
-		return errors.New("rule absent")
+		return &exec.ExitError{Stderr: []byte("Bad rule (does a matching rule exist in that chain?)")}
 	}
 	return nil
 }

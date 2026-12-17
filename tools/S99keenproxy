@@ -186,7 +186,16 @@ case "${1:-}" in
         trap 'exit 1' INT TERM
         case "$1" in
             start) start ;;
-            stop) stop ;;
+            stop)
+                stop
+                if [ -z "${KEENPROXY_SERVICE_LOCK_TOKEN:-}" ] &&
+                    { [ -f "$state/cleanup-required" ] ||
+                      [ -f "$prefix/etc/keenproxy/config.yaml.apply-scope.json" ] ||
+                      [ -f "$prefix/etc/keenproxy/config.yaml.route-state.json" ]; }; then
+                    "$binary" -cleanup -config "$prefix/etc/keenproxy/config.yaml" \
+                        -iptables "$prefix/sbin/iptables" -iptables-restore "$prefix/sbin/iptables-restore" || exit 1
+                    rm -f "$state/cleanup-required" || exit 1
+                fi ;;
             restart) stop && start ;;
         esac ;;
     *) echo 'Usage: S99keenproxy {start|stop|restart|check|status}' >&2; exit 2 ;;

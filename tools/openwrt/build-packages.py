@@ -26,7 +26,7 @@ from pathlib import Path
 # exemptions; stock OpenWrt has
 # neither.
 DEPENDS = ['ca-bundle', 'iptables-nft', 'ip6tables-nft', 'iptables-mod-tproxy', 'iptables-mod-nat-extra',
-           'iptables-mod-extra', 'kmod-ipt-conntrack']
+           'iptables-mod-extra', 'kmod-ipt-conntrack', 'ucode-mod-socket', 'conntrack']
 LUCI_DEPENDS = ['luci-base', 'ucode-mod-socket', 'keenproxy-daemon']
 LICENSE = 'GPL-3.0-only'
 

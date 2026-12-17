@@ -5,6 +5,8 @@ import (
 	"errors"
 	"fmt"
 	"net/netip"
+	"reflect"
+	"slices"
 	"time"
 
 	"github.com/ordo-systems/keen-proxy/internal/journal"
@@ -13,6 +15,54 @@ import (
 )
 
 const firewallVerifyRetryDelay = 250 * time.Millisecond
+
+// fenceApplyLocked closes the input and forwarding paths before watched files
+// or sockets are changed. Keep all transitional scopes until a verified path
+// is ready, including a candidate whose rollback has started.
+func (d *Daemon) fenceApplyLocked(ctx context.Context, next netfilter.Plan) error {
+	if d.confirmedPlan == nil && !d.planOn && !d.planPending && d.planGuard == nil && len(d.applyFence) == 0 {
+		if d.opt.OwnershipPath != "" {
+			return netfilter.SaveApplyScope(netfilter.ApplyScopePath(d.opt.OwnershipPath), []netfilter.Plan{d.opt.Firewall.ApplyScope(next)})
+		}
+		return nil
+	}
+	add := func(plan netfilter.Plan) {
+		plan = d.opt.Firewall.ApplyScope(plan)
+		if len(plan.Sources) != 0 && !slices.ContainsFunc(d.applyFence, func(existing netfilter.Plan) bool {
+			return reflect.DeepEqual(existing, plan)
+		}) {
+			d.applyFence = append(d.applyFence, plan)
+		}
+	}
+	if d.confirmedPlan != nil {
+		add(*d.confirmedPlan)
+	}
+	if d.planGuard != nil {
+		add(*d.planGuard)
+	}
+	add(d.plan)
+	add(next)
+	d.fenceReady = false
+	if d.opt.OwnershipPath != "" {
+		if err := netfilter.SaveApplyScope(netfilter.ApplyScopePath(d.opt.OwnershipPath), d.applyFence); err != nil {
+			return err
+		}
+	}
+	return d.opt.Firewall.FenceApply(ctx, d.applyFence)
+}
+
+func (d *Daemon) releaseApplyFenceLocked(ctx context.Context) error {
+	if len(d.applyFence) == 0 {
+		d.fenceReady = false
+		return nil
+	}
+	ipv6 := slices.ContainsFunc(d.applyFence, func(p netfilter.Plan) bool { return p.IPv6 })
+	if err := d.opt.Firewall.UnfenceApply(ctx, ipv6); err != nil {
+		return errors.Join(err, d.opt.Firewall.FenceApply(ctx, d.applyFence))
+	}
+	d.applyFence, d.fenceReady = nil, false
+	return nil
+}
 
 // setFirewallPlan uses the live DNS binding for redirection and recovery.
 func (d *Daemon) setFirewallPlan(plan netfilter.Plan) {
@@ -48,6 +98,44 @@ func (d *Daemon) applyFirewallOrBlock6(ctx context.Context, verify bool) (*netfi
 		}
 		d.noteIPv6Locked(d.ipv6StatusLocked(d.cfg))
 	}
+	if err == nil && after == nil {
+		if d.fenceReady {
+			if d.opt.OwnershipPath != "" {
+				if err := d.opt.Firewall.ReconcileInterception(ctx, d.plan); err != nil {
+					d.planOn, d.planPending = false, true
+					return nil, fmt.Errorf("reconcile owned interception hooks: %w", err)
+				}
+				var keep *netfilter.TProxyRoute
+				if d.routeOn {
+					if present, err := tproxyRoutePresent(d.route); !present || err != nil {
+						d.planOn, d.planPending = false, true
+						return nil, errors.Join(errors.New("replacement policy route is not verified"), err)
+					}
+					keep = &d.route
+				}
+				if err := netfilter.CleanTrackedRoutes(netfilter.RouteStatePath(d.opt.OwnershipPath), keep); err != nil {
+					d.planOn, d.planPending = false, true
+					return nil, err
+				}
+				if keep != nil {
+					if present, err := tproxyRoutePresent(*keep); !present || err != nil {
+						d.planOn, d.planPending = false, true
+						return nil, errors.Join(errors.New("replacement policy route is not verified after cleanup"), err)
+					}
+				}
+				if err := netfilter.SaveApplyScope(netfilter.ApplyScopePath(d.opt.OwnershipPath), []netfilter.Plan{d.opt.Firewall.ApplyScope(d.plan)}); err != nil {
+					d.planOn, d.planPending = false, true
+					return nil, err
+				}
+			}
+			if err := d.releaseApplyFenceLocked(ctx); err != nil {
+				d.planOn, d.planPending = false, true
+				return nil, err
+			}
+		}
+		confirmed := d.plan
+		d.confirmedPlan = &confirmed
+	}
 	return after, err
 }
 
@@ -67,17 +155,24 @@ func (d *Daemon) applyFirewall(ctx context.Context, verify bool) (*netfilter.Che
 		d.planPending = true
 		return after, err
 	}
-	if after == nil && (verify || guarded) {
+	if after == nil && (verify || guarded || len(d.applyFence) != 0 || d.startingInterception && d.opt.OpenWrt) {
 		after = f.Check(ctx, d.plan)
 	}
 	if guarded {
 		if after == nil {
 			after, err = f.ReleaseProtection(ctx, d.plan)
 		}
+		if after == nil && err == nil && d.planGuard.IPv6 && !d.plan.IPv6 {
+			err = f.RetireIPv6Filter(ctx)
+		}
 		if after != nil || err != nil {
 			d.planOn, d.planPending = false, true
 			return after, errors.Join(err, d.armFirewallGuard(ctx, d.plan.DNSListen))
 		}
+	}
+	if after != nil {
+		d.planOn, d.planPending = false, true
+		return after, nil
 	}
 	d.planOn, d.planPending, d.planGuard = true, false, nil
 	d.notePortForwardsLocked()
@@ -146,6 +241,20 @@ func (d *Daemon) detachStartupJumps() error {
 func (d *Daemon) checkFirewall(ctx context.Context, trigger string) {
 	if ctx.Err() != nil {
 		return
+	}
+	if len(d.applyFence) != 0 {
+		if err := d.opt.Firewall.FenceApply(ctx, d.applyFence); err != nil {
+			d.log.Error("maintain apply fence", "trigger", trigger, "err", err)
+			return
+		}
+		if !d.fenceReady {
+			if d.planGuard != nil {
+				if err := d.armFirewallGuard(ctx, netip.AddrPort{}); err != nil {
+					d.log.Error("maintain firewall guard", "trigger", trigger, "err", err)
+				}
+			}
+			return
+		}
 	}
 	if !d.planOn && !d.planPending {
 		if d.planGuard != nil {

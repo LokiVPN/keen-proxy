@@ -1,10 +1,9 @@
 package main
 
 import (
-	"bytes"
 	"context"
-	"errors"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -20,7 +19,7 @@ type recordingRunner struct{ calls []string }
 func (r *recordingRunner) Run(_ context.Context, _ string, name string, args ...string) error {
 	call := name + " " + strings.Join(args, " ")
 	if slices.Contains(args, "-D") && slices.Contains(r.calls, call) {
-		return errors.New("Bad rule (does a matching rule exist in that chain?)")
+		return &exec.ExitError{Stderr: []byte("Bad rule (does a matching rule exist in that chain?)")}
 	}
 	r.calls = append(r.calls, call)
 	return nil
@@ -32,13 +31,12 @@ func TestCleanupRemovesEveryOwnedChainEvenWithABrokenConfig(t *testing.T) {
 		t.Fatal(err)
 	}
 	runner := &recordingRunner{}
-	var log bytes.Buffer
 	kernel := filepath.Join(t.TempDir(), "if_inet6")
 	if err := os.WriteFile(kernel, nil, 0o600); err != nil {
 		t.Fatal(err)
 	}
 	cleanupInterception(config, &netfilter.Firewall{Run: runner, IPTables: "iptables", Restore: "iptables-restore",
-		IP6Tables: "ip6tables", Restore6: "ip6tables-restore", KernelIPv6: kernel}, &log)
+		IP6Tables: "ip6tables", Restore6: "ip6tables-restore", KernelIPv6: kernel})
 	for _, want := range []string{
 		"ip6tables -w -t nat -X KEENPROXY_TCP",
 		"ip6tables -w -t mangle -X KEENPROXY_UDP",

@@ -34,11 +34,14 @@ func (r *recoveryFirewall) Run(_ context.Context, input, name string, args ...st
 		return nil // the conntrack preflight changes nothing
 	}
 	if name == "iptables-restore" {
-		if r.onRestore != nil {
-			r.onRestore()
+		// The disjoint fence is armed before ordinary firewall installation.
+		if !strings.Contains(input, ":KEENPROXY_APPLY_IN ") {
+			if r.onRestore != nil {
+				r.onRestore()
+			}
+			r.attempts++
+			r.inserted = 0
 		}
-		r.attempts++
-		r.inserted = 0
 		var table string
 		for line := range strings.SplitSeq(input, "\n") {
 			if t, ok := strings.CutPrefix(line, "*"); ok {
@@ -60,6 +63,10 @@ func (r *recoveryFirewall) Run(_ context.Context, input, name string, args ...st
 			return errors.New("jump absent")
 		}
 	case "-I":
+		if strings.HasPrefix(args[len(args)-1], "KEENPROXY_APPLY_") {
+			r.jumps[key] = true
+			return nil
+		}
 		if r.fail && r.inserted != 0 {
 			return errors.New("jump insertion failed")
 		}

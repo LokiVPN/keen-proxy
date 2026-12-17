@@ -391,11 +391,18 @@ func TestSubscriptionBalanceKeepsStickyPrimaryAcrossUDPTransportFallback(t *test
 	}
 	t.Cleanup(func() { _ = echo.Close() })
 	port := echo.LocalAddr().(*net.UDPAddr).Port
+	// The second payload is too short to satisfy the first payload’s byte threshold.
+	packetPayloads := []string{"keenproxy", "ack"}
 	go func() {
-		buffer := make([]byte, 16)
-		n, client, err := echo.ReadFromUDP(buffer)
-		if err == nil {
-			_, _ = echo.WriteToUDP(buffer[:n], client)
+		buffer := make([]byte, 32)
+		for range packetPayloads {
+			n, client, err := echo.ReadFromUDP(buffer)
+			if err != nil {
+				return
+			}
+			if _, err := echo.WriteToUDP(buffer[:n], client); err != nil {
+				return
+			}
 		}
 	}()
 
@@ -436,22 +443,26 @@ func TestSubscriptionBalanceKeepsStickyPrimaryAcrossUDPTransportFallback(t *test
 	if err := conn.SetDeadline(time.Now().Add(3 * time.Second)); err != nil {
 		t.Fatal(err)
 	}
-	payload := []byte("keenproxy")
-	if _, err := conn.Write(payload); err != nil {
-		t.Fatal(err)
-	}
+	// Packet accounting runs after the write. The second echo means
+	// the first exchange has passed accounting in both copy loops.
 	buffer := make([]byte, 32)
-	n, err := conn.Read(buffer)
-	if err != nil || !bytes.Equal(buffer[:n], payload) {
-		t.Fatalf("routed UDP response %q (%v), want %q", buffer[:n], err, payload)
+	for _, payload := range packetPayloads {
+		if _, err := conn.Write([]byte(payload)); err != nil {
+			t.Fatal(err)
+		}
+		n, err := conn.Read(buffer)
+		if err != nil || string(buffer[:n]) != payload {
+			t.Fatalf("routed UDP response %q (%v), want %q", buffer[:n], err, payload)
+		}
 	}
 	got := <-route.routed
 	if got.tag != route.tags[1] || got.rule == "" {
 		t.Fatalf("recorded UDP route %+v, want compatible member %q", got, route.tags[1])
 	}
 	route.expect("127.0.0.1", "first")
+	accounted := int64(len(packetPayloads[0]))
 	for _, counts := range route.tracker.Snapshot(false).Outbounds {
-		if counts.Tag == route.tags[1] && counts.DownTotal > 0 && counts.UpTotal > 0 {
+		if counts.Tag == route.tags[1] && counts.DownTotal >= accounted && counts.UpTotal >= accounted {
 			return
 		}
 	}

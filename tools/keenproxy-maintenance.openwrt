@@ -1,0 +1,187 @@
+#!/bin/sh
+# Explicit offline replacement, with a persistent rollback point on OpenWrt.
+set -eu
+umask 077
+
+state=/var/run/keenproxy
+work=/usr/share/keenproxy/maintenance
+binary=/usr/bin/keenproxy
+service=/etc/init.d/keenproxy
+config=/etc/keenproxy/config.yaml
+record=/usr/share/keenproxy/release
+iptables=/usr/sbin/iptables
+
+fail() { printf 'KeenProxy maintenance: %s\n' "$*" >&2; exit 1; }
+[ "$(id -u)" = 0 ] && grep -Fxq "DISTRIB_ID='OpenWrt'" /etc/openwrt_release ||
+    fail 'requires native OpenWrt root'
+command -v flock >/dev/null || fail 'flock is required'
+mkdir -p "$state" /usr/share/keenproxy
+[ ! -L "$state" ] && [ ! -L "$work" ] || fail 'linked state directories are unsupported'
+
+# flock is released on SIGKILL. The action.lock remains compatible with
+# native controllers and prevents an ordinary bootstrap taking over.
+exec 8>"$state/maintenance-operation.lock"
+flock -n 8 || fail 'another maintenance operation is running'
+
+service_action() {
+    KEENPROXY_PREFIX=/ KEENPROXY_SERVICE_LOCK_TOKEN="$work" sh /etc/rc.common "$service" "$1"
+}
+
+barrier() {
+    "$work/candidate" -dns-maintenance "$1" -release-state "$state" -iptables "$iptables" \
+        -maintenance-previous "$work/old-config" -config "$work/candidate-config"
+}
+
+copy_binary() {
+    ln "$1" "$2" 2>/dev/null || cp -p "$1" "$2"
+}
+
+# Write through an adjacent temporary file so killing the installer cannot
+# truncate an installed executable, controller or configuration file.
+install_file() {
+    local temp
+    temp=$(mktemp "${2%/*}/.keenproxy-maintenance.XXXXXX") || return 1
+    if cp -p "$1" "$temp" && mv -f "$temp" "$2"; then return 0; fi
+    rm -f "$temp"
+    return 1
+}
+
+finish_maintenance() {
+    local owner retired
+    if [ "${1:-}" = released ]; then
+        read -r owner <"$state/action.lock/owner" && [ "$owner" = "$work" ] ||
+            fail 'maintenance action owner changed'
+        retired=$(mktemp -d "$state/.maintenance-retired.XXXXXX") ||
+            fail 'could not stage maintenance finalization'
+        mv "$state/action.lock" "$retired/" || fail 'could not retire the owned maintenance action'
+        rm -f "$retired/action.lock/owner" "$state/maintenance-policy.json"
+        rmdir "$retired/action.lock" "$retired"
+    else
+        rm -f "$state/action.lock/owner"
+        rmdir "$state/action.lock"
+    fi
+    # Only paths created by this transaction are removed.
+    rm -f "$work/old-binary" "$work/old-service" "$work/old-config" "$work/old-release" \
+        "$work/candidate" "$work/candidate-service" "$work/candidate-config" "$work/phase" "$work/new-release"
+    rm -f "$work/replace-started"
+    rmdir "$work"
+}
+
+rollback() {
+    local owner= status=
+    [ -f "$work/phase" ] && [ -r "$state/action.lock/owner" ] || fail 'no owned maintenance transaction'
+    read -r owner <"$state/action.lock/owner" || fail 'cannot read the transaction owner'
+    [ "$owner" = "$work" ] || fail 'another action owns the service lock'
+    if barrier released >/dev/null 2>&1; then
+        finish_maintenance released
+        echo 'KeenProxy maintenance: the previous return had completed'
+        return
+    fi
+    barrier verify >/dev/null || fail 'cannot verify the barrier; service left untouched'
+    if [ ! -f "$work/replace-started" ] && barrier release; then
+        finish_maintenance released
+        echo 'KeenProxy maintenance: previous version did not stop'
+        return
+    fi
+    [ ! -L "$binary" ] && [ ! -L "$service" ] &&
+        { cmp -s "$binary" "$work/old-binary" || cmp -s "$binary" "$work/candidate"; } &&
+        { cmp -s "$service" "$work/old-service" || cmp -s "$service" "$work/candidate-service"; } ||
+        fail 'installed files are not part of this transaction; service left untouched'
+    "$work/old-binary" -dry-run -config "$work/old-config" >/dev/null 2>&1 ||
+        fail 'saved configuration does not pass the previous release validation; service left untouched'
+    status=$(barrier rollback-check) || fail 'cannot verify protection or process ownership; service left untouched'
+    touch "$work/replace-started" || fail 'cannot record rollback; service left untouched'
+    case "$status" in
+        running) service_action stop || fail 'service did not stop; barrier retained' ;;
+        stopped) ;;
+        *) fail 'unknown managed service state; service left untouched' ;;
+    esac
+    ! pidof keenproxy >/dev/null 2>&1 || fail 'unmanaged KeenProxy process is running; barrier retained'
+    install_file "$work/old-binary" "$binary" &&
+        install_file "$work/old-service" "$service" &&
+        install_file "$work/old-config" "$config" ||
+        fail 'could not restore old files; barrier retained'
+    if [ -f "$work/old-release" ]; then
+        install_file "$work/old-release" "$record" || fail 'could not restore old release record'
+    else
+        rm -f "$record"
+    fi
+    service_action start || fail 'old service failed to restart; barrier retained'
+    barrier release || fail 'old interception not verified; barrier retained'
+    finish_maintenance released
+    echo 'KeenProxy maintenance: previous version restored'
+}
+
+case "${1:-}" in
+    rollback)
+        [ "$#" = 1 ] || fail 'usage: rollback'
+        rollback
+        exit 0
+        ;;
+    replace)
+        [ "$#" = 7 ] && [ "$2" = --accept-outage ] ||
+            fail 'usage: replace --accept-outage BINARY CONTROLLER CONFIG VERSION VARIANT'
+        ;;
+    *) fail 'specify replace --accept-outage or rollback' ;;
+esac
+
+case "$6" in v*) ;; *) fail 'expected a version starting with v' ;; esac
+case "$6" in *[!A-Za-z0-9._-]*) fail 'invalid version' ;; esac
+case "$7" in full|lite) ;; *) fail 'variant must be full or lite' ;; esac
+for file in "$3" "$4" "$5" "$binary" "$service" "$config"; do
+    [ -f "$file" ] && [ ! -L "$file" ] || fail 'requires regular local input and installed files'
+done
+for controller in "$4" "$service"; do
+    grep -Fxq '# KeenProxy OpenWrt service' "$controller" &&
+        grep -Fq KEENPROXY_SERVICE_LOCK_TOKEN "$controller" ||
+        fail 'controller does not support the managed action lock'
+done
+[ ! -L "$record" ] || fail 'linked release record is unsupported'
+mkdir "$state/action.lock" || fail 'service action already in progress'
+if ! mkdir "$work"; then
+    rmdir "$state/action.lock"
+    fail 'maintenance backups already exist'
+fi
+printf '%s\n' "$work" >"$state/action.lock/owner"
+if ! service_action running || ! copy_binary "$binary" "$work/old-binary" ||
+    ! cp -p "$service" "$work/old-service" || ! cp -p "$config" "$work/old-config" ||
+    ! cp -p "$3" "$work/candidate" || ! cp -p "$4" "$work/candidate-service" ||
+    ! cp -p "$5" "$work/candidate-config" || ! chmod 755 "$work/candidate" "$work/candidate-service" ||
+    ! chmod 600 "$work/candidate-config"; then
+    finish_maintenance
+    fail 'could not stage replacement against a running service'
+fi
+if [ -f "$record" ] && ! cp -p "$record" "$work/old-release"; then
+    finish_maintenance
+    fail 'could not save the previous release record'
+fi
+if ! "$work/candidate" -dry-run -config "$work/candidate-config" >/dev/null 2>&1; then
+    finish_maintenance
+    fail 'candidate configuration failed validation'
+fi
+touch "$work/phase"
+if ! barrier prepare; then
+    if [ ! -f "$state/maintenance-policy.json" ]; then finish_maintenance; fi
+    fail 'cannot arm the scoped barrier; previous service left running'
+fi
+if ! barrier recheck; then
+    fail 'live scope changed; previous service left running and barrier retained'
+fi
+touch "$work/replace-started"
+echo 'KeenProxy maintenance: scoped service interruption has started'
+if ! service_action stop ||
+    ! install_file "$work/candidate" "$binary" ||
+    ! install_file "$work/candidate-service" "$service" ||
+    ! install_file "$work/candidate-config" "$config" ||
+    ! service_action start; then
+    echo 'KeenProxy maintenance: replacement failed; use rollback from the LAN' >&2
+    exit 1
+fi
+previous=
+if [ -f "$work/old-release" ]; then previous=$(awk '$1 == "current" { print $2; exit }' "$work/old-release"); fi
+printf 'current %s\nprevious %s\nvariant %s\n' "$6" "$previous" "$7" >"$work/new-release"
+install_file "$work/new-release" "$record" || fail 'could not record replacement; barrier retained'
+rm -f "$work/new-release"
+barrier release || fail 'new interception not verified; use rollback from the LAN'
+finish_maintenance released
+echo 'KeenProxy maintenance: replacement active'

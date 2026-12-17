@@ -40,7 +40,13 @@ func (d *Daemon) checkRouteLocked() {
 	if !d.routeMissingLocked() {
 		return
 	}
-	if err := applyTProxyRoute(d.route); err != nil {
+	apply := applyTProxyRoute
+	if d.opt.OwnershipPath != "" {
+		apply = func(route netfilter.TProxyRoute) error {
+			return netfilter.InstallTrackedRoute(netfilter.RouteStatePath(d.opt.OwnershipPath), route)
+		}
+	}
+	if err := apply(d.route); err != nil {
 		d.log.Error("restore TPROXY policy route", "err", err)
 		return
 	}

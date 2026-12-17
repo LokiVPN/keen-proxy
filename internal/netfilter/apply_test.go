@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -36,7 +37,7 @@ func (r *fakeRunner) Run(_ context.Context, stdin, name string, args ...string) 
 			}
 		case "-D":
 			if r.deleted[key] >= 2 { // the chain contained two duplicate jumps
-				return errors.New("rule missing")
+				return &exec.ExitError{Stderr: []byte("Bad rule (does a matching rule exist in that chain?)")}
 			}
 			r.deleted[key]++
 		}
