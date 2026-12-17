@@ -512,7 +512,7 @@ file loads unchanged; before the first write it is copied byte for byte to
 release with the bootstrap restores a file that release reads, including after
 adding a `ru` entry, `intercept.ipv6: off` or `intercept.ipv6_block: off`.
 Releases 0.15.0 and 0.15.1 read schema 4, 0.15.2 reads schema 5, and 0.16.0,
-0.16.1 and 0.17.0 read schema 6. The optional group field `no_fallback` requires
+0.16.1, 0.17.0 and 0.18.0 read schema 6. The optional group field `no_fallback` requires
 0.17.0: before downgrading, save those groups with a supported route to remove
 the field. Older releases reject it even though the schema version is unchanged.
 [0.17.0 rollback guidance](releases/0.17.0.md#upgrade-and-rollback)

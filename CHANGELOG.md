@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+## 0.18.0
+
+This release bounds pending tunnel setup and background probes, reduces retained routing resources, and strengthens IPv4/IPv6 recovery. Native OpenWrt upgrades from v0.17.0 require planned maintenance because that release lacks protected DNS handoff. This pre-1.0 compatibility change requires a minor bump; configuration schema 6 and preset catalog v0.7.0 remain unchanged. [0.18.0 release notes](docs/en/releases/0.18.0.md)
+
+- Run at most four manual health probes at once and reuse the DNS refresh index. Slow probe rounds can delay failover.
+- Skip unreachable client routing classes, cancel obsolete subscription probes, and bound pending VLESS/Hysteria2 setup across TCP/UDP and engine generations. Congested attempts can fail; stalled setup can retain a slot.
+- Restore policy routes after failed startup and reconcile stale UDP interception after interrupted Apply. Verify both IP families before releasing native OpenWrt forwarding protection.
+- Add protected native DNS replacement and a separate disruptive maintenance path for compatible legacy installations. Document stock bootstrap refusal on v0.17.0, transaction rollback, planned downgrade and loss of runtime protection across reboot.
+- Preserve the unresolved original PR 48 AWG TCP reset as a known limitation; later passing tests do not establish its cause or a fix.
+
 ## 0.17.0
 
 This release adds an optional group route confined to one subscription node, preserves SSH instructions when OpenWrt LuCI files are incomplete, and updates dependencies for security fixes. Configuration schema 6 and existing route settings are unchanged. [0.17.0 release notes](docs/en/releases/0.17.0.md)
