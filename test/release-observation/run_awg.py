@@ -1,0 +1,149 @@
+"""Run exactly one observed copy of the unchanged ARM64 stress scenario in CI."""
+import argparse
+import ast
+import json
+from pathlib import Path
+import shutil
+import subprocess
+import time
+
+from common import SOURCE, DAEMON, SERVER, admission, require, save, snapshot_source
+
+
+def replace_once(text, old, new):
+    require(text.count(old) == 1, 'fixture observation boundary changed')
+    return text.replace(old, new, 1)
+
+
+class StripObserver(ast.NodeTransformer):
+    """Prove observer insertion did not change the original executable AST."""
+    def visit_Import(self, node):
+        return None if any(x.name == 'ci_observer' for x in node.names) else node
+
+    def observer_call(self, node):
+        return isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute) and isinstance(node.func.value, ast.Name) and node.func.value.id == '_observer'
+
+    def visit_Expr(self, node):
+        return None if self.observer_call(node.value) else self.generic_visit(node)
+
+    def visit_Assign(self, node):
+        return None if self.observer_call(node.value) else self.generic_visit(node)
+
+
+def observed_fixture(source, name):
+    original = source
+    if name == 'scenario.py':
+        source = replace_once(source, 'def echo_server(active_path):\n',
+            'def echo_server(active_path):\n    import ci_observer as _observer\n    _observer.start("echo")\n')
+        source = replace_once(source, '            update(1)\n            operation = "read"',
+            '            update(1)\n            _cid = _observer.observe("open", sock=self.request)\n            operation = "read"')
+        source = replace_once(source, '                    data = self.request.recv(65536)\n',
+            '                    _observer.observe("begin", _cid, action="read")\n                    data = self.request.recv(65536)\n                    _observer.observe("end", _cid, action="read", data=data)\n')
+        source = replace_once(source, '                    self.request.sendall(data)\n',
+            '                    _observer.observe("begin", _cid, action="write", data=data)\n                    self.request.sendall(data)\n                    _observer.observe("end", _cid, action="write", data=data)\n')
+        source = replace_once(source, '                timed_out(self.client_address, operation)\n',
+            '                _observer.observe("timeout", _cid, action=operation)\n                timed_out(self.client_address, operation)\n')
+        source = replace_once(source, '                update(-1)\n    class UDP',
+            '                update(-1)\n                _observer.observe("close", _cid)\n    class UDP')
+        source = replace_once(source, '            thread.join(timeout=3)\n\n\ndef traffic_worker',
+            '            thread.join(timeout=3)\n        _observer.finish()\n\n\ndef traffic_worker')
+    else:
+        source = replace_once(source, 'import scenario\n', 'import scenario\nimport ci_observer as _observer\n')
+        source = replace_once(source, '    state["last"] = now\n    return count',
+            '    state["last"] = now\n    _observer.observe("client", sock=sock, state=state)\n    return count')
+        source = replace_once(source, '    errors, seq, next_publish = [], 0, 0.0\n',
+            '    errors, seq, next_publish = [], 0, 0.0\n    _observer.start("client")\n')
+        source = replace_once(source, '        finish_client(sockets, ordered, errors, seq, publish, monotonic, stop, stop_path, deadline)\n',
+            '        finish_client(sockets, ordered, errors, seq, publish, monotonic, stop, stop_path, deadline)\n        _observer.finish()\n')
+        source = replace_once(source, '    pid = identity["pid"]\n',
+            '    pid = identity["pid"]\n    _observer.track(pid, server.pid)\n    _observer.start("resources")\n')
+        source = replace_once(source, '        cleanup_error = attempt(cleanup.close, result, "cleanup_error")\n',
+            '        _observer.finish()\n        cleanup_error = attempt(cleanup.close, result, "cleanup_error")\n')
+    require(ast.dump(StripObserver().visit(ast.parse(source))) == ast.dump(ast.parse(original)),
+            'original fixture logic or verdict changed')
+    return source
+
+
+def summarize(output, evidence, status, elapsed):
+    runs = list((output/'.agents-work/memory-regression').glob('run.*'))
+    require(len(runs) == 1, 'exactly one observation was permitted')
+    run = runs[0]
+    manifest = dict(row.split('=', 1) for row in (run/'manifest.txt').read_text().splitlines() if '=' in row)
+    require(manifest['candidate'] == SOURCE and manifest['candidate_sha256'] == DAEMON and manifest['sbserver_sha256'] == SERVER,
+            'measured binaries differ from exact-source controls')
+    save(evidence/'identity.json', {key: value for key, value in manifest.items()
+         if key not in ['image_owner']})
+    result = json.loads((run/'results/stress/stress.json').read_text())
+    save(evidence/'original-verdict.json', {k: v for k, v in result.items()
+         if k not in ['retained_artifacts', 'diagnostic_error', 'failure_log_error']})
+    for name in ['stress.json', 'server-active.json']:
+        value = json.loads((run/'results/stress/stress.artifacts'/name).read_text())
+        save(evidence/('client-final.json' if name == 'stress.json' else name), value)
+    state = json.loads((run/'results/stress/stress.state.json').read_text())
+    save(evidence/'container-result.json', {k: state.get(k) for k in ['Status', 'ExitCode', 'OOMKilled', 'Error']})
+    bank = run/'results/stress/observer'
+    summaries = {}
+    for role in ['echo', 'client', 'resources']:
+        for suffix in ['.jsonl', '-summary.json']:
+            path = bank/(role+suffix)
+            require(path.is_file() and path.stat().st_size <= 16*1024**2, 'observer evidence unavailable or over cap')
+            shutil.copyfile(path, evidence/path.name)
+        summaries[role] = json.loads((bank/(role+'-summary.json')).read_text())
+    frames = [json.loads(row) for row in (bank/'resources.jsonl').read_text().splitlines()]
+    require(len(frames) >= 2, 'resource observation span unavailable')
+    duration = (frames[-1]['finished_ns']-frames[0]['at_ns'])/1e9
+    cpu = sum(x['callback_cpu_ns']+x['sampler_cpu_ns'] for x in summaries.values())/1e9
+    echo = summaries['echo']['connections']
+    mapped = [x['stream'] for x in echo if x.get('pattern_matched')]
+    quality = (len(mapped) == 32 and set(mapped) == set(range(32)) and
+               not any(x['cap'] or x['errors'] for x in summaries.values()) and cpu/(2*duration) <= .05 and
+               all(v is not None for frame in frames for v in frame['cgroup'].values()) and
+               any(frame['tasks'] for frame in frames) and
+               all(task['schedstat'] is not None for frame in frames for task in frame['tasks']) and
+               any(task['schedstat'] and task['schedstat'][0] > 0 for frame in frames for task in frame['tasks']))
+    save(evidence/'observation.json', {'source': SOURCE, 'daemon_sha256': DAEMON, 'server_sha256': SERVER,
+         'original_exit': status, 'original_success': result['success'], 'observer_cpu_seconds': cpu,
+         'resource_observation_seconds': duration, 'observer_cpu_fraction_two_cores': cpu/(2*duration),
+         'observer_quality': quality, 'mapped_echo_streams': sorted(mapped), 'workload_runs': 1,
+         'clock': 'same Linux guest monotonic; wall pairs are audit only',
+         'overhead_limit': .05, 'causal_no_observer_overhead_comparison': False,
+         'release_acceptance': False, 'host_elapsed_seconds': elapsed})
+    return quality
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--work', type=Path, required=True)
+    args = parser.parse_args()
+    admission()
+    evidence = args.work/'evidence'
+    evidence.mkdir(parents=True)
+    source = args.work/'source'
+    snapshot_source(source)
+    fixture = source/'test/memory'
+    for name in ['scenario.py', 'stress.py']:
+        (fixture/name).write_text(observed_fixture((fixture/name).read_text(), name))
+    shutil.copyfile(Path(__file__).with_name('observer.py'), fixture/'ci_observer.py')
+    save(evidence/'plan.json', {'source': SOURCE, 'streams': 32, 'mtu': 1280, 's4': 12,
+         'phase_seconds': [5, 30, 20], 'fresh_seconds': 2, 'go_limit_mib': 320,
+         'rss_ceiling_mib': 384, 'cpu_quota': 2, 'cpuset': '0-1', 'memory_gib': 2,
+         'observer_period_seconds': .1, 'per_file_cap_mib': 16, 'observer_cpu_budget': .05,
+         'stop': 'one original verdict, missing mapping/telemetry or excess overhead is inconclusive',
+         'hypothesis': 'a mapped echo sendall deadline despite ACK progress versus delivery or scheduling stall',
+         'control': 'retained successful exact-source CI; no additional workload or acceptance rerun'})
+    began = time.monotonic()
+    # Raw logs and fixture secrets remain only on this disposable hosted runner.
+    with (args.work/'private-run.log').open('wb') as log:
+        status = subprocess.run(['make', 'memory-stress'], cwd=source, stdout=log, stderr=subprocess.STDOUT).returncode
+    try:
+        quality = summarize(source, evidence, status, time.monotonic()-began)
+    except Exception as exc:
+        save(evidence/'capture-failure.json', {'error': type(exc).__name__,
+                                             'reason': str(exc) if isinstance(exc, RuntimeError) else 'capture unavailable',
+                                             'original_exit': status, 'workload_runs': 1})
+        raise
+    return status if status else (0 if quality else 1)
+
+
+if __name__ == '__main__':
+    raise SystemExit(main())
