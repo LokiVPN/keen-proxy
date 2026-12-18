@@ -2,13 +2,25 @@
 import json
 import os
 from pathlib import Path
+import re
 import subprocess
 
 SOURCE = 'dec54b40de04790aefb36494e8cd32578fa58059'
-REPO = 'LokiVPN/keen-proxy'
 BRANCH = 'refs/heads/test/ci-release-v0.18.0-migration'
 DAEMON = '4f884ee9f40e4c3755840dd210c1e845f4cb03d3f9c5850912150971b6a97255'
 SERVER = '73e2311fb1a9de804d05752c7efacfe60ac587749c4a9dedd39c1f330c0e297c'
+
+
+def release_repository():
+    """Use the tagged bootstrap's canonical publisher, without a second copy."""
+    bootstrap = subprocess.check_output(['git', 'show', SOURCE+':tools/bootstrap.sh'], text=True)
+    found = re.findall(r'^releases=https://github\.com/([A-Za-z0-9_.-]+/keen-proxy)/releases$', bootstrap, re.MULTILINE)
+    if len(found) != 1:
+        raise RuntimeError('canonical tagged release repository is unavailable')
+    return found[0]
+
+
+REPO = release_repository()
 
 
 def require(value, message):

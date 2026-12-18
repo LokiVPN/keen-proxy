@@ -16,7 +16,6 @@ import sys
 import tarfile
 import zipfile
 
-REPO = 'LokiVPN/keen-proxy'
 REPO_ID = 1467580052
 SOURCE = 'dec54b40de04790aefb36494e8cd32578fa58059'
 BRANCH = 'refs/heads/test/ci-release-v0.18.0-migration'
@@ -27,7 +26,7 @@ OLD_MANIFEST = 'aae31f733fd2e3e102c854939eff274820ac540af11ff6cf81385ac046e15617
 OLD_FILES = ('BUILD_INFO.txt', 'keenproxy_0.17.0_arm64.ipk', 'keenproxy-linux-arm64', 'keenproxy.openwrt')
 TOOLS = ('tools/keenproxy-maintenance.openwrt', 'tools/bootstrap.sh')
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]/'release-observation'))
-from common import admission
+from common import admission, REPO
 
 
 class Rejected(RuntimeError):

@@ -16,7 +16,6 @@ jobs:
     name: Validate isolated test infrastructure (CI only)
     if: >-
       github.repository_id == '1467580052' &&
-      github.repository == 'LokiVPN/keen-proxy' &&
       github.ref == 'refs/heads/test/ci-release-v0.18.0-migration' &&
       github.event_name == 'push' && github.event.deleted == false
     runs-on: ubuntu-24.04
@@ -36,7 +35,11 @@ jobs:
   awg:
     name: One ARM64 AWG observation (not acceptance)
     needs: validate
-    if: github.event.created == true
+    # The first head failed language validation; both observation jobs were
+    # confirmed skipped. Admit its immediate corrective successor only.
+    if: >-
+      github.event.created == true ||
+      github.event.before == '5352dda2df3222739838a00e16789075f1ecd708'
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 60
     env:
@@ -64,7 +67,9 @@ jobs:
   qemu:
     name: One OpenWrt 25.12.6 ARM64 observation (not acceptance)
     needs: validate
-    if: github.event.created == true
+    if: >-
+      github.event.created == true ||
+      github.event.before == '5352dda2df3222739838a00e16789075f1ecd708'
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 40
     env:

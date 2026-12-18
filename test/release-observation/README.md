@@ -6,10 +6,13 @@ changed. All tests, compilation and VMs run on GitHub-hosted CI; no local
 execution is supported. These observations are outside release acceptance.
 
 The only trigger is a push to `test/ci-release-v0.18.0-migration` in repository
-1467580052, LokiVPN/keen-proxy. Checkout and upload actions are pinned by SHA,
+1467580052, the release fork declared by the tagged bootstrap. Checkout and upload actions are pinned by SHA,
 checkout does not persist credentials, and permissions are read-only.
 There are no repository secrets, writer credentials or publication steps.
-The two observations run only on branch creation. Subsequent metadata-only
+The first head's CI 50225929435 passed all new contracts but failed the
+unchanged language policy before either observation ran. Its exact immediate
+corrective successor is admitted once; otherwise the observations run only
+on branch creation. Subsequent metadata-only
 continuations cannot silently repeat them. There is no manual-dispatch,
 pull-request or tag trigger and no automatic rerun. A separately authorized
 new observation requires an explicit reviewed decision.

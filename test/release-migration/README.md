@@ -45,7 +45,7 @@ The transfer file contains only these fields:
 
 | Field | Required content |
 | --- | --- |
-| `repo_id`, `repository` | 1467580052 and LokiVPN/keen-proxy |
+| `repo_id`, `repository` | 1467580052 and the canonical release repository from tagged tools/bootstrap.sh |
 | `release_run_id`, `source`, `tag` | Selected successful run, exact source above and v0.18.0 |
 | `fetched_at` | UTC ISO timestamp of the authorized read, less than one day old |
 | `release` | `id` 486730564, `target_commitish` exact source, `tag_name`, `draft:true`, `prerelease:false` |

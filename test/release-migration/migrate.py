@@ -14,7 +14,7 @@ import subprocess
 import time
 from types import SimpleNamespace
 
-from verify_payload import OLD_FILES, OLD_MANIFEST, SOURCE, checksums, require, sha
+from verify_payload import OLD_FILES, OLD_MANIFEST, SOURCE, REPO, checksums, require, sha
 
 CONFIG = b'''schema_version: 6
 lan: {interface: br-lan}
@@ -66,9 +66,9 @@ while [ "$#" -gt 0 ]; do
   case "$1" in -o) shift; out=$1 ;; https://*) url=$1 ;; esac
   shift
 done
-case "$url" in https://github.com/LokiVPN/keen-proxy/releases/download/v0.18.0/*) ;; *) exit 2 ;; esac
+case "$url" in https://github.com/@RELEASE_REPOSITORY@/releases/download/v0.18.0/*) ;; *) exit 2 ;; esac
 [ -n "$out" ] && cp "/mnt/migration/payload/${url##*/}" "$out"
-'''
+'''.replace(b'@RELEASE_REPOSITORY@', REPO.encode())
 
 MV = b'''#!/bin/sh
 set -eu
