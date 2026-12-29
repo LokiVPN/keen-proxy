@@ -76,7 +76,7 @@ def kill_main(vm, identity, record):
 ci_guard=$?
 [ "$ci_guard" = 0 ] && [ "$p" = {pid} ] && [ "$start" = {start} ] &&
 [ "$exe" = /usr/bin/keenproxy ] && [ "$role" = daemon ] &&
-[ "$state" != Z ] && [ "$state" != X ] && [ "$ready" = "active {pid}" ] &&
+{{ [ "$state" = R ] || [ "$state" = S ]; }} && [ "$ready" = "active {pid}" ] &&
 [ "$mtime" -ge "$((boot + start / 100))" ] || exit 91
 {JUMPS} || exit 92
 kill -9 {pid}
@@ -135,7 +135,19 @@ def run(vm, record=lambda *_: None):
     kill_main(vm, restarted, record)
     wait_dead(vm, restarted, record)
     snapshot(vm, record, 'dead-before-stop')
-    stopped = vm.ssh('/etc/init.d/keenproxy stop', check=False)
+    # Do not let a respawn followed by graceful stop masquerade as crash cleanup.
+    stop_script = r'''
+ci_stop_pid=$(ubus call service list '{"name":"keenproxy"}' | jsonfilter -e '@.keenproxy.instances.instance1.pid')
+case "$ci_stop_pid" in
+  ''|*[!0-9]*) ;;
+  *) if read -r line < /proc/$ci_stop_pid/stat 2>/dev/null; then
+       set -- ${line##*) }
+       [ "$1" = Z ] || [ "$1" = X ] || exit 93
+     fi ;;
+esac
+/etc/init.d/keenproxy stop
+'''
+    stopped = vm.ssh(stop_script, check=False)
     record('stop', {'exit': stopped.returncode,
                     'stdout': stopped.stdout.decode(errors='replace'),
                     'stderr': stopped.stderr.decode(errors='replace')[:4096]})
