@@ -26,6 +26,12 @@ stop status and the original nft/policy-rule cleanup assertion are separate.
 The test also checks table 120 routes. Before/after snapshots and each verdict
 are retained. CI regression tests reject failed kill plus successful stop.
 
+The test installs `coreutils-stat` explicitly for marker freshness checks
+and retains rejected identity stages and stderr. The initial corrected
+QEMU run stopped before any signal because identity capture returned empty;
+its immediate dependency/capture correction runs QEMU alone. AWG remains
+limited to its one completed workload.
+
 The firmware remains OpenWrt 25.12.6 aarch64, 256 MiB RAM and two vCPUs.
 The original QEMU emulation reboot skip remains visible. This proves neither
 hardware behavior nor migration from published v0.17.0 assets.

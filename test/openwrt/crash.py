@@ -7,11 +7,11 @@ import time
 IDENTITY = r'''
 ci_identity() {
   p=$(ubus call service list '{"name":"keenproxy"}' | jsonfilter -e '@.keenproxy.instances.instance1.pid')
-  case "$p" in ''|*[!0-9]*|0|1) return 1 ;; esac
-  read -r line < /proc/$p/stat 2>/dev/null || return 1
+  case "$p" in ''|*[!0-9]*|0|1) printf 'identity: no procd PID\n' >&2; return 1 ;; esac
+  read -r line < /proc/$p/stat 2>/dev/null || { printf 'identity: no process stat\n' >&2; return 1; }
   set -- ${line##*) }
   state=$1; start=${20}
-  exe=$(readlink /proc/$p/exe 2>/dev/null) || return 1
+  exe=$(readlink /proc/$p/exe 2>/dev/null) || { printf 'identity: no executable\n' >&2; return 1; }
   role=other
   command=$(tr '\000' ' ' < /proc/$p/cmdline 2>/dev/null)
   case "$command" in
@@ -19,9 +19,9 @@ ci_identity() {
     '/usr/bin/keenproxy -config /etc/keenproxy/config.yaml '*) role=daemon ;;
   esac
   marker=/var/run/keenproxy/startup-state
-  [ -f "$marker" ] && [ ! -L "$marker" ] || return 1
+  [ -f "$marker" ] && [ ! -L "$marker" ] || { printf 'identity: no regular startup marker\n' >&2; return 1; }
   ready=$(cat "$marker")
-  mtime=$(stat -c %Y "$marker") || return 1
+  mtime=$(stat -c %Y "$marker") || { printf 'identity: marker stat failed\n' >&2; return 1; }
   boot=$(awk '$1 == "btime" {print $2}' /proc/stat)
   printf '%s %s %s %s %s %s %s %s\n' "$p" "$state" "$start" "$exe" "$role" "$ready" "$mtime" "$boot"
 }
@@ -61,7 +61,8 @@ def wait_ready(vm, record, previous=None, attempts=90, sleep=time.sleep):
         raw = result.stdout.decode(errors='replace').strip()
         identity = parse_identity(raw) if result.returncode == 0 else None
         jumps = vm.ssh(JUMPS, check=False).returncode
-        record('readiness', {'identity': raw, 'exit': result.returncode, 'jumps_exit': jumps})
+        record('readiness', {'identity': raw, 'exit': result.returncode, 'jumps_exit': jumps,
+                             'stderr': result.stderr.decode(errors='replace')[:4096]})
         if identity and identity != previous and jumps == 0 and identity == last:
             return identity
         last = identity if jumps == 0 else None
@@ -119,7 +120,8 @@ def snapshot(vm, record, phase):
         result = vm.ssh(command, check=False)
         text = result.stdout.decode(errors='replace')
         require(len(text.encode()) <= 256 * 1024, 'crash snapshot exceeded bound')
-        data[name] = {'exit': result.returncode, 'stdout': text}
+        data[name] = {'exit': result.returncode, 'stdout': text,
+                      'stderr': result.stderr.decode(errors='replace')[:4096]}
     record('snapshot', data)
     return data
 

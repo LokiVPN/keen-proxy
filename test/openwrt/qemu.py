@@ -230,7 +230,7 @@ def run(vm, args):
     for package in packages:
         vm.ssh(f'cat > /tmp/{package.name}', stdin=package.read_bytes())
         names.append(f'/tmp/{package.name}')
-    tools = 'ip-full kmod-veth bind-dig'
+    tools = 'ip-full kmod-veth bind-dig coreutils-stat'
     if apk:
         install = f'apk update >/dev/null && apk add {tools} >/dev/null && apk add --allow-untrusted {" ".join(names)}'
     else:

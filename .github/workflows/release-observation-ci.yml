@@ -69,7 +69,8 @@ jobs:
     needs: validate
     if: >-
       github.event.created == true ||
-      github.event.before == 'e411b10d5d9edec026775bf1c9dd1f8b6a0a1cb6'
+      github.event.before == 'e411b10d5d9edec026775bf1c9dd1f8b6a0a1cb6' ||
+      github.event.before == 'f7ffb9287d39fee0f85f238a581ab5b04d48ff12'
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 40
     env:
