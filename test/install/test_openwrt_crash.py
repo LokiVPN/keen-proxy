@@ -36,7 +36,7 @@ class FrozenVM:
                 return result('{"keenproxy":{"instances":{"instance1":{"pid":5661,"running":true,"respawn":{"threshold":3600,"timeout":5,"retry":5}}}}}')
             if not self.dead:
                 return result('{"keenproxy":{"instances":{"instance1":{"pid":5661,"running":true}}}}')
-            return result('{"keenproxy":{"instances":{}}}')
+            return result('{"keenproxy":{}}')
         elif 'kill -9 ' in command:
             if not self.deleted:
                 raise AssertionError('second kill preceded acknowledged procd detachment')
@@ -138,7 +138,10 @@ class CrashContracts(unittest.TestCase):
         self.assertFalse(vm.stopped)
 
     def test_failed_or_malformed_observation_is_not_process_absence(self):
-        for observation in (result('', 1), result('not-json'), result('{}'), result('{"keenproxy":{}}')):
+        for observation in (result('', 1), result('not-json'), result('{}'),
+                            result('{"keenproxy":{"instances":null}}'),
+                            result('{"keenproxy":{"instances":[]}}'),
+                            result('{"keenproxy":{"unexpected":true}}')):
             vm = FrozenVM()
             vm.observation = observation
             with self.assertRaises(RuntimeError):

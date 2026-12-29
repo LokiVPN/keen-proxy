@@ -148,7 +148,12 @@ def detached(vm, record, phase, identity=None, allow_removed=False, native=False
         instances = {}
     else:
         require(set(value) == {'keenproxy'} and isinstance(value['keenproxy'], dict), 'missing procd service observation')
-        instances = value['keenproxy'].get('instances')
+        service = value['keenproxy']
+        require(set(service) <= {'instances', 'autostart', 'data'}, 'invalid procd service fields')
+        require('autostart' not in service or type(service['autostart']) is bool, 'invalid procd autostart state')
+        require('data' not in service or isinstance(service['data'], dict), 'invalid procd service data')
+        # service_dump omits instances entirely when its instance tree is empty.
+        instances = service.get('instances', {})
     require(isinstance(instances, dict), 'invalid procd instance map')
     rows = {name: {key: item.get(key) for key in ('pid', 'running', 'respawn', 'respawn_policy', 'next_restart')}
             for name, item in instances.items() if isinstance(item, dict)}
