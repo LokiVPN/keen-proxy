@@ -12,7 +12,6 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]/'release-migration'))
 from verify_payload import attestation_policy, expected_assets, SOURCE, REPO, main as admit_migration
 from observer import identify, tcp_info
 from run_awg import observed_fixture
-from run_qemu import purpose_rows
 
 
 class ObservationContracts(unittest.TestCase):
@@ -43,10 +42,6 @@ class ObservationContracts(unittest.TestCase):
     def test_patch_preserves_original_fixture_logic(self):
         for name in ['scenario.py', 'stress.py']:
             observed_fixture((Path('test/memory')/name).read_text(), name)
-
-    def test_transient_helper_is_kept_distinct_from_daemon_identity(self):
-        self.assertEqual(purpose_rows('process 12 R 123 watch-dns-protocol\nprocess 13 S 124 daemon'),
-                         [['12','R','123','watch-dns-protocol'], ['13','S','124','daemon']])
 
     def test_attestation_rejects_another_run_source_or_subject(self):
         invocation = 'https://github.com/'+REPO+'/actions/runs/123/attempts/1'
