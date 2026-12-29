@@ -314,7 +314,10 @@ printf '%s %s %s %s\\n' {pid} "$1" "${{20}}" "$exe"
             self.check('dedicated-persistent-storage', 'mkfs.ext4 -F /dev/vdb\nmkdir -p /mnt/migration\n'
                        'mount /dev/vdb /mnt/migration\ncp -a /usr/share/keenproxy /mnt/migration/state\n'
                        'mount --bind /mnt/migration/state /usr/share/keenproxy\nmkdir /mnt/migration/payload')
-            self.check('synthetic-network',q.CLIENT+PEERS)
+            # A fresh VM has no client namespace: omit the QEMU smoke helper's
+            # best-effort deletion preamble under this scenario's strict set -e.
+            client_setup = q.CLIENT[q.CLIENT.index('ip netns add cli'):]
+            self.check('synthetic-network',client_setup+PEERS)
             self.installed('v0.17.0',self.old)
             self.probes('previous-baseline')
             for name in ('keenproxy-linux-arm64','keenproxy.openwrt','SHA256SUMS','BUILD_INFO.txt'):
