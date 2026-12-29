@@ -1,9 +1,13 @@
 # Bounded ARM64 diagnostics
 
-Only creation of `test/ci-v018-crash-awg` in LokiVPN/keen-proxy runs these
+Only creation of `test/ci-v018-crash-awg` in repository 1467580052 runs these
 two independent jobs, after shared CI contract checks. Attempts after the
 first are rejected. Later pushes do not repeat either workload. Migration,
 Release, tags, master and publication are outside this workflow.
+
+Run 52567336770 passed all 11 contracts but stopped on README language policy
+before either workload started. Its immediate corrective successor is also
+admitted, preserving the limit of one AWG workload.
 
 All tests, compilation and VMs run on GitHub-hosted CI. Runtime binaries and
 the OpenWrt controller come from the frozen source

@@ -36,8 +36,10 @@ jobs:
   awg:
     name: One ARM64 AWG observation (not acceptance)
     needs: validate
-    # One branch-creation workload; later pushes cannot repeat AWG implicitly.
-    if: github.event.created == true
+    # Initial validation failed before either workload; admit its successor once.
+    if: >-
+      github.event.created == true ||
+      github.event.before == 'e411b10d5d9edec026775bf1c9dd1f8b6a0a1cb6'
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 60
     env:
@@ -65,7 +67,9 @@ jobs:
   qemu:
     name: Corrected OpenWrt 25.12.6 ARM64 crash test
     needs: validate
-    if: github.event.created == true
+    if: >-
+      github.event.created == true ||
+      github.event.before == 'e411b10d5d9edec026775bf1c9dd1f8b6a0a1cb6'
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 40
     env:
