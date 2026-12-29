@@ -1,8 +1,10 @@
 # Official-package OpenWrt migration
 
 This isolated branch has read-only GitHub permissions and no build, release-write,
-tag or version step. Push runs only contract/language checks. Manual dispatch
-can start a VM only after the official-input verifier succeeds.
+tag or version step. With missing inputs, push runs only contract/language
+checks. A reviewed input commit can schedule official-input verification;
+a VM starts only after that verifier succeeds. This works on the isolated
+branch without adding a temporary workflow to master.
 
 ## Candidate admission
 

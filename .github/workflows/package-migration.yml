@@ -17,6 +17,8 @@ jobs:
     if: github.repository_id == '1467580052' && github.ref == 'refs/heads/test/openwrt-package-migration'
     runs-on: ubuntu-24.04
     timeout-minutes: 10
+    outputs:
+      configured: ${{ steps.inputs.outputs.configured }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
@@ -28,10 +30,19 @@ jobs:
           python3 -B -m unittest discover -s test/release-migration -p 'test_*.py' -v
           python3 -B -m py_compile test/release-migration/*.py
           make check-language
+      - name: Require reviewed candidate inputs before scheduling VM jobs
+        id: inputs
+        run: >-
+          python3 -B -c 'import json,os;
+          value=json.load(open("test/release-migration/inputs.json"));
+          configured=all(value.get(k) is not None for k in ("source","tag_object","draft_release_id","release_run_id"));
+          open(os.environ["GITHUB_OUTPUT"],"a").write("configured="+str(configured).lower()+"\n")'
 
   migrate:
     needs: contracts
-    if: github.event_name == 'workflow_dispatch'
+    # A branch-only workflow need not be installed on master for input commits.
+    # This schedules verification, never admits a VM on metadata alone.
+    if: needs.contracts.outputs.configured == 'true'
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 60
     strategy:
