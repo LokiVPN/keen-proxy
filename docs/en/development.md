@@ -567,6 +567,13 @@ the field. Older releases reject it even though the schema version is unchanged.
 
 ## GitHub Pages
 
+The OpenWrt QEMU crash check selects the ready main daemon through procd,
+verifies its PID, starttime, executable and current startup marker before
+each signal, and separately checks signal status, process death, stop and
+rule/route cleanup. It installs `coreutils-stat` for marker freshness and
+retains bounded synthetic crash evidence in the CI log. Installer tests
+reject failed signals masked by successful stops.
+
 The **Documentation** workflow builds and checks both outputs on relevant PRs and pushes. It uploads only `site/`, containing generated documentation. Internal reports, local memories, application source maps, credentials, and Go runtime state are not part of that directory.
 
 Use `make docs-preview` to build and preview this repository's documentation. The hosted documentation is maintained by Ordo Systems. The checked-in Pages workflow deploys from the upstream `main` branch. [Hosted documentation](https://ordo-systems.github.io/keen-proxy/)
