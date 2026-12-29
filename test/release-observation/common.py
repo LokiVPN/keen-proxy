@@ -6,7 +6,7 @@ import re
 import subprocess
 
 SOURCE = 'dec54b40de04790aefb36494e8cd32578fa58059'
-BRANCH = 'refs/heads/test/ci-v018-crash-awg'
+BRANCH = 'refs/heads/test/ci-v018-awg-confirmation'
 DAEMON = '4f884ee9f40e4c3755840dd210c1e845f4cb03d3f9c5850912150971b6a97255'
 SERVER = '73e2311fb1a9de804d05752c7efacfe60ac587749c4a9dedd39c1f330c0e297c'
 
