@@ -10,7 +10,7 @@ from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]/'release-migration'))
 from verify_payload import attestation_policy, expected_assets, SOURCE, REPO, main as admit_migration
-from observer import identify, tcp_info
+from observer import accepted_write, identify, tcp_info
 from run_awg import observed_fixture
 
 
@@ -38,6 +38,11 @@ class ObservationContracts(unittest.TestCase):
                     self.assertIn('bytes_acked', row)
                     self.assertIn('send_q', row)
                     self.assertEqual(receiver.recv(64), b'synthetic-observer-test')
+
+    def test_partial_sendall_accounts_for_concurrent_acks_and_remaining_queue(self):
+        before = {'bytes_acked': 1000, 'send_q': 300}
+        after = {'bytes_acked': 1400, 'send_q': 150}
+        self.assertEqual(accepted_write(before, after), 250)
 
     def test_patch_preserves_original_fixture_logic(self):
         for name in ['scenario.py', 'stress.py']:

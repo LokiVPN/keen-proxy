@@ -50,15 +50,23 @@ def observed_fixture(source, name):
     else:
         source = replace_once(source, 'import scenario\n', 'import scenario\nimport ci_observer as _observer\n')
         source = replace_once(source, '    state["last"] = now\n    return count',
-            '    state["last"] = now\n    _observer.observe("client", sock=sock, state=state)\n    return count')
+            '    state["last"] = now\n    _observer.observe("client", sock=sock, state=state, count=count)\n    return count')
+        source = replace_once(source, '    state["pending"] = pending[sent:]\n',
+            '    _observer.observe("client-write", sock=sock, state=state, count=sent, requested=len(pending))\n    state["pending"] = pending[sent:]\n')
+        source = replace_once(source, '        state["pending"] = pending\n',
+            '        _observer.observe("client-blocked", sock=sock, state=state)\n        state["pending"] = pending\n')
+        source = replace_once(source, '    except Exception as exc:\n        errors.append(str(exc))\n    finally:\n',
+            '    except Exception as exc:\n        _observer.failure(exc)\n        errors.append(str(exc))\n    finally:\n')
         source = replace_once(source, '    errors, seq, next_publish = [], 0, 0.0\n',
             '    errors, seq, next_publish = [], 0, 0.0\n    _observer.start("client")\n')
         source = replace_once(source, '        finish_client(sockets, ordered, errors, seq, publish, monotonic, stop, stop_path, deadline)\n',
-            '        finish_client(sockets, ordered, errors, seq, publish, monotonic, stop, stop_path, deadline)\n        _observer.finish()\n')
+            '        _observer.checkpoint("before-close")\n        finish_client(sockets, ordered, errors, seq, publish, monotonic, stop, stop_path, deadline)\n        _observer.finish()\n')
         source = replace_once(source, '    pid = identity["pid"]\n',
             '    pid = identity["pid"]\n    _observer.track(pid, server.pid)\n    _observer.start("resources")\n')
         source = replace_once(source, '        cleanup_error = attempt(cleanup.close, result, "cleanup_error")\n',
             '        _observer.finish()\n        cleanup_error = attempt(cleanup.close, result, "cleanup_error")\n')
+        source = replace_once(source, '        error = exc\n        result["error"] = str(exc)\n',
+            '        _observer.failure(exc)\n        error = exc\n        result["error"] = str(exc)\n')
     require(ast.dump(StripObserver().visit(ast.parse(source))) == ast.dump(ast.parse(original)),
             'original fixture logic or verdict changed')
     return source
@@ -82,6 +90,9 @@ def summarize(output, evidence, status, elapsed):
     state = json.loads((run/'results/stress/stress.state.json').read_text())
     save(evidence/'container-result.json', {k: state.get(k) for k in ['Status', 'ExitCode', 'OOMKilled', 'Error']})
     bank = run/'results/stress/observer'
+    for path in bank.glob('*.json'):
+        require(path.stat().st_size <= 2*1024**2, 'checkpoint over cap')
+        shutil.copyfile(path, evidence/path.name)
     summaries = {}
     for role in ['echo', 'client', 'resources']:
         for suffix in ['.jsonl', '-summary.json']:
@@ -92,7 +103,7 @@ def summarize(output, evidence, status, elapsed):
     frames = [json.loads(row) for row in (bank/'resources.jsonl').read_text().splitlines()]
     require(len(frames) >= 2, 'resource observation span unavailable')
     duration = (frames[-1]['finished_ns']-frames[0]['at_ns'])/1e9
-    cpu = sum(x['callback_cpu_ns']+x['sampler_cpu_ns'] for x in summaries.values())/1e9
+    cpu = sum(x['callback_cpu_ns']+x['sampler_cpu_ns']+x['child_cpu_ns'] for x in summaries.values())/1e9
     echo = summaries['echo']['connections']
     mapped = [x['stream'] for x in echo if x.get('pattern_matched')]
     quality = (len(mapped) == 32 and set(mapped) == set(range(32)) and
@@ -100,12 +111,14 @@ def summarize(output, evidence, status, elapsed):
                all(v is not None for frame in frames for v in frame['cgroup'].values()) and
                any(frame['tasks'] for frame in frames) and
                all(task['schedstat'] is not None for frame in frames for task in frame['tasks']) and
+               all(set(frame.get('tcp', {})) == {'daemon', 'server'} for frame in frames) and
                any(task['schedstat'] and task['schedstat'][0] > 0 for frame in frames for task in frame['tasks']))
     save(evidence/'observation.json', {'source': SOURCE, 'daemon_sha256': DAEMON, 'server_sha256': SERVER,
          'original_exit': status, 'original_success': result['success'], 'observer_cpu_seconds': cpu,
          'resource_observation_seconds': duration, 'observer_cpu_fraction_two_cores': cpu/(2*duration),
          'observer_quality': quality, 'mapped_echo_streams': sorted(mapped), 'workload_runs': 1,
          'clock': 'same Linux guest monotonic; wall pairs are audit only',
+         'kernel': subprocess.check_output(['uname', '-a'], text=True).strip(),
          'overhead_limit': .05, 'causal_no_observer_overhead_comparison': False,
          'release_acceptance': False, 'host_elapsed_seconds': elapsed})
     return quality
