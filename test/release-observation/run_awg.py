@@ -92,7 +92,9 @@ def summarize(output, evidence, status, elapsed):
     bank = run/'results/stress/observer'
     for path in bank.glob('*.json'):
         require(path.stat().st_size <= 2*1024**2, 'checkpoint over cap')
-        shutil.copyfile(path, evidence/path.name)
+        # A sampler checkpoint must never replace the original client publication.
+        name = path.name if path.name.endswith('-summary.json') else 'checkpoint-'+path.name
+        shutil.copyfile(path, evidence/name)
     summaries = {}
     for role in ['echo', 'client', 'resources']:
         for suffix in ['.jsonl', '-summary.json']:

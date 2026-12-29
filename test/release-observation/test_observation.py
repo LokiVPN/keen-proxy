@@ -11,7 +11,8 @@ from unittest.mock import patch
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]/'release-migration'))
 from verify_payload import attestation_policy, expected_assets, SOURCE, REPO, main as admit_migration
 from observer import accepted_write, identify, tcp_info
-from run_awg import observed_fixture
+from run_awg import observed_fixture, summarize
+from common import DAEMON, SERVER
 
 
 class ObservationContracts(unittest.TestCase):
@@ -43,6 +44,35 @@ class ObservationContracts(unittest.TestCase):
         before = {'bytes_acked': 1000, 'send_q': 300}
         after = {'bytes_acked': 1400, 'send_q': 150}
         self.assertEqual(accepted_write(before, after), 250)
+
+    def test_checkpoint_cannot_replace_original_final_client_publication(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            run = root/'.agents-work/memory-regression/run.synthetic'
+            stress = run/'results/stress'
+            artifacts, bank = stress/'stress.artifacts', stress/'observer'
+            artifacts.mkdir(parents=True)
+            bank.mkdir()
+            evidence = root/'evidence'
+            evidence.mkdir()
+            (run/'manifest.txt').write_text(f'candidate={SOURCE}\ncandidate_sha256={DAEMON}\nsbserver_sha256={SERVER}\n')
+            (stress/'stress.json').write_text(json.dumps({'success': True}))
+            (stress/'stress.state.json').write_text(json.dumps({'Status': 'exited', 'ExitCode': 0}))
+            (artifacts/'stress.json').write_text(json.dumps({'original_publication': True}))
+            (artifacts/'server-active.json').write_text(json.dumps({'tcp_connections': 0}))
+            (bank/'client-final.json').write_text(json.dumps({'sampler_checkpoint': True}))
+            frame = {'at_ns': 0, 'finished_ns': 1_000_000_000, 'cgroup': {'cpu.stat': 'present'},
+                     'tcp': {'daemon': {}, 'server': {}}, 'tasks': [{'schedstat': [1, 0, 1]}]}
+            for role in ['echo', 'client', 'resources']:
+                summary = {'callback_cpu_ns': 0, 'sampler_cpu_ns': 0, 'child_cpu_ns': 0,
+                           'cap': False, 'errors': [], 'connections': []}
+                if role == 'echo':
+                    summary['connections'] = [{'stream': n, 'pattern_matched': True} for n in range(32)]
+                (bank/(role+'-summary.json')).write_text(json.dumps(summary))
+                (bank/(role+'.jsonl')).write_text((json.dumps(frame)+'\n')*2)
+            self.assertTrue(summarize(root, evidence, 0, 1))
+            self.assertEqual(json.loads((evidence/'client-final.json').read_text()), {'original_publication': True})
+            self.assertEqual(json.loads((evidence/'checkpoint-client-final.json').read_text()), {'sampler_checkpoint': True})
 
     def test_patch_preserves_original_fixture_logic(self):
         for name in ['scenario.py', 'stress.py']:
