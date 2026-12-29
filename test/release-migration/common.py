@@ -1,10 +1,15 @@
 """Read-only admission for a separately reviewed, CI-only migration branch."""
 import os
+import re
 import subprocess
 
-REPO = 'LokiVPN/keen-proxy'
 BASE = '494fb3de927467b69b33022212df307818b3d1fe'
 BRANCH = 'refs/heads/test/openwrt-package-migration'
+bootstrap = subprocess.check_output(['git', 'show', BASE+':tools/bootstrap.sh'], text=True)
+publishers = re.findall(r'^releases=https://github\.com/([A-Za-z0-9_.-]+/keen-proxy)/releases$', bootstrap, re.MULTILINE)
+if len(publishers) != 1:
+    raise RuntimeError('canonical tagged release repository is unavailable')
+REPO = publishers[0]
 
 
 def admission():
