@@ -565,6 +565,15 @@ the field. Older releases reject it even though the schema version is unchanged.
   fresh install of this release has no v1 backup, so a rollback to an older
   release is refused at validation and changes nothing.
 
+## OpenWrt crash verification
+
+The OpenWrt QEMU crash check selects the ready main daemon through procd,
+verifies its PID, starttime, executable and current startup marker before
+each signal, and separately checks signal status, process death, stop and
+rule/route cleanup. It installs `coreutils-stat` for marker freshness and
+retains bounded synthetic crash evidence in the CI log. Installer tests
+reject failed signals masked by successful stops.
+
 ## GitHub Pages
 
 The **Documentation** workflow builds and checks both outputs on relevant PRs and pushes. It uploads only `site/`, containing generated documentation. Internal reports, local memories, application source maps, credentials, and Go runtime state are not part of that directory.

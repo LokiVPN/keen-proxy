@@ -638,28 +638,56 @@ func subscriptionRouteRequests(t *testing.T, d *Daemon, reserve *httptest.Server
 		}
 	}
 	return func(dest string) (int, error) {
-		conn, err := net.DialTimeout("tcp4", fmt.Sprintf("127.0.0.1:%d", ports[dest]), 3*time.Second)
-		if err != nil {
-			t.Fatalf("connect to test ingress for %s: %v", dest, err)
-		}
-		defer conn.Close()
-		if err := conn.SetDeadline(time.Now().Add(3 * time.Second)); err != nil {
-			t.Fatal(err)
-		}
-		if _, err := io.WriteString(conn, "GET / HTTP/1.0\r\n\r\n"); err != nil {
-			return 0, err
-		}
-		reader := bufio.NewReader(conn)
-		// Preserve a close before any response bytes as EOF.
-		if _, err := reader.Peek(1); err != nil {
-			return 0, err
-		}
-		resp, err := http.ReadResponse(reader, &http.Request{Method: http.MethodGet})
-		if err != nil {
-			return 0, err
-		}
-		defer resp.Body.Close()
-		return resp.StatusCode, nil
+		return subscriptionRouteRequest(fmt.Sprintf("127.0.0.1:%d", ports[dest]), net.DialTimeout)
+	}
+}
+
+// A rejected route can reset during connect, write or read. Return all three
+// to the same caller assertion; successful control routes still require HTTP.
+func subscriptionRouteRequest(address string, dial func(string, string, time.Duration) (net.Conn, error)) (int, error) {
+	conn, err := dial("tcp4", address, 3*time.Second)
+	if err != nil {
+		return 0, err
+	}
+	defer conn.Close()
+	if err := conn.SetDeadline(time.Now().Add(3 * time.Second)); err != nil {
+		return 0, err
+	}
+	if _, err := io.WriteString(conn, "GET / HTTP/1.0\r\n\r\n"); err != nil {
+		return 0, err
+	}
+	reader := bufio.NewReader(conn)
+	// Preserve a close before any response bytes as EOF.
+	if _, err := reader.Peek(1); err != nil {
+		return 0, err
+	}
+	resp, err := http.ReadResponse(reader, &http.Request{Method: http.MethodGet})
+	if err != nil {
+		return 0, err
+	}
+	defer resp.Body.Close()
+	return resp.StatusCode, nil
+}
+
+func TestSubscriptionRouteConnectErrors(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		err    error
+		closed bool
+	}{
+		{"reset", syscall.ECONNRESET, true},
+		{"refused", syscall.ECONNREFUSED, false},
+		{"timeout", context.DeadlineExceeded, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			failure := &net.OpError{Op: "dial", Net: "tcp", Err: tc.err}
+			status, err := subscriptionRouteRequest("127.0.0.1:1", func(string, string, time.Duration) (net.Conn, error) {
+				return nil, failure
+			})
+			if status != 0 || !errors.Is(err, tc.err) || subscriptionRouteClosed(err) != tc.closed {
+				t.Fatalf("dial error classification: status=%d err=%v closed=%v, want %v", status, err, subscriptionRouteClosed(err), tc.closed)
+			}
+		})
 	}
 }
 
