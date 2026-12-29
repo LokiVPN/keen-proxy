@@ -135,7 +135,7 @@ fi'''
     raise RuntimeError('signaled daemon identity remains alive')
 
 
-def detached(vm, record, phase, allow_removed=False):
+def detached(vm, record, phase, identity=None, allow_removed=False, native=False):
     """An acknowledged deletion removes the only procd respawn authority."""
     result = vm.ssh('ubus call service list \'{"name":"keenproxy"}\'', check=False)
     require(result.returncode == 0, 'procd observation failed')
@@ -149,8 +149,28 @@ def detached(vm, record, phase, allow_removed=False):
     else:
         require(set(value) == {'keenproxy'} and isinstance(value['keenproxy'], dict), 'missing procd service observation')
         instances = value['keenproxy'].get('instances')
-    require(isinstance(instances, dict) and not instances, 'procd instance still registered or restarted')
-    record('respawn-barrier', {'phase': phase, 'instance_registered': False, 'exit': result.returncode})
+    require(isinstance(instances, dict), 'invalid procd instance map')
+    rows = {name: {key: item.get(key) for key in ('pid', 'running', 'respawn', 'respawn_policy', 'next_restart')}
+            for name, item in instances.items() if isinstance(item, dict)}
+    record('registration-observation', {'phase': phase, 'instances': rows})
+    if native:
+        require(set(instances) == {'instance1'} and isinstance(instances['instance1'], dict), 'native instance missing')
+        item = instances['instance1']
+        require(item.get('pid') == identity['pid'] and item.get('running') is True and
+                item.get('respawn') == {'threshold': 3600, 'timeout': 5, 'retry': 5},
+                'native respawn policy or identity changed')
+        return
+    if instances:
+        # procd keeps a halting instance visible until it reaps the frozen child.
+        require(identity is not None and set(instances) == {'instance1'} and
+                isinstance(instances['instance1'], dict), 'procd instance still registered or restarted')
+        item = instances['instance1']
+        require(type(item.get('pid')) is int and item['pid'] == identity['pid'] and
+                type(item.get('running')) is bool and
+                all(key not in item for key in ('respawn', 'respawn_policy', 'next_restart')),
+                'procd instance still registered or restarted')
+    record('respawn-barrier', {'phase': phase, 'instance_registered': bool(instances),
+                             'respawn_disabled': True, 'exit': result.returncode})
 
 
 def stop_frozen_crash(vm, identity, record):
@@ -161,6 +181,7 @@ def stop_frozen_crash(vm, identity, record):
     the service available for the ordinary stop action and stale-rule cleanup.
     """
     lock = '/var/run/keenproxy/action.lock'
+    detached(vm, record, 'native-before-freeze', identity=identity, native=True)
     locked = vm.ssh('mkdir '+lock, check=False)
     require(locked.returncode == 0, 'cannot acquire test crash action lock')
     try:
@@ -189,16 +210,16 @@ done
         record('detach', {'target': identity, 'exit': deleted.returncode,
                           'stderr': deleted.stderr.decode(errors='replace')[:4096]})
         require(deleted.returncode == 0, 'procd instance deletion failed')
-        detached(vm, record, 'before-second-kill')
+        detached(vm, record, 'before-second-kill', identity=identity)
         require(vm.ssh(frozen, check=False).returncode == 0, 'detached daemon changed or executed queued SIGTERM')
         require_residuals(snapshot(vm, record, 'detached-before-kill'))
         kill_main(vm, identity, record, stopped=True)
         wait_dead(vm, identity, record)
-        detached(vm, record, 'dead-before-stop')
+        detached(vm, record, 'dead-before-stop', identity=identity)
         require_residuals(snapshot(vm, record, 'dead-before-stop'))
     finally:
         require(vm.ssh('rmdir '+lock, check=False).returncode == 0, 'cannot release test crash action lock')
-    detached(vm, record, 'immediately-before-stop')
+    detached(vm, record, 'immediately-before-stop', identity=identity)
     stopped = vm.ssh('/etc/init.d/keenproxy stop', check=False)
     record('stop', {'exit': stopped.returncode, 'stdout': stopped.stdout.decode(errors='replace'),
                     'stderr': stopped.stderr.decode(errors='replace')[:4096]})

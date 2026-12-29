@@ -14,6 +14,8 @@ class FrozenVM:
         self.commands = []
         self.registered = True
         self.deleted = False
+        self.dead = False
+        self.retained_respawn = False
         self.stopped = False
         self.residuals = True
         self.queries = 0
@@ -28,12 +30,17 @@ class FrozenVM:
             self.queries += 1
             if self.observation is not None:
                 return self.observation
-            if self.registered or self.queries == self.respawn_query:
+            if self.queries == self.respawn_query:
                 return result('{"keenproxy":{"instances":{"instance1":{"pid":99,"running":true}}}}')
+            if self.registered or self.retained_respawn:
+                return result('{"keenproxy":{"instances":{"instance1":{"pid":5661,"running":true,"respawn":{"threshold":3600,"timeout":5,"retry":5}}}}}')
+            if not self.dead:
+                return result('{"keenproxy":{"instances":{"instance1":{"pid":5661,"running":true}}}}')
             return result('{"keenproxy":{"instances":{}}}')
         elif 'kill -9 ' in command:
             if not self.deleted:
                 raise AssertionError('second kill preceded acknowledged procd detachment')
+            self.dead = True
             return result('kill_exit 0')
         elif 'kill -STOP ' in command:
             return result('kill_exit 0')
@@ -116,12 +123,19 @@ class CrashContracts(unittest.TestCase):
         self.assertTrue(all('KEENPROXY_TCP' in data['nft']['stdout'] for data in residuals))
 
     def test_reappearing_registration_cannot_be_hidden_by_successful_stop(self):
-        for boundary in (1, 2, 3):
+        for boundary in (2, 3, 4):
             vm = FrozenVM()
             vm.respawn_query = boundary
             with self.assertRaisesRegex(RuntimeError, 'registered or restarted'):
                 crash.stop_frozen_crash(vm, {'pid': 5661, 'starttime': 13754}, lambda *_: None)
             self.assertFalse(vm.stopped)
+
+    def test_acknowledged_delete_without_respawn_disablement_fails(self):
+        vm = FrozenVM()
+        vm.retained_respawn = True
+        with self.assertRaisesRegex(RuntimeError, 'registered or restarted'):
+            crash.stop_frozen_crash(vm, {'pid': 5661, 'starttime': 13754}, lambda *_: None)
+        self.assertFalse(vm.stopped)
 
     def test_failed_or_malformed_observation_is_not_process_absence(self):
         for observation in (result('', 1), result('not-json'), result('{}'), result('{"keenproxy":{}}')):
