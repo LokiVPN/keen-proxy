@@ -111,7 +111,7 @@ def summarize(output, evidence, status, elapsed):
                all(v is not None for frame in frames for v in frame['cgroup'].values()) and
                any(frame['tasks'] for frame in frames) and
                all(task['schedstat'] is not None for frame in frames for task in frame['tasks']) and
-               all(set(frame.get('tcp', {})) == {'daemon', 'server'} for frame in frames) and
+               sum(set(frame.get('tcp', {})) == {'daemon', 'server'} for frame in frames) >= 2 and
                any(task['schedstat'] and task['schedstat'][0] > 0 for frame in frames for task in frame['tasks']))
     save(evidence/'observation.json', {'source': SOURCE, 'daemon_sha256': DAEMON, 'server_sha256': SERVER,
          'original_exit': status, 'original_success': result['success'], 'observer_cpu_seconds': cpu,

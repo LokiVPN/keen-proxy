@@ -23,6 +23,7 @@ STOP = threading.Event()
 THREAD = None
 ROLE = None
 FIRST_FAILURE = None
+NEXT_TCP_NS = 0
 LIMIT = 16 * 1024**2
 COUNTS = {'callback_calls': 0, 'callback_cpu_ns': 0, 'callback_wall_ns': 0,
           'sampler_cpu_ns': 0, 'child_cpu_ns': 0, 'frames': 0, 'bytes': 0, 'cap': False, 'errors': []}
@@ -65,6 +66,7 @@ def error(kind):
 
 def observe(kind, cid=None, sock=None, action=None, data=None, state=None, count=0, requested=0):
     """Record operation boundaries while keeping payload and socket behavior unchanged."""
+    global FIRST_FAILURE
     began, cpu = time.monotonic_ns(), time.thread_time_ns()
     try:
         with LOCK:
@@ -118,6 +120,9 @@ def observe(kind, cid=None, sock=None, action=None, data=None, state=None, count
             elif kind == 'timeout':
                 row.update(timeout_ns=now, timeout_action=action)
                 row['timeout_tcp'] = tcp_info(row['socket'])
+                if FIRST_FAILURE is None:
+                    FIRST_FAILURE = {'at_ns': now, 'type': 'echo-timeout', 'action': action,
+                                     'cid': cid, 'stream': row['stream'], 'tcp': row['timeout_tcp']}
                 if action == 'write':
                     row['partial_write_accepted'] = accepted_write(row['begin_tcp'], row['timeout_tcp'])
             elif kind == 'close':
@@ -170,14 +175,19 @@ def sched(pid, tid):
 
 
 def resources():
+    global NEXT_TCP_NS
     result = {'cgroup': {}, 'tasks': []}
+    capture_tcp = time.monotonic_ns() >= NEXT_TCP_NS
+    if capture_tcp:
+        NEXT_TCP_NS = time.monotonic_ns() + 200_000_000
     for name in ['cpu.stat', 'cpu.pressure', 'memory.pressure', 'memory.events', 'cpu.max', 'cpuset.cpus.effective']:
         try:
             result['cgroup'][name] = Path('/sys/fs/cgroup', name).read_text()[:4096]
         except OSError:
             result['cgroup'][name] = None
     for label, pid in list(PROCESSES.items()):
-        result.setdefault('tcp', {})[label] = namespace_tcp(pid)
+        if capture_tcp:
+            result.setdefault('tcp', {})[label] = namespace_tcp(pid)
         tasks = list(Path(f'/proc/{pid}/task').glob('[0-9]*'))
         if len(tasks) > 64:
             error('task capture bound')
