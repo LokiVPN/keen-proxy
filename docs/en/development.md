@@ -565,6 +565,16 @@ the field. Older releases reject it even though the schema version is unchanged.
   fresh install of this release has no v1 backup, so a rollback to an older
   release is refused at validation and changes nothing.
 
+## Disposable crash and AWG diagnostics
+
+The OpenWrt QEMU crash check selects a ready main daemon through procd and
+verifies its PID, starttime, executable and current startup marker before
+each signal. Kill, process death, stop and rule/route cleanup are independent
+assertions. The disposable `test/ci-v018-crash-awg` workflow runs this test
+alongside one independent ARM64 AWG observation with the original load,
+timeouts and memory limits. It retains bounded synthetic diagnostics and
+does not provide release or real-asset migration acceptance.
+
 ## GitHub Pages
 
 The **Documentation** workflow builds and checks both outputs on relevant PRs and pushes. It uploads only `site/`, containing generated documentation. Internal reports, local memories, application source maps, credentials, and Go runtime state are not part of that directory.
