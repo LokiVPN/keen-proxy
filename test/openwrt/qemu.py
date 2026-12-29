@@ -26,6 +26,8 @@ import time
 import urllib.request
 from pathlib import Path
 
+import crash
+
 # (release, target) -> (download target path, image suffix, SHA-256 of the .img.gz)
 IMAGES = {
     ('24.10.5', 'x86_64'): ('x86/64', 'x86-64-generic-squashfs-combined',
@@ -294,18 +296,8 @@ def run(vm, args):
           'client NTP over UDP was answered through TPROXY')
 
     # Crashes: procd restarts the daemon, and stopping after a crash cleans up.
-    pid = vm.out('pidof keenproxy')
-    vm.ssh(f'kill -9 {pid}')
-    restarted = ''
-    for _ in range(30):
-        time.sleep(1)
-        restarted = vm.out('pidof keenproxy', check=False)
-        if restarted and restarted != pid and vm.ssh(jumps, check=False).returncode == 0:
-            break
-    check(restarted not in ('', pid), 'procd restarts a killed daemon with its rules')
-    vm.ssh(f'kill -9 {restarted}; /etc/init.d/keenproxy stop')
-    check(vm.out('nft list ruleset').count('KEENPROXY') == 0 and 'lookup 120' not in vm.out('ip -6 rule; ip rule'),
-          'stopping the service after a crash removes the rules and routes it left')
+    crash.run(vm, getattr(vm, 'record_crash', lambda *_: None))
+    ok('ready procd daemon crashes, restarts and cleans rules/routes on stop')
     vm.ssh('/etc/init.d/keenproxy start; sleep 3')
 
     vm.ssh('fw4 reload >/dev/null 2>&1')
