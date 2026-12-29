@@ -8,6 +8,48 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'openwrt'))
 import crash
 
 
+class FrozenVM:
+    """Model procd deletion independently from daemon death and service stop."""
+    def __init__(self):
+        self.commands = []
+        self.registered = True
+        self.deleted = False
+        self.stopped = False
+        self.residuals = True
+        self.queries = 0
+        self.respawn_query = None
+        self.observation = None
+
+    def ssh(self, command, **_):
+        self.commands.append(command)
+        if command.startswith('ubus call service delete'):
+            self.deleted, self.registered = True, False
+        elif command.startswith('ubus call service list'):
+            self.queries += 1
+            if self.observation is not None:
+                return self.observation
+            if self.registered or self.queries == self.respawn_query:
+                return result('{"keenproxy":{"instances":{"instance1":{"pid":99,"running":true}}}}')
+            return result('{"keenproxy":{"instances":{}}}')
+        elif 'kill -9 ' in command:
+            if not self.deleted:
+                raise AssertionError('second kill preceded acknowledged procd detachment')
+            return result('kill_exit 0')
+        elif 'kill -STOP ' in command:
+            return result('kill_exit 0')
+        elif command.startswith('if read -r line'):
+            return result('gone')
+        elif command == '/etc/init.d/keenproxy stop':
+            self.stopped, self.residuals = True, False
+        elif command == 'nft list ruleset':
+            return result('KEENPROXY_TCP KEENPROXY_UDP KEENPROXY_DNS' if self.residuals else '')
+        elif command == 'ip -6 rule && ip rule':
+            return result('lookup 120' if self.residuals else '')
+        elif command in ('ip route show table all', 'ip -6 route show table all'):
+            return result('local default dev lo table 120' if self.residuals else '')
+        return result()
+
+
 def result(text='', code=0):
     return subprocess.CompletedProcess([], code, text.encode(), b'')
 
@@ -62,6 +104,46 @@ class CrashContracts(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError, 'remains alive'):
             crash.wait_dead(VM(), {'pid': 5661, 'starttime': 13754}, lambda *_: None,
                             attempts=2, sleep=lambda _: None)
+
+    def test_second_crash_is_detached_before_kill_and_preserves_residuals(self):
+        vm, events = FrozenVM(), []
+        crash.stop_frozen_crash(vm, {'pid': 5661, 'starttime': 13754}, lambda name, data: events.append((name, data)))
+        self.assertTrue(vm.stopped)
+        self.assertEqual([data['phase'] for name, data in events if name == 'respawn-barrier'],
+                         ['before-second-kill', 'dead-before-stop', 'immediately-before-stop', 'after-stop'])
+        residuals = [data for name, data in events if name == 'snapshot']
+        self.assertEqual([data['phase'] for data in residuals], ['detached-before-kill', 'dead-before-stop'])
+        self.assertTrue(all('KEENPROXY_TCP' in data['nft']['stdout'] for data in residuals))
+
+    def test_reappearing_registration_cannot_be_hidden_by_successful_stop(self):
+        for boundary in (1, 2, 3):
+            vm = FrozenVM()
+            vm.respawn_query = boundary
+            with self.assertRaisesRegex(RuntimeError, 'registered or restarted'):
+                crash.stop_frozen_crash(vm, {'pid': 5661, 'starttime': 13754}, lambda *_: None)
+            self.assertFalse(vm.stopped)
+
+    def test_failed_or_malformed_observation_is_not_process_absence(self):
+        for observation in (result('', 1), result('not-json'), result('{}'), result('{"keenproxy":{}}')):
+            vm = FrozenVM()
+            vm.observation = observation
+            with self.assertRaises(RuntimeError):
+                crash.stop_frozen_crash(vm, {'pid': 5661, 'starttime': 13754}, lambda *_: None)
+            self.assertFalse(vm.stopped)
+
+    def test_death_observation_error_is_not_a_successful_death(self):
+        class VM:
+            def ssh(self, *_args, **_kwargs):
+                return result('', 92)
+        with self.assertRaisesRegex(RuntimeError, 'observation failed'):
+            crash.wait_dead(VM(), {'pid': 5661, 'starttime': 13754}, lambda *_: None)
+
+    def test_preparation_that_cleared_rules_does_not_count_as_crash_cleanup(self):
+        vm = FrozenVM()
+        vm.residuals = False
+        with self.assertRaisesRegex(RuntimeError, 'already removed'):
+            crash.stop_frozen_crash(vm, {'pid': 5661, 'starttime': 13754}, lambda *_: None)
+        self.assertFalse(vm.stopped)
 
 
 if __name__ == '__main__':

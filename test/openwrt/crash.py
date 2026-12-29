@@ -1,32 +1,42 @@
 """Crash only a ready procd daemon; preserve each failure boundary separately."""
+import json
 import re
 import time
 
 
 # Linux exposes process starttime in USER_HZ (100), including on ARM64.
-IDENTITY = r'''
+IDENTITY_FUNCTION = r'''
 ci_identity() {
-  p=$(ubus call service list '{"name":"keenproxy"}' | jsonfilter -e '@.keenproxy.instances.instance1.pid')
+  if [ "$#" = 1 ]; then
+    p=$1
+  else
+    service=$(ubus call service list '{"name":"keenproxy"}') || return 1
+    p=$(printf '%s' "$service" | jsonfilter -e '@.keenproxy.instances.instance1.pid') || return 1
+  fi
   case "$p" in ''|*[!0-9]*|0|1) printf 'identity: no procd PID\n' >&2; return 1 ;; esac
   read -r line < /proc/$p/stat 2>/dev/null || { printf 'identity: no process stat\n' >&2; return 1; }
   set -- ${line##*) }
+  [ "$#" -ge 20 ] || return 1
   state=$1; start=${20}
   exe=$(readlink /proc/$p/exe 2>/dev/null) || { printf 'identity: no executable\n' >&2; return 1; }
   role=other
-  command=$(tr '\000' ' ' < /proc/$p/cmdline 2>/dev/null)
+  command=$(tr '\000' ' ' < /proc/$p/cmdline 2>/dev/null) || return 1
   case "$command" in
     *-watch-dns*|*-cleanup*|*-startup-state-protocol*) role=helper ;;
     '/usr/bin/keenproxy -config /etc/keenproxy/config.yaml '*) role=daemon ;;
   esac
   marker=/var/run/keenproxy/startup-state
   [ -f "$marker" ] && [ ! -L "$marker" ] || { printf 'identity: no regular startup marker\n' >&2; return 1; }
-  ready=$(cat "$marker")
+  ready=$(cat "$marker") || return 1
   mtime=$(stat -c %Y "$marker") || { printf 'identity: marker stat failed\n' >&2; return 1; }
-  boot=$(awk '$1 == "btime" {print $2}' /proc/stat)
+  boot=$(awk '$1 == "btime" {print $2}' /proc/stat) || return 1
+  for number in "$start" "$mtime" "$boot"; do
+    case "$number" in ''|*[!0-9]*) return 1 ;; esac
+  done
   printf '%s %s %s %s %s %s %s %s\n' "$p" "$state" "$start" "$exe" "$role" "$ready" "$mtime" "$boot"
 }
-ci_identity
 '''
+IDENTITY = IDENTITY_FUNCTION + '\nci_identity\n'
 
 JUMPS = ('iptables -t nat -C PREROUTING -j KEENPROXY_TCP && '
          'ip6tables -t nat -C PREROUTING -j KEENPROXY_TCP')
@@ -70,24 +80,26 @@ def wait_ready(vm, record, previous=None, attempts=90, sleep=time.sleep):
     raise RuntimeError('ready live procd daemon not observed')
 
 
-def kill_main(vm, identity, record):
+def kill_main(vm, identity, record, stopped=False, signal='9'):
     """Revalidate in the signaling shell; a failed guard cannot send a signal."""
     pid, start = identity['pid'], identity['starttime']
-    script = IDENTITY + f'''
+    state_guard = '[ "$state" = T ]' if stopped else '{ [ "$state" = R ] || [ "$state" = S ]; }'
+    source = IDENTITY_FUNCTION + (f'\nci_identity {pid}\n' if stopped else '\nci_identity\n')
+    script = source + f'''
 ci_guard=$?
 [ "$ci_guard" = 0 ] && [ "$p" = {pid} ] && [ "$start" = {start} ] &&
 [ "$exe" = /usr/bin/keenproxy ] && [ "$role" = daemon ] &&
-{{ [ "$state" = R ] || [ "$state" = S ]; }} && [ "$ready" = "active {pid}" ] &&
+{state_guard} && [ "$ready" = "active {pid}" ] &&
 [ "$mtime" -ge "$((boot + start / 100))" ] || exit 91
 {JUMPS} || exit 92
-kill -9 {pid}
+kill -{signal} {pid}
 ci_kill=$?
 printf 'kill_exit %s\\n' "$ci_kill"
 exit "$ci_kill"
 '''
     result = vm.ssh(script, check=False)
     text = result.stdout.decode(errors='replace')
-    record('kill', {'target': identity, 'exit': result.returncode, 'stdout': text,
+    record('kill' if signal == '9' else 'pause', {'target': identity, 'exit': result.returncode, 'stdout': text,
                     'stderr': result.stderr.decode(errors='replace')[:4096]})
     require(result.returncode == 0 and 'kill_exit 0' in text,
             'guarded kill failed; stop cannot mask this failure')
@@ -96,19 +108,102 @@ exit "$ci_kill"
 def wait_dead(vm, identity, record, attempts=30, sleep=time.sleep):
     """PID reuse counts as death only when the old starttime is gone."""
     pid, start = identity['pid'], identity['starttime']
-    script = f'''if read -r line < /proc/{pid}/stat 2>/dev/null; then
+    script = f'''if read -r line < /proc/{pid}/stat; then
 set -- ${{line##*) }}
+[ "$#" -ge 20 ] || exit 92
+case "${{20}}" in ''|*[!0-9]*) exit 92 ;; esac
 printf '%s %s\\n' "$1" "${{20}}"
 [ "${{20}}" != {start} ] || [ "$1" = Z ] || [ "$1" = X ]
-else printf 'gone\\n'; fi'''
+else
+# Successful enumeration distinguishes an absent PID from an unreadable stat.
+[ "$(stat -f -c %T /proc)" = proc ] || exit 92
+entries=$(ls -1 /proc) || exit 92
+flat=$(printf '%s' "$entries" | tr '\\n' ' ') || exit 92
+case " $flat " in
+  *' {pid} '*) exit 92 ;;
+  *) printf 'gone\\n' ;;
+esac
+fi'''
     for _ in range(attempts):
         result = vm.ssh(script, check=False)
         record('death', {'target': identity, 'exit': result.returncode,
                          'stdout': result.stdout.decode(errors='replace')})
         if result.returncode == 0:
             return
+        require(result.returncode == 1, 'process death observation failed')
         sleep(.1)
     raise RuntimeError('signaled daemon identity remains alive')
+
+
+def detached(vm, record, phase, allow_removed=False):
+    """An acknowledged deletion removes the only procd respawn authority."""
+    result = vm.ssh('ubus call service list \'{"name":"keenproxy"}\'', check=False)
+    require(result.returncode == 0, 'procd observation failed')
+    try:
+        value = json.loads(result.stdout)
+    except (ValueError, UnicodeError) as exc:
+        raise RuntimeError('invalid procd observation') from exc
+    require(isinstance(value, dict), 'invalid procd service map')
+    if allow_removed and value == {}:
+        instances = {}
+    else:
+        require(set(value) == {'keenproxy'} and isinstance(value['keenproxy'], dict), 'missing procd service observation')
+        instances = value['keenproxy'].get('instances')
+    require(isinstance(instances, dict) and not instances, 'procd instance still registered or restarted')
+    record('respawn-barrier', {'phase': phase, 'instance_registered': False, 'exit': result.returncode})
+
+
+def stop_frozen_crash(vm, identity, record):
+    """Detach a frozen daemon before SIGKILL, so SIGTERM cannot clean its rules.
+
+    The exclusive action directory also inhibits the service's stopped-daemon
+    observer. No shipped controller is changed. Removing only instance1 keeps
+    the service available for the ordinary stop action and stale-rule cleanup.
+    """
+    lock = '/var/run/keenproxy/action.lock'
+    locked = vm.ssh('mkdir '+lock, check=False)
+    require(locked.returncode == 0, 'cannot acquire test crash action lock')
+    try:
+        kill_main(vm, identity, record, signal='STOP')
+        pid, start = identity['pid'], identity['starttime']
+        frozen = f'''read -r line < /proc/{pid}/stat || exit 92
+set -- ${{line##*) }}
+[ "$#" -ge 20 ] && [ "${{20}}" = {start} ] || exit 92
+[ "$1" = T ] || exit 1
+for task in /proc/{pid}/task/*/stat; do
+  read -r line < "$task" || exit 92
+  set -- ${{line##*) }}
+  [ "$#" -ge 20 ] || exit 92
+  [ "$1" = T ] || exit 1
+done
+'''
+        for _ in range(30):
+            state = vm.ssh(frozen, check=False)
+            require(state.returncode in (0, 1), 'frozen process observation failed')
+            if state.returncode == 0:
+                break
+            time.sleep(.1)
+        else:
+            raise RuntimeError('daemon did not stop for crash isolation')
+        deleted = vm.ssh('ubus call service delete \'{"name":"keenproxy","instance":"instance1"}\'', check=False)
+        record('detach', {'target': identity, 'exit': deleted.returncode,
+                          'stderr': deleted.stderr.decode(errors='replace')[:4096]})
+        require(deleted.returncode == 0, 'procd instance deletion failed')
+        detached(vm, record, 'before-second-kill')
+        require(vm.ssh(frozen, check=False).returncode == 0, 'detached daemon changed or executed queued SIGTERM')
+        require_residuals(snapshot(vm, record, 'detached-before-kill'))
+        kill_main(vm, identity, record, stopped=True)
+        wait_dead(vm, identity, record)
+        detached(vm, record, 'dead-before-stop')
+        require_residuals(snapshot(vm, record, 'dead-before-stop'))
+    finally:
+        require(vm.ssh('rmdir '+lock, check=False).returncode == 0, 'cannot release test crash action lock')
+    detached(vm, record, 'immediately-before-stop')
+    stopped = vm.ssh('/etc/init.d/keenproxy stop', check=False)
+    record('stop', {'exit': stopped.returncode, 'stdout': stopped.stdout.decode(errors='replace'),
+                    'stderr': stopped.stderr.decode(errors='replace')[:4096]})
+    require(stopped.returncode == 0, 'stop failed after confirmed daemon crash')
+    detached(vm, record, 'after-stop', allow_removed=True)
 
 
 def snapshot(vm, record, phase):
@@ -126,6 +221,16 @@ def snapshot(vm, record, phase):
     return data
 
 
+def require_residuals(data):
+    """Preparation and SIGKILL must leave actual interception for stop to remove."""
+    require(all(data[key]['exit'] == 0 for key in ('nft', 'rules', 'routes4', 'routes6')),
+            'residual rule/route observation failed')
+    require(all(name in data['nft']['stdout'] for name in ('KEENPROXY_TCP', 'KEENPROXY_UDP', 'KEENPROXY_DNS')) and
+            'lookup 120' in data['rules']['stdout'] and
+            all(re.search(r'\btable 120\b', data[key]['stdout']) for key in ('routes4', 'routes6')),
+            'preparation or crash already removed interception before stop')
+
+
 def run(vm, record=lambda *_: None):
     """A clean stop passes only after two independently confirmed daemon deaths."""
     initial = wait_ready(vm, record)
@@ -133,28 +238,9 @@ def run(vm, record=lambda *_: None):
     kill_main(vm, initial, record)
     wait_dead(vm, initial, record)
     restarted = wait_ready(vm, record, previous=initial)
-    snapshot(vm, record, 'before-second-kill')
-    kill_main(vm, restarted, record)
-    wait_dead(vm, restarted, record)
-    snapshot(vm, record, 'dead-before-stop')
-    # Do not let a respawn followed by graceful stop masquerade as crash cleanup.
-    stop_script = r'''
-ci_stop_pid=$(ubus call service list '{"name":"keenproxy"}' | jsonfilter -e '@.keenproxy.instances.instance1.pid')
-case "$ci_stop_pid" in
-  ''|*[!0-9]*) ;;
-  *) if read -r line < /proc/$ci_stop_pid/stat 2>/dev/null; then
-       set -- ${line##*) }
-       [ "$1" = Z ] || [ "$1" = X ] || exit 93
-     fi ;;
-esac
-/etc/init.d/keenproxy stop
-'''
-    stopped = vm.ssh(stop_script, check=False)
-    record('stop', {'exit': stopped.returncode,
-                    'stdout': stopped.stdout.decode(errors='replace'),
-                    'stderr': stopped.stderr.decode(errors='replace')[:4096]})
+    require_residuals(snapshot(vm, record, 'before-second-kill'))
+    stop_frozen_crash(vm, restarted, record)
     after = snapshot(vm, record, 'after-stop')
-    require(stopped.returncode == 0, 'stop failed after confirmed daemon crash')
     require(all(after[key]['exit'] == 0 for key in ('nft', 'rules', 'routes4', 'routes6')),
             'cleanup assertion input unavailable')
     require('KEENPROXY' not in after['nft']['stdout'] and
