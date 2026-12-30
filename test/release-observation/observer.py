@@ -1,0 +1,296 @@
+"""Bounded synthetic counters outside the measured Go programs and I/O contract.
+
+The sampler never consumes socket data. Existing sendall/recv calls stay intact.
+Only pattern-derived stream numbers, sizes, counters and guest timings survive.
+"""
+import array
+import fcntl
+import json
+import os
+from pathlib import Path
+import resource
+import socket
+import struct
+import subprocess
+import threading
+import time
+
+OUT = Path('/results/observer')
+LOCK = threading.Lock()
+ROWS = {}
+PROCESSES = {}
+STOP = threading.Event()
+THREAD = None
+ROLE = None
+FIRST_FAILURE = None
+NEXT_TCP_NS = 0
+LIMIT = 16 * 1024**2
+COUNTS = {'callback_calls': 0, 'callback_cpu_ns': 0, 'callback_wall_ns': 0,
+          'sampler_cpu_ns': 0, 'child_cpu_ns': 0, 'frames': 0, 'bytes': 0, 'cap': False, 'errors': []}
+FIELDS = {'rto_us': (8, 'I'), 'unacked': (24, 'I'), 'lost': (32, 'I'),
+          'retrans': (36, 'I'), 'snd_cwnd': (80, 'I'), 'total_retrans': (100, 'I'),
+          'bytes_acked': (120, 'Q'), 'bytes_received': (128, 'Q'),
+          'notsent': (144, 'I'), 'bytes_sent': (200, 'Q'), 'snd_wnd': (228, 'I')}
+
+
+def identify(data):
+    """Derive an existing stream ID from its first unchanged synthetic page."""
+    if len(data) < 16:
+        return None
+    stream = ((data[0] - 9) * 241) % 256
+    if stream >= 32:
+        return None
+    positions = set(range(min(16, len(data)))) | {len(data) - 1}
+    return stream if all(data[i] == (stream * 17 + i * 31 + 9) & 255 for i in positions) else None
+
+
+def tcp_info(sock):
+    """Linux TCP_INFO plus non-consuming queue ioctls, with length admission."""
+    began = time.monotonic_ns()
+    raw = sock.getsockopt(socket.IPPROTO_TCP, socket.TCP_INFO, 256)
+    result = {'state': raw[0], 'retransmits': raw[2], 'backoff': raw[4]}
+    for name, (offset, fmt) in FIELDS.items():
+        if offset + struct.calcsize(fmt) > len(raw):
+            raise RuntimeError('required TCP_INFO counter unavailable')
+        result[name] = struct.unpack_from('=' + fmt, raw, offset)[0]
+    for name, code in [('recv_q', 0x541B), ('send_q', 0x5411)]:
+        number = array.array('i', [0])
+        fcntl.ioctl(sock.fileno(), code, number, True)
+        result[name] = number[0]
+    result.update(sndbuf=sock.getsockopt(socket.SOL_SOCKET, socket.SO_SNDBUF),
+                  rcvbuf=sock.getsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF),
+                  snapshot_begin_ns=began, snapshot_end_ns=time.monotonic_ns())
+    return result
+
+
+def error(kind):
+    if len(COUNTS['errors']) < 16:
+        COUNTS['errors'].append(kind)
+
+
+def observe(kind, cid=None, sock=None, action=None, data=None, state=None, count=0, requested=0):
+    """Record operation boundaries while keeping payload and socket behavior unchanged."""
+    global FIRST_FAILURE
+    began, cpu = time.monotonic_ns(), time.thread_time_ns()
+    try:
+        with LOCK:
+            if kind == 'open':
+                if len(ROWS) >= 64:
+                    raise RuntimeError('connection capture bound')
+                cid = len(ROWS)
+                ROWS[cid] = {'cid': cid, 'socket': sock, 'tid': threading.get_native_id(),
+                             'stream': None, 'op': 0, 'pending': False, 'read_total': 0,
+                             'written_total': 0, 'closed': False,
+                             'local': list(sock.getsockname()), 'peer': list(sock.getpeername())}
+            if kind in ('client', 'client-write', 'client-blocked'):
+                cid = state['index']
+                if cid not in ROWS:
+                    ROWS[cid] = {'cid': cid, 'socket': sock, 'tid': threading.get_native_id(),
+                                 'stream': cid, 'op': 0, 'closed': False,
+                                 'local': list(sock.getsockname()), 'peer': list(sock.getpeername()),
+                                 'sent_total': 0, 'write_calls': 0, 'read_calls': 0,
+                                 'partial_writes': 0, 'blocked_writes': 0}
+                ROWS[cid].update(verified=state['verified'], last_iteration=state['last'],
+                                 observed_ns=time.monotonic_ns())
+                row = ROWS[cid]
+                if kind == 'client-write':
+                    row.update(sent_total=row['sent_total']+count, write_calls=row['write_calls']+1,
+                               partial_writes=row['partial_writes']+int(count < requested),
+                               last_write_ns=began, last_write_bytes=count, last_write_requested=requested)
+                elif kind == 'client-blocked':
+                    row['blocked_writes'] += 1
+                else:
+                    row.update(read_calls=row['read_calls']+1, last_read_bytes=count)
+                return cid
+            row = ROWS.get(cid)
+            if row is None:
+                return cid
+            now = time.monotonic_ns()
+            if kind == 'begin':
+                row.update(op=row['op']+1, action=action, pending=True, begin_ns=now,
+                           request_bytes=len(data) if data is not None else None)
+                if action == 'write':
+                    row['begin_tcp'] = tcp_info(row['socket'])
+            elif kind == 'end':
+                row.update(pending=False, end_ns=now)
+                if action == 'read':
+                    if row['read_total'] == 0 and data:
+                        row['stream'] = identify(data)
+                        row['pattern_matched'] = row['stream'] is not None
+                    row['read_total'] += len(data)
+                    row.update(last_read_bytes=len(data), partial_reads=row.get('partial_reads', 0)+int(len(data) < 65536))
+                elif action == 'write':
+                    row['written_total'] += len(data)
+            elif kind == 'timeout':
+                row.update(timeout_ns=now, timeout_action=action)
+                row['timeout_tcp'] = tcp_info(row['socket'])
+                if FIRST_FAILURE is None:
+                    FIRST_FAILURE = {'at_ns': now, 'type': 'echo-timeout', 'action': action,
+                                     'cid': cid, 'stream': row['stream'], 'tcp': row['timeout_tcp']}
+                if action == 'write':
+                    row['partial_write_accepted'] = accepted_write(row['begin_tcp'], row['timeout_tcp'])
+            elif kind == 'close':
+                row['final_tcp'] = tcp_info(row['socket'])
+                row.update(closed=True, close_ns=now)
+            return cid
+    except Exception as exc:
+        error(type(exc).__name__)
+        return cid
+    finally:
+        COUNTS['callback_calls'] += 1
+        COUNTS['callback_cpu_ns'] += time.thread_time_ns() - cpu
+        COUNTS['callback_wall_ns'] += time.monotonic_ns() - began
+
+
+def track(daemon, server):
+    PROCESSES.update(daemon=daemon, server=server)
+
+
+def accepted_write(before, after):
+    """ACKed plus still queued bytes locate a partial sendall without replacing it.
+
+    One handler is the sole writer. Socket queue bytes include unacked and
+    unsent bytes; adding cumulative ACKed bytes accounts for bytes consumed
+    concurrently by the peer. The unchanged sendall has no partial return.
+    """
+    return after['bytes_acked'] + after['send_q'] - before['bytes_acked'] - before['send_q']
+
+
+def namespace_tcp(pid):
+    """Read both proxy kernel boundaries, preserving tuples, queues, ACKs and windows."""
+    began = time.monotonic_ns()
+    before = resource.getrusage(resource.RUSAGE_CHILDREN)
+    try:
+        value = subprocess.run(['nsenter', '-t', str(pid), '-n', 'ss', '-tinmeH'],
+                               capture_output=True, text=True, timeout=.5)
+        if value.returncode or len(value.stdout.encode()) > 128*1024:
+            raise RuntimeError('namespace TCP capture unavailable or over cap')
+        return {'at_ns': began, 'finished_ns': time.monotonic_ns(), 'output': value.stdout}
+    finally:
+        after = resource.getrusage(resource.RUSAGE_CHILDREN)
+        COUNTS['child_cpu_ns'] += int(1e9*(after.ru_utime+after.ru_stime-before.ru_utime-before.ru_stime))
+
+
+def sched(pid, tid):
+    try:
+        return [int(x) for x in Path(f'/proc/{pid}/task/{tid}/schedstat').read_text().split()]
+    except (OSError, ValueError):
+        return None
+
+
+def resources():
+    global NEXT_TCP_NS
+    result = {'cgroup': {}, 'tasks': []}
+    capture_tcp = time.monotonic_ns() >= NEXT_TCP_NS
+    if capture_tcp:
+        NEXT_TCP_NS = time.monotonic_ns() + 200_000_000
+    for name in ['cpu.stat', 'cpu.pressure', 'memory.pressure', 'memory.events', 'cpu.max', 'cpuset.cpus.effective']:
+        try:
+            result['cgroup'][name] = Path('/sys/fs/cgroup', name).read_text()[:4096]
+        except OSError:
+            result['cgroup'][name] = None
+    for label, pid in list(PROCESSES.items()):
+        if capture_tcp:
+            result.setdefault('tcp', {})[label] = namespace_tcp(pid)
+        tasks = list(Path(f'/proc/{pid}/task').glob('[0-9]*'))
+        if len(tasks) > 64:
+            error('task capture bound')
+        for task in tasks[:64]:
+            result['tasks'].append({'role': label, 'tid': int(task.name), 'schedstat': sched(pid, task.name)})
+    return result
+
+
+def sample():
+    began = time.monotonic_ns()
+    with LOCK:
+        rows = [dict(row) for row in ROWS.values() if not row['closed']]
+    for row in rows:
+        sock = row.pop('socket')
+        try:
+            row['tcp'] = tcp_info(sock)
+            row['tcp_at_ns'] = time.monotonic_ns()
+            row['schedstat'] = sched(os.getpid(), row['tid'])
+            with LOCK:
+                current = ROWS[row['cid']]
+                keys = ['op', 'pending', 'observed_ns', 'closed']
+                row['stable'] = all(current.get(key) == row.get(key) for key in keys)
+        except (OSError, ValueError):
+            row['closed_during_sample'] = True
+        except RuntimeError:
+            error('TCP_INFO unavailable')
+    result = {'at_ns': began, 'wall_ns': time.time_ns(), 'rows': rows}
+    if ROLE == 'resources':
+        result.update(resources())
+    result['finished_ns'] = time.monotonic_ns()
+    return result
+
+
+def metadata():
+    with LOCK:
+        rows = [{k: v for k, v in row.items() if k != 'socket'} for row in ROWS.values()]
+    target = OUT / (ROLE + '-summary.json')
+    tmp = target.with_suffix('.tmp')
+    tmp.write_text(json.dumps(dict(COUNTS, role=ROLE, connections=rows, first_failure=FIRST_FAILURE)))
+    tmp.replace(target)
+
+
+def sampling_loop():
+    with (OUT / (ROLE + '.jsonl')).open('w', buffering=65536) as out:
+        while not STOP.is_set():
+            cpu = time.thread_time_ns()
+            try:
+                row = sample()
+                encoded = json.dumps(row, separators=(',', ':')) + '\n'
+                if COUNTS['bytes'] + len(encoded) > LIMIT:
+                    COUNTS['cap'] = True
+                    break
+                out.write(encoded)
+                COUNTS['bytes'] += len(encoded)
+                COUNTS['frames'] += 1
+                if COUNTS['frames'] % 5 == 0:
+                    out.flush()
+                    metadata()
+            except Exception as exc:
+                error(type(exc).__name__)
+            COUNTS['sampler_cpu_ns'] += time.thread_time_ns() - cpu
+            STOP.wait(.1)
+    metadata()
+
+
+def start(role):
+    global THREAD, ROLE
+    ROLE = role
+    OUT.mkdir(exist_ok=True, parents=True)
+    THREAD = threading.Thread(target=sampling_loop, name='ci-observer', daemon=True)
+    THREAD.start()
+
+
+def checkpoint(name):
+    """Preserve first failure and final live state before fixture shutdown."""
+    cpu = time.thread_time_ns()
+    try:
+        value = sample()
+        encoded = json.dumps(value)
+        if len(encoded.encode()) > 2*1024**2:
+            raise RuntimeError('checkpoint cap reached')
+        (OUT/(ROLE+'-'+name+'.json')).write_text(encoded)
+    except Exception as exc:
+        error('checkpoint '+type(exc).__name__)
+    finally:
+        COUNTS['callback_cpu_ns'] += time.thread_time_ns()-cpu
+
+
+def failure(exc):
+    global FIRST_FAILURE
+    if FIRST_FAILURE is None:
+        FIRST_FAILURE = {'at_ns': time.monotonic_ns(), 'error': str(exc)[:1000], 'type': type(exc).__name__}
+        checkpoint('first-failure')
+
+
+def finish():
+    STOP.set()
+    if THREAD is not None:
+        THREAD.join(3)
+    if ROLE is not None:
+        checkpoint('final')
+        metadata()
