@@ -156,9 +156,21 @@ def summarize(output, evidence, status, elapsed):
     cpu = accounting['exclusive_cpu_seconds']
     echo = summaries['echo']['connections']
     mapped = [x['stream'] for x in echo if x.get('pattern_matched')]
+    daemon_tuples = set()
+    server_tuples = set()
+    for frame in frames:
+        for boundary, target in [('daemon',daemon_tuples),('server',server_tuples)]:
+            for line in frame.get('tcp',{}).get(boundary,{}).get('output','').splitlines():
+                target.update(line.split()[3:5])
+    tuple_coverage = (all(':'.join(map(str,row['local'])) in daemon_tuples
+                          for row in summaries['client']['connections']) and
+                      all(':'.join(map(str,row['peer'])) in server_tuples for row in echo))
+    persistent = any('sockets' in value for frame in frames for value in frame.get('tcp',{}).values())
     quality = (len(mapped) == 32 and set(mapped) == set(range(32)) and
+               len(summaries['client']['connections']) == 32 and
                not any(x['cap'] or x['errors'] for x in summaries.values()) and
                accounting['complete'] and accounting['exclusive_fraction_two_cores'] <= .05 and
+               persistent and tuple_coverage and
                all(v is not None for frame in frames for v in frame['cgroup'].values()) and
                any(frame['tasks'] for frame in frames) and
                all(task['schedstat'] is not None for frame in frames for task in frame['tasks']) and
@@ -172,6 +184,7 @@ def summarize(output, evidence, status, elapsed):
          'legacy_observer_cpu_seconds': accounting['legacy_cpu_seconds'],
          'legacy_observer_cpu_fraction_two_cores': accounting['legacy_fraction_two_cores'],
          'observer_quality': quality, 'mapped_echo_streams': sorted(mapped), 'workload_runs': 1,
+         'namespace_tuple_coverage': tuple_coverage, 'persistent_namespace_collectors': persistent,
          'clock': 'same Linux guest monotonic; wall pairs are audit only',
          'kernel': subprocess.check_output(['uname', '-a'], text=True).strip(),
          'overhead_limit': .05, 'causal_no_observer_overhead_comparison': False,
@@ -193,6 +206,7 @@ def main():
         (fixture/name).write_text(observed_fixture((fixture/name).read_text(), name))
     shutil.copyfile(Path(__file__).with_name('observer.py'), fixture/'ci_observer.py')
     shutil.copyfile(Path(__file__).with_name('observer_cpu.py'), fixture/'observer_cpu.py')
+    shutil.copyfile(Path(__file__).with_name('namespace_collector.py'), fixture/'namespace_collector.py')
     save(evidence/'plan.json', {'source': SOURCE, 'streams': 32, 'mtu': 1280, 's4': 12,
          'phase_seconds': [5, 30, 20], 'fresh_seconds': 2, 'go_limit_mib': 320,
          'rss_ceiling_mib': 384, 'cpu_quota': 2, 'cpuset': '0-1', 'memory_gib': 2,

@@ -1,0 +1,125 @@
+"""CI-only contracts for persistent kernel collection and complete PID usage."""
+import base64
+import socket
+import struct
+import os
+import signal
+import unittest
+
+from namespace_collector import Collector, decode, decode_record
+from observer_cpu import Accounting
+
+
+class NamespaceContracts(unittest.TestCase):
+    def test_32_tuples_queues_ack_windows_memory_and_same_pid_without_payload_read(self):
+        ledger = Accounting()
+        peers, senders = [], []
+        with socket.socket() as listener:
+            listener.bind(('127.0.0.1',0))
+            listener.listen(32)
+            try:
+                for _ in range(32):
+                    sender = socket.create_connection(listener.getsockname(),timeout=2)
+                    peer,_ = listener.accept()
+                    peer.settimeout(2)
+                    senders.append(sender); peers.append(peer)
+                    sender.sendall(b'non-consuming-metric')
+                collector = Collector(ledger)
+                try:
+                    first, second = collector.capture(), collector.capture()
+                    self.assertEqual(first['observer_child_pid'],second['observer_child_pid'])
+                    self.assertEqual(second['sequence'], first['sequence']+2)
+                    for peer in peers:
+                        row = next(r for r in map(decode_record,second['sockets']) if r['local']==list(peer.getsockname()) and r['peer']==list(peer.getpeername()))
+                        raw = base64.b64decode(row['raw_inet_diag_base64'])
+                        self.assertEqual(decode(raw),row)
+                        self.assertGreater(row['recv_q'],0)
+                        self.assertGreater(row['inode'],0)
+                        self.assertGreaterEqual(len(row['skmem']),9)
+                        self.assertIn('snd_wnd',row['tcp'])
+                        self.assertIn('bytes_acked',row['tcp'])
+                        # Same TCP_INFO ABI as getsockopt; cumulative receive
+                        # count stays stable because this test sends once.
+                        info = peer.getsockopt(socket.IPPROTO_TCP,socket.TCP_INFO,256)
+                        self.assertEqual(row['tcp']['bytes_received'],struct.unpack_from('=Q',info,128)[0])
+                        self.assertEqual(peer.recv(64),b'non-consuming-metric')
+                finally:
+                    collector.close()
+                ledger.close()
+                receipt = ledger.snapshot()
+                self.assertTrue(receipt['complete'])
+                self.assertEqual(receipt['started_children'],1)
+                self.assertEqual(len(receipt['children']),1)
+                self.assertEqual(receipt['children'][0]['pid'],first['observer_child_pid'])
+                self.assertGreater(receipt['child_cpu_ns'],0)
+            finally:
+                for sock in peers+senders:
+                    sock.close()
+
+    def test_ipv6_tuple_and_cookie(self):
+        with socket.socket(socket.AF_INET6) as listener:
+            listener.bind(('::1',0)); listener.listen(1)
+            with socket.create_connection(listener.getsockname()[:2],timeout=2) as sender:
+                peer,_=listener.accept()
+                with peer:
+                    ledger=Accounting(); collector=Collector(ledger)
+                    try:
+                        capture=collector.capture()
+                        row=next(r for r in map(decode_record,capture['sockets']) if r['local']==list(peer.getsockname()[:2]) and r['peer']==list(peer.getpeername()[:2]))
+                        self.assertEqual(len(row['cookie']),2)
+                    finally:
+                        collector.close()
+
+    def test_short_and_truncated_attributes_are_rejected(self):
+        for raw in [b'', bytes(71)]:
+            with self.assertRaises(RuntimeError): decode(raw)
+        base=bytearray(72); base[0]=socket.AF_INET; base[1]=1
+        with self.assertRaises(RuntimeError): decode(bytes(base))
+        with self.assertRaises(RuntimeError): decode(bytes(base)+struct.pack('=HH',1000,2))
+
+    def test_kernel_units_endianness_and_unknown_raw_extensions(self):
+        base=bytearray(72); base[0]=socket.AF_INET; base[1]=1; base[2]=4; base[3]=2
+        struct.pack_into('!HH',base,4,1234,5678)
+        base[8:12]=socket.inet_pton(socket.AF_INET,'127.0.0.1')
+        base[24:28]=socket.inet_pton(socket.AF_INET,'127.0.0.2')
+        struct.pack_into('=2I',base,44,10,11)
+        struct.pack_into('=5I',base,52,700,800,900,1000,1100)
+        info=bytearray(232); struct.pack_into('=Q',info,120,2**40+12); struct.pack_into('=I',info,228,1300)
+        body=bytes(base)+struct.pack('=HH',236,2)+info+struct.pack('=HH9I',40,7,*range(9))+struct.pack('=HHI',8,99,123)
+        row=decode(body)
+        self.assertEqual(row['local'],['127.0.0.1',1234])
+        self.assertEqual(row['peer'],['127.0.0.2',5678])
+        self.assertEqual((row['expires_ms'],row['recv_q'],row['send_q']),(700,800,900))
+        self.assertEqual(row['tcp']['bytes_acked'],2**40+12)
+        self.assertEqual(row['tcp']['snd_wnd'],1300)
+        self.assertEqual(row['skmem'],list(range(9)))
+        self.assertEqual(base64.b64decode(row['raw_inet_diag_base64']),body)
+
+    def test_capture_and_stop_timeout_preserve_killed_child_usage(self):
+        ledger=Accounting(); collector=Collector(ledger)
+        os.kill(collector.process.pid,signal.SIGSTOP)
+        try:
+            with self.assertRaisesRegex(RuntimeError,'timeout'): collector.capture()
+        finally:
+            with self.assertRaisesRegex(RuntimeError,'stop timeout'): collector.close()
+        ledger.close()
+        self.assertFalse(ledger.snapshot()['complete'])
+        self.assertEqual(len(ledger.snapshot()['children']),1)
+
+    def test_early_exit_cannot_be_reused_as_success_and_is_reaped(self):
+        ledger=Accounting(); collector=Collector(ledger)
+        collector.process.kill()
+        try:
+            with self.assertRaises((RuntimeError,BrokenPipeError)):
+                collector.capture()
+        finally:
+            with self.assertRaises(RuntimeError): collector.close()
+        ledger.close()
+        self.assertFalse(ledger.snapshot()['complete'])
+        self.assertEqual(len(ledger.snapshot()['children']),1)
+
+    def test_compressed_record_cap_and_corruption_are_rejected(self):
+        import zlib
+        for value in ['!',base64.b64encode(zlib.compress(bytes(9000))).decode()]:
+            with self.assertRaises((RuntimeError,ValueError)):
+                decode_record(value)

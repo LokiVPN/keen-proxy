@@ -1,0 +1,189 @@
+"""Persistent, read-only Linux inet_diag collector and bounded pipe client.
+
+ABI reference: Linux include/uapi/linux/inet_diag.h. Raw kernel records are
+retained beside decoded values; this collector never touches TCP payload.
+"""
+import base64
+import json
+import os
+from pathlib import Path
+import select
+import socket
+import struct
+import subprocess
+import sys
+import threading
+import time
+import zlib
+
+CAP = 128 * 1024
+FIELDS = {'rto_us': (8, 'I'), 'unacked': (24, 'I'), 'lost': (32, 'I'),
+          'retrans': (36, 'I'), 'snd_cwnd': (80, 'I'), 'total_retrans': (100, 'I'),
+          'bytes_acked': (120, 'Q'), 'bytes_received': (128, 'Q'),
+          'notsent': (144, 'I'), 'bytes_sent': (200, 'Q'), 'snd_wnd': (228, 'I')}
+
+
+def decode(body):
+    """Decode network-order tuples and native-endian Linux counters."""
+    if len(body) < 72:
+        raise RuntimeError('short inet_diag message')
+    family, state, timer, retrans = body[:4]
+    if family not in (socket.AF_INET, socket.AF_INET6):
+        raise RuntimeError('unexpected socket family')
+    size = 4 if family == socket.AF_INET else 16
+    local = [socket.inet_ntop(family, body[8:8+size]), struct.unpack_from('!H', body, 4)[0]]
+    peer = [socket.inet_ntop(family, body[24:24+size]), struct.unpack_from('!H', body, 6)[0]]
+    expires, recv_q, send_q, uid, inode = struct.unpack_from('=5I', body, 52)
+    attrs, offset = {}, 72
+    while offset < len(body):
+        if offset+4 > len(body):
+            raise RuntimeError('truncated inet_diag attribute')
+        length, kind = struct.unpack_from('=HH', body, offset)
+        if length < 4 or offset+length > len(body):
+            raise RuntimeError('invalid inet_diag attribute')
+        attrs[kind & 0x3fff] = body[offset+4:offset+length]
+        offset += (length+3) & ~3
+    info = attrs.get(2, b'')
+    tcp = {}
+    if state == 1 and (len(info) < 232 or len(attrs.get(7, b'')) < 36):
+        raise RuntimeError('required established TCP information unavailable')
+    for name, (position, fmt) in FIELDS.items():
+        if len(info) >= position+struct.calcsize(fmt):
+            tcp[name] = struct.unpack_from('='+fmt, info, position)[0]
+    return {'local': local, 'peer': peer, 'state': state, 'timer': timer,
+            'retransmits': retrans, 'expires_ms': expires, 'recv_q': recv_q, 'send_q': send_q,
+            'uid': uid, 'inode': inode, 'cookie': list(struct.unpack_from('=2I', body, 44)),
+            'tcp': tcp, 'skmem': list(struct.unpack('='+str(len(attrs.get(7,b''))//4)+'I', attrs.get(7,b''))),
+            'raw_inet_diag_base64': base64.b64encode(body).decode()}
+
+
+def dump(netlink, sequence):
+    """Request both address families, rejecting interrupted/truncated dumps."""
+    rows = []
+    for family in (socket.AF_INET, socket.AF_INET6):
+        sequence += 1
+        request = struct.pack('=BBBBI', family, socket.IPPROTO_TCP, 67, 0, 0xfff & ~(1 << 10)) + bytes(48)
+        netlink.send(struct.pack('=IHHII', 16+len(request), 20, 0x301, sequence, 0)+request)
+        done = False
+        while not done:
+            packet, _, flags, _ = netlink.recvmsg(CAP)
+            if flags & socket.MSG_TRUNC:
+                raise RuntimeError('truncated netlink datagram')
+            offset = 0
+            while offset < len(packet):
+                if offset+16 > len(packet):
+                    raise RuntimeError('short netlink header')
+                length, kind, nlflags, seq, _ = struct.unpack_from('=IHHII', packet, offset)
+                if length < 16 or offset+length > len(packet) or seq != sequence or nlflags & 0x10:
+                    raise RuntimeError('incomplete or interrupted netlink dump')
+                body = packet[offset+16:offset+length]
+                if kind == 3:
+                    if len(body) >= 4 and struct.unpack_from('=i', body)[0]:
+                        raise RuntimeError('netlink dump failed')
+                    done = True
+                elif kind == 20:
+                    decode(body)  # Reject missing ABI fields before exporting a complete dump.
+                    rows.append(base64.b64encode(zlib.compress(body,1)).decode())
+                    if len(rows) > 128:
+                        raise RuntimeError('socket capture bound')
+                else:
+                    raise RuntimeError('unexpected netlink response')
+                offset += (length+3) & ~3
+    return rows, sequence
+
+
+def decode_record(record):
+    """Lossless bounded raw record, avoiding duplicated decoded JSON per frame."""
+    decoder = zlib.decompressobj()
+    raw = decoder.decompress(base64.b64decode(record,validate=True),8193)
+    if len(raw)>8192 or not decoder.eof or decoder.unused_data:
+        raise RuntimeError('invalid compressed inet_diag record')
+    return decode(raw)
+
+
+def serve():
+    """One namespace entry and netlink socket for the collector's full life."""
+    with socket.socket(socket.AF_NETLINK, socket.SOCK_RAW, 4) as netlink:
+        netlink.bind((0, 0))
+        netlink.connect((0, 0))
+        netlink.settimeout(.5)
+        sequence = 0
+        for command in sys.stdin.buffer:
+            if command != b'capture\n':
+                raise RuntimeError('invalid collector request')
+            began = time.monotonic_ns()
+            rows, sequence = dump(netlink, sequence)
+            result = {'at_ns': began, 'finished_ns': time.monotonic_ns(), 'sockets': rows,
+                      'socket_encoding': 'zlib+base64 inet_diag_msg',
+                      'namespace_inode': os.stat('/proc/self/ns/net').st_ino, 'sequence': sequence}
+            encoded = json.dumps(result, separators=(',', ':')).encode()
+            if len(encoded) > CAP:
+                raise RuntimeError('namespace capture cap')
+            sys.stdout.buffer.write(struct.pack('=I',len(encoded))+encoded)
+            sys.stdout.buffer.flush()
+
+
+class Collector:
+    """Serialize bounded requests; the CPU ledger alone owns child reaping."""
+    def __init__(self, ledger, pid=None):
+        args = [sys.executable, '-B', str(Path(__file__).resolve())]
+        if pid is not None:
+            args = ['nsenter', '-t', str(pid), '-n', *args]
+        self.ledger, self.lock = ledger, threading.Lock()
+        self.namespace_inode = os.stat('/proc/self/ns/net' if pid is None else f'/proc/{pid}/ns/net').st_ino
+        self.process = ledger.spawn(args, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                                    stderr=subprocess.DEVNULL, bufsize=0)
+        self.sequence = 0
+        self.captures = 0
+
+    def read(self, count, deadline):
+        value = bytearray()
+        while len(value) < count:
+            remaining = deadline-time.monotonic()
+            if remaining <= 0 or not select.select([self.process.stdout],[],[],remaining)[0]:
+                raise RuntimeError('namespace capture timeout')
+            part = os.read(self.process.stdout.fileno(), count-len(value))
+            if not part:
+                raise RuntimeError('namespace collector exited')
+            value.extend(part)
+        return bytes(value)
+
+    def capture(self):
+        with self.lock:
+            began = time.monotonic_ns()
+            deadline = time.monotonic()+.5
+            self.process.stdin.write(b'capture\n')
+            length, = struct.unpack('=I', self.read(4,deadline))
+            if length > CAP:
+                raise RuntimeError('namespace capture cap')
+            value = json.loads(self.read(length,deadline))
+            if (value['sequence'] != self.sequence+2 or value['namespace_inode'] != self.namespace_inode or
+                    not began <= value['at_ns'] <= value['finished_ns'] <= time.monotonic_ns()):
+                raise RuntimeError('stale or incomplete namespace capture')
+            self.sequence = value['sequence']
+            self.captures += 1
+            value.update(observer_child_pid=self.process.pid, request_at_ns=began)
+            return value
+
+    def close(self):
+        with self.lock:
+            try:
+                self.process.stdin.close()
+            except BrokenPipeError:
+                pass
+            try:
+                status = self.process.wait(timeout=.5)
+            except subprocess.TimeoutExpired:
+                self.process.kill()
+                self.process.wait()
+                self.ledger.errors.append('namespace collector stop timeout')
+                raise RuntimeError('namespace collector stop timeout')
+            finally:
+                self.process.stdout.close()
+            if status:
+                self.ledger.errors.append('namespace collector failed')
+                raise RuntimeError('namespace collector failed')
+
+
+if __name__ == '__main__':
+    serve()

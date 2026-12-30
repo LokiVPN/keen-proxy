@@ -17,6 +17,7 @@ import struct
 import threading
 
 from observer_cpu import Accounting
+from namespace_collector import Collector, decode_record
 
 CPU = Accounting()
 
@@ -24,6 +25,7 @@ OUT = Path('/results/observer')
 LOCK = threading.Lock()
 ROWS = {}
 PROCESSES = {}
+COLLECTORS = {}
 STOP = threading.Event()
 THREAD = None
 ROLE = None
@@ -169,11 +171,19 @@ def namespace_tcp(pid):
     began = time.monotonic_ns()
     before = resource.getrusage(resource.RUSAGE_CHILDREN)
     try:
-        value = CPU.run(['nsenter', '-t', str(pid), '-n', 'ss', '-tinmeH'], timeout=.5)
-        if value.returncode or len(value.stdout.encode()) > 128*1024:
-            raise RuntimeError('namespace TCP capture unavailable or over cap')
-        return {'at_ns': began, 'finished_ns': time.monotonic_ns(), 'output': value.stdout,
-                'observer_child_pid': value.observer_child_pid}
+        if pid not in COLLECTORS:
+            COLLECTORS[pid] = Collector(CPU, pid)
+        value = COLLECTORS[pid].capture()
+        # Keep tuple-oriented text for earlier offline readers; structured
+        # records retain all timers, memory, TCP_INFO and raw kernel attributes.
+        value['output'] = '\n'.join(
+            f"{row['state']} {row['recv_q']} {row['send_q']} "
+            f"{row['local'][0]}:{row['local'][1]} {row['peer'][0]}:{row['peer'][1]} "
+            f"bytes_acked:{row['tcp'].get('bytes_acked',0)} snd_wnd:{row['tcp'].get('snd_wnd',0)}"
+            for row in map(decode_record,value['sockets']))
+        value['dump_finished_ns'] = value['finished_ns']
+        value['finished_ns'] = time.monotonic_ns()
+        return value
     finally:
         after = resource.getrusage(resource.RUSAGE_CHILDREN)
         COUNTS['child_cpu_ns'] += int(1e9*(after.ru_utime+after.ru_stime-before.ru_utime-before.ru_stime))
@@ -313,6 +323,14 @@ def finish():
         # Charge checkpoint and final serialization work before the terminal
         # CPU receipt. Its counter-read instant is the accounting boundary.
         metadata()
+        before = resource.getrusage(resource.RUSAGE_CHILDREN)
+        for collector in COLLECTORS.values():
+            try:
+                collector.close()
+            except Exception as exc:
+                error('collector stop '+type(exc).__name__)
+        after = resource.getrusage(resource.RUSAGE_CHILDREN)
+        COUNTS['child_cpu_ns'] += round(1e9*(after.ru_utime+after.ru_stime-before.ru_utime-before.ru_stime))
         CPU.close()
         metadata()
 

@@ -84,8 +84,8 @@ class Accounting:
                 self.errors.append('observer child usage missing at final receipt')
             self.final = True
 
-    def run(self, args, timeout):
-        """Own communicate/wait/kill; no global wait or unrelated-child counters."""
+    def spawn(self, args, **kwargs):
+        """Own a process from creation through its final wait4, including polling."""
         ledger = self
 
         class OwnedProcess(subprocess.Popen):
@@ -124,9 +124,14 @@ class Accounting:
                 return pid, status
 
         began = time.monotonic_ns()
-        with OwnedProcess(args, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True) as process:
-            with self.lock:
-                self.started_children += 1
+        process = OwnedProcess(args, **kwargs)
+        with self.lock:
+            self.started_children += 1
+        return process
+
+    def run(self, args, timeout):
+        """Own communicate/wait/kill; no global wait or unrelated-child counters."""
+        with self.spawn(args, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True) as process:
             try:
                 stdout, stderr = process.communicate(timeout=timeout)
             except BaseException:

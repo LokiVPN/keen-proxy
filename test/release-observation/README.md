@@ -2,9 +2,9 @@
 
 This branch adds a single GitHub-hosted synthetic observation of master
 `de56664399e030650afabb9a75e995e790bf5459`, following failed run 52585514264.
-The original branch-creation observation was run 52703019848. One separately
-authorized follow-up measures exclusive observer CPU. Only an ordinary push
-whose previous head is `52ecd1542c6a6cc2e3627a122b4a9ca10f0cbb69` can start
+The original observations were runs 52703019848 and 52707092399. The next
+authorized experiment reuses persistent namespace collectors. Only an ordinary push
+whose previous head is `08f193131e6d3945ea7d34ebdefd6dd43a811a53` can start
 it. The new head must be a direct child of that commit. Later pushes, forced
 pushes, dispatch and repeated attempts cannot start another workload.
 Attempt 1 and the exact fork are required.
@@ -18,7 +18,7 @@ timeouts, original 5/30/20-second phases and acceptance thresholds.
 Stream IDs come from unchanged synthetic payload patterns and are linked to
 both socket tuples. Operation counters and monotonic timestamps identify
 pending echo reads/writes; client partial send/receive counters, TCP_INFO,
-queue ioctls and namespace ss snapshots never consume data. A timeout snapshot
+queue ioctls and namespace inet_diag snapshots never consume data. A timeout snapshot
 is taken before handler closure. Original client-final remains separate from
 sampler checkpoints. Partial sendall acceptance is an inferred counter delta,
 not a partial return value: TCP_INFO and queue ioctl reads are not atomic.
@@ -39,7 +39,22 @@ and final checkpoints are included. The terminal counter read bounds the
 measurement; serialization of that terminal receipt follows the read.
 Popen retains the sole wait owner, including timeout/kill cleanup; waited
 descendant CPU is included in its parent's receipt without adding it twice.
-The fixed namespace command executes nsenter/ss, with no workload children.
+Each namespace command executes nsenter/Python once, with no workload children.
+Its persistent netlink socket requests both IPv4 and IPv6 TCP dumps at the
+same scheduled instants. Complete multipart responses, sequence numbers,
+namespace identity, kernel ABI lengths and capture bounds are checked.
+Interrupted dumps, missing established TCP_INFO/skmem, timeout, EOF or a
+nonzero collector exit fail quality. Each collector closes and is reaped
+before the final CPU receipt, so wait4 includes startup, all samples, pipe
+serialization, shutdown and every collector thread through process exit.
+
+The `sockets` array retains lossless zlib+base64 inet_diag_msg records, with
+encoding identified per capture. `namespace_collector.decode_record` decodes
+tuples, cookie/inode, timer expiry in milliseconds, byte queues, memory
+counters and TCP_INFO fields. Raw attributes retain additional kernel fields.
+The compact `output` text supports tuple/ACK/window lookups; it is not the
+complete ss text format. Admission also requires all 32 LAN and WAN tuples
+to have namespace evidence. Per-file and per-capture caps remain unchanged.
 
 Per-role summaries retain thread IDs/categories and child PID, parent PID,
 start/reap brackets, exit status, user/system CPU and completeness. Missing
@@ -48,6 +63,13 @@ receipts, unsettled observer threads or inconsistent totals fail admission.
 over the unchanged two-core resource span. Legacy callback/sampler/shared
 RUSAGE_CHILDREN counters remain comparison evidence only: their child bucket
 may include client/curl CPU and does not decide the corrected quality gate.
+For persistent children this legacy bucket receives the shared child delta
+at collector stop, alongside deltas around captures. Its timing convention
+changes because a live child has no reaped CPU yet; exclusive per-PID wait4
+remains the scoring method. Both raw components and the same two-core/span
+denominator are retained. Parent receipt serialization after its final
+counter read remains outside that explicitly bounded parent measurement;
+the collector processes themselves are measured through actual exit.
 The old failed quality verdict is unchanged. Socket and namespace target
 periods remain 0.1 and 0.2 seconds; limits, timeouts and all mappings remain
 unchanged. Corrected accounting does not promise a lower cost or a pass.

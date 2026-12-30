@@ -64,6 +64,9 @@ class ObservationContracts(unittest.TestCase):
             (bank/'client-final.json').write_text(json.dumps({'sampler_checkpoint': True}))
             frame = {'at_ns': 0, 'finished_ns': 1_000_000_000, 'cgroup': {'cpu.stat': 'present'},
                      'tcp': {'daemon': {}, 'server': {}}, 'tasks': [{'schedstat': [1, 0, 1]}]}
+            frame['tcp'] = {role: {'sockets': [], 'output': '\n'.join(
+                f'1 0 0 127.0.0.1:7901 127.0.0.1:{10000+n}' for n in range(32))}
+                for role in ['daemon','server']}
             for role in ['echo', 'client', 'resources']:
                 summary = {'callback_cpu_ns': 0, 'sampler_cpu_ns': 0, 'child_cpu_ns': 0,
                            'cap': False, 'errors': [], 'connections': [],
@@ -71,7 +74,10 @@ class ObservationContracts(unittest.TestCase):
                                'self_cpu_ns': 0, 'child_cpu_ns': 0, 'started_children': 0, 'children': [],
                                'threads': [{'tid': 1, 'cpu_ns': 0, 'categories': {'sampler': 0}}]}}
                 if role == 'echo':
-                    summary['connections'] = [{'stream': n, 'pattern_matched': True} for n in range(32)]
+                    summary['connections'] = [{'stream': n, 'pattern_matched': True,
+                        'peer': ['127.0.0.1',10000+n]} for n in range(32)]
+                if role == 'client':
+                    summary['connections'] = [{'stream': n, 'local': ['127.0.0.1',10000+n]} for n in range(32)]
                 (bank/(role+'-summary.json')).write_text(json.dumps(summary))
                 (bank/(role+'.jsonl')).write_text((json.dumps(frame)+'\n')*2)
             self.assertTrue(summarize(root, evidence, 0, 1))
