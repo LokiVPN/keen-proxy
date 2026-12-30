@@ -17,6 +17,10 @@ import time
 import zlib
 
 CAP = 128 * 1024
+# Match the original ss -tinmeH default SS_CONN filter. In particular, API
+# polling TIME_WAIT buckets were never part of that capture contract.
+# Reference: iproute2 misc/ss.c, SS_CONN and default_dbs[TCP_DB].
+SS_DEFAULT_STATES = 0xfff & ~sum(1 << state for state in (3, 6, 7, 10))
 FIELDS = {'rto_us': (8, 'I'), 'unacked': (24, 'I'), 'lost': (32, 'I'),
           'retrans': (36, 'I'), 'snd_cwnd': (80, 'I'), 'total_retrans': (100, 'I'),
           'bytes_acked': (120, 'Q'), 'bytes_received': (128, 'Q'),
@@ -71,7 +75,7 @@ def dump(netlink, sequence):
     rows, output = [], []
     for family in (socket.AF_INET, socket.AF_INET6):
         sequence += 1
-        request = struct.pack('=BBBBI', family, socket.IPPROTO_TCP, 67, 0, 0xfff & ~(1 << 10)) + bytes(48)
+        request = struct.pack('=BBBBI', family, socket.IPPROTO_TCP, 67, 0, SS_DEFAULT_STATES) + bytes(48)
         netlink.send(struct.pack('=IHHII', 16+len(request), 20, 0x301, sequence, 0)+request)
         done = False
         while not done:

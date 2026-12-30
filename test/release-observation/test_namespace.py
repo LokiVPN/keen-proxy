@@ -4,6 +4,7 @@ import socket
 import struct
 import os
 import signal
+import subprocess
 import unittest
 
 from namespace_collector import Collector, decode, decode_record, summary_line
@@ -11,6 +12,34 @@ from observer_cpu import Accounting
 
 
 class NamespaceContracts(unittest.TestCase):
+    def test_matches_original_ss_default_for_closed_time_wait_socket(self):
+        with socket.socket() as listener:
+            listener.bind(('127.0.0.1',0)); listener.listen(1)
+            sender=socket.create_connection(listener.getsockname(),timeout=2)
+            peer,_=listener.accept(); peer.settimeout(2)
+            local,remote=list(sender.getsockname()),list(sender.getpeername())
+            try:
+                sender.shutdown(socket.SHUT_WR)
+                self.assertEqual(peer.recv(1),b'')
+                peer.close()
+                self.assertEqual(sender.recv(1),b'')
+            finally:
+                peer.close(); sender.close()
+            # Prove the fixture created a real TIME_WAIT bucket, and compare
+            # with the exact original command rather than a copied mask.
+            all_closed=subprocess.check_output(['ss','-tanH','state','time-wait'],text=True)
+            needle=f'{local[0]}:{local[1]}'
+            self.assertIn(needle,all_closed)
+            original=subprocess.check_output(['ss','-tinmeH'],text=True)
+            self.assertNotIn(needle,original)
+            ledger=Accounting(); collector=Collector(ledger)
+            try:
+                captured=[decode_record(r) for r in collector.capture()['sockets']]
+                self.assertFalse(any(r['local']==local and r['peer']==remote for r in captured))
+                self.assertFalse(any(r['state']==6 for r in captured))
+            finally:
+                collector.close()
+
     def test_32_tuples_queues_ack_windows_memory_and_same_pid_without_payload_read(self):
         ledger = Accounting()
         peers, senders = [], []
