@@ -66,7 +66,10 @@ class ObservationContracts(unittest.TestCase):
                      'tcp': {'daemon': {}, 'server': {}}, 'tasks': [{'schedstat': [1, 0, 1]}]}
             for role in ['echo', 'client', 'resources']:
                 summary = {'callback_cpu_ns': 0, 'sampler_cpu_ns': 0, 'child_cpu_ns': 0,
-                           'cap': False, 'errors': [], 'connections': []}
+                           'cap': False, 'errors': [], 'connections': [],
+                           'exclusive_cpu': {'complete': True, 'errors': [], 'process_id': 1, 'at_ns': 1,
+                               'self_cpu_ns': 0, 'child_cpu_ns': 0, 'started_children': 0, 'children': [],
+                               'threads': [{'tid': 1, 'cpu_ns': 0, 'categories': {'sampler': 0}}]}}
                 if role == 'echo':
                     summary['connections'] = [{'stream': n, 'pattern_matched': True} for n in range(32)]
                 (bank/(role+'-summary.json')).write_text(json.dumps(summary))
@@ -74,6 +77,15 @@ class ObservationContracts(unittest.TestCase):
             self.assertTrue(summarize(root, evidence, 0, 1))
             self.assertEqual(json.loads((evidence/'client-final.json').read_text()), {'original_publication': True})
             self.assertEqual(json.loads((evidence/'checkpoint-client-final.json').read_text()), {'sampler_checkpoint': True})
+            summary_path = bank/'client-summary.json'
+            summary = json.loads(summary_path.read_text())
+            del summary['exclusive_cpu']
+            summary_path.write_text(json.dumps(summary))
+            self.assertFalse(summarize(root, evidence, 0, 1))
+            observation = json.loads((evidence/'observation.json').read_text())
+            self.assertTrue(observation['original_success'])
+            self.assertIsNone(observation['observer_cpu_fraction_two_cores'])
+            self.assertFalse(observation['observer_cpu_accounting_complete'])
 
     def test_patch_preserves_original_fixture_logic(self):
         for name in ['scenario.py', 'stress.py']:

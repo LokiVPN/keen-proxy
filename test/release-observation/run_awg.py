@@ -72,6 +72,52 @@ def observed_fixture(source, name):
     return source
 
 
+def receipt_cpu(receipt):
+    """Reject partial or inconsistent CPU evidence instead of imputing a cost."""
+    require(receipt['complete'] is True and not receipt['errors'], 'incomplete exclusive CPU receipt')
+    threads, children = receipt['threads'], receipt['children']
+    require(threads and len(threads) <= 64 and len(children) <= 2048, 'CPU receipt bounds')
+    require(len({row['tid'] for row in threads}) == len(threads), 'duplicate thread receipt')
+    require(receipt['started_children'] == len(children), 'missing owned child receipt')
+    require(len({(row['pid'], row['started_ns']) for row in children}) == len(children), 'duplicate child receipt')
+    numbers = [receipt['self_cpu_ns'], receipt['child_cpu_ns']]
+    for row in threads:
+        numbers.extend([row['cpu_ns'], *row['categories'].values()])
+        require(sum(row['categories'].values()) == row['cpu_ns'], 'thread category CPU mismatch')
+    for row in children:
+        numbers.extend([row['user_ns'], row['system_ns']])
+        require(row['parent_pid'] == receipt['process_id'] and row['started_ns'] <= row['reaped_ns'] <= receipt['at_ns'],
+                'child ownership or time bracket mismatch')
+    require(all(type(value) is int and value >= 0 for value in numbers), 'invalid CPU counter')
+    require(sum(row['cpu_ns'] for row in threads) == receipt['self_cpu_ns'], 'thread CPU sum mismatch')
+    require(sum(row['user_ns'] + row['system_ns'] for row in children) == receipt['child_cpu_ns'], 'child CPU sum mismatch')
+    return receipt['self_cpu_ns'] + receipt['child_cpu_ns']
+
+
+def cpu_evidence(summaries, duration):
+    """Keep the old contaminated formula alongside exclusive per-role evidence."""
+    legacy = {role: {key: value[key] for key in ['callback_cpu_ns', 'sampler_cpu_ns', 'child_cpu_ns']}
+              for role, value in summaries.items()}
+    legacy_ns = sum(sum(row.values()) for row in legacy.values())
+    errors, roles = [], {}
+    for role, value in summaries.items():
+        try:
+            roles[role] = receipt_cpu(value['exclusive_cpu'])
+        except (RuntimeError, KeyError, TypeError, ValueError) as exc:
+            errors.append(role + ': ' + str(exc))
+    complete = not errors and duration > 0
+    cpu = sum(roles.values()) / 1e9 if complete else None
+    return {'complete': complete, 'errors': errors, 'exclusive_cpu_seconds': cpu,
+            'exclusive_fraction_two_cores': cpu / (2 * duration) if complete else None,
+            'exclusive_role_cpu_ns': roles,
+            'raw_exclusive': {role: value.get('exclusive_cpu') for role, value in summaries.items()},
+            'legacy_components_ns': legacy, 'legacy_cpu_seconds': legacy_ns / 1e9,
+            'legacy_fraction_two_cores': legacy_ns / 1e9 / (2 * duration) if duration > 0 else None,
+            'legacy_attribution': 'shared RUSAGE_CHILDREN may include client/curl; diagnostic comparison only',
+            'denominator': 'two cores times unchanged first-to-last resource frame span',
+            'terminal_boundary': 'final observer counter read; terminal receipt serialization follows it'}
+
+
 def summarize(output, evidence, status, elapsed):
     runs = list((output/'.agents-work/memory-regression').glob('run.*'))
     require(len(runs) == 1, 'exactly one observation was permitted')
@@ -105,11 +151,14 @@ def summarize(output, evidence, status, elapsed):
     frames = [json.loads(row) for row in (bank/'resources.jsonl').read_text().splitlines()]
     require(len(frames) >= 2, 'resource observation span unavailable')
     duration = (frames[-1]['finished_ns']-frames[0]['at_ns'])/1e9
-    cpu = sum(x['callback_cpu_ns']+x['sampler_cpu_ns']+x['child_cpu_ns'] for x in summaries.values())/1e9
+    accounting = cpu_evidence(summaries, duration)
+    save(evidence/'cpu-accounting.json', accounting)
+    cpu = accounting['exclusive_cpu_seconds']
     echo = summaries['echo']['connections']
     mapped = [x['stream'] for x in echo if x.get('pattern_matched')]
     quality = (len(mapped) == 32 and set(mapped) == set(range(32)) and
-               not any(x['cap'] or x['errors'] for x in summaries.values()) and cpu/(2*duration) <= .05 and
+               not any(x['cap'] or x['errors'] for x in summaries.values()) and
+               accounting['complete'] and accounting['exclusive_fraction_two_cores'] <= .05 and
                all(v is not None for frame in frames for v in frame['cgroup'].values()) and
                any(frame['tasks'] for frame in frames) and
                all(task['schedstat'] is not None for frame in frames for task in frame['tasks']) and
@@ -117,7 +166,11 @@ def summarize(output, evidence, status, elapsed):
                any(task['schedstat'] and task['schedstat'][0] > 0 for frame in frames for task in frame['tasks']))
     save(evidence/'observation.json', {'source': SOURCE, 'daemon_sha256': DAEMON, 'server_sha256': SERVER,
          'original_exit': status, 'original_success': result['success'], 'observer_cpu_seconds': cpu,
-         'resource_observation_seconds': duration, 'observer_cpu_fraction_two_cores': cpu/(2*duration),
+         'resource_observation_seconds': duration,
+         'observer_cpu_fraction_two_cores': accounting['exclusive_fraction_two_cores'],
+         'observer_cpu_accounting_complete': accounting['complete'],
+         'legacy_observer_cpu_seconds': accounting['legacy_cpu_seconds'],
+         'legacy_observer_cpu_fraction_two_cores': accounting['legacy_fraction_two_cores'],
          'observer_quality': quality, 'mapped_echo_streams': sorted(mapped), 'workload_runs': 1,
          'clock': 'same Linux guest monotonic; wall pairs are audit only',
          'kernel': subprocess.check_output(['uname', '-a'], text=True).strip(),
@@ -139,6 +192,7 @@ def main():
     for name in ['scenario.py', 'stress.py']:
         (fixture/name).write_text(observed_fixture((fixture/name).read_text(), name))
     shutil.copyfile(Path(__file__).with_name('observer.py'), fixture/'ci_observer.py')
+    shutil.copyfile(Path(__file__).with_name('observer_cpu.py'), fixture/'observer_cpu.py')
     save(evidence/'plan.json', {'source': SOURCE, 'streams': 32, 'mtu': 1280, 's4': 12,
          'phase_seconds': [5, 30, 20], 'fresh_seconds': 2, 'go_limit_mib': 320,
          'rss_ceiling_mib': 384, 'cpu_quota': 2, 'cpuset': '0-1', 'memory_gib': 2,

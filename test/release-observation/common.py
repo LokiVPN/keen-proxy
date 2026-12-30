@@ -7,6 +7,7 @@ import subprocess
 
 SOURCE = 'de56664399e030650afabb9a75e995e790bf5459'
 BRANCH = 'refs/heads/chore/awg-amd64-observation'
+PREVIOUS = '52ecd1542c6a6cc2e3627a122b4a9ca10f0cbb69'
 DAEMON = '3b233e1daf4fe83ec218a3fb63509cc69c93d8fd37230aaab38b1a2f4c22701b'
 SERVER = '5eff1f3b674d7b8fdbc5d73bd1661e3c5abb4626eb1e22cae52e4db69671f066'
 
@@ -37,6 +38,12 @@ def admission():
             os.environ.get('GITHUB_REF') == BRANCH and
             os.environ.get('GITHUB_EVENT_NAME') == 'push', 'wrong repository, branch or event')
     require(os.environ.get('GITHUB_RUN_ATTEMPT') == '1', 'no repeat diagnostic attempts')
+    event = json.loads(Path(os.environ['GITHUB_EVENT_PATH']).read_text())
+    require(event.get('before') == PREVIOUS and event.get('after') == os.environ.get('GITHUB_SHA') and
+            event.get('created') is False and event.get('deleted') is False and event.get('forced') is False,
+            'only the single authorized successor push is admitted')
+    parents = subprocess.check_output(['git', 'rev-list', '--parents', '-1', 'HEAD'], text=True).split()
+    require(parents == [os.environ.get('GITHUB_SHA'), PREVIOUS], 'diagnostic must directly follow the previous overlay')
     subprocess.run(['git', 'merge-base', '--is-ancestor', SOURCE, 'HEAD'], check=True)
     changed = subprocess.check_output(['git', 'diff', '--name-status', SOURCE, 'HEAD'], text=True).splitlines()
     for row in changed:

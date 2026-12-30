@@ -3,6 +3,9 @@
 The sampler never consumes socket data. Existing sendall/recv calls stay intact.
 Only pattern-derived stream numbers, sizes, counters and guest timings survive.
 """
+import time
+_IMPORT_CPU_BEGAN = time.thread_time_ns()
+
 import array
 import fcntl
 import json
@@ -11,9 +14,11 @@ from pathlib import Path
 import resource
 import socket
 import struct
-import subprocess
 import threading
-import time
+
+from observer_cpu import Accounting
+
+CPU = Accounting()
 
 OUT = Path('/results/observer')
 LOCK = threading.Lock()
@@ -68,6 +73,7 @@ def error(kind):
         COUNTS['errors'].append(kind)
 
 
+@CPU.measure('callback')
 def observe(kind, cid=None, sock=None, action=None, data=None, state=None, count=0, requested=0):
     """Record operation boundaries while keeping payload and socket behavior unchanged."""
     global FIRST_FAILURE
@@ -142,6 +148,7 @@ def observe(kind, cid=None, sock=None, action=None, data=None, state=None, count
         COUNTS['callback_wall_ns'] += time.monotonic_ns() - began
 
 
+@CPU.measure('setup')
 def track(daemon, server):
     PROCESSES.update(daemon=daemon, server=server)
 
@@ -156,16 +163,17 @@ def accepted_write(before, after):
     return after['bytes_acked'] + after['send_q'] - before['bytes_acked'] - before['send_q']
 
 
+@CPU.measure('capture')
 def namespace_tcp(pid):
     """Read both proxy kernel boundaries, preserving tuples, queues, ACKs and windows."""
     began = time.monotonic_ns()
     before = resource.getrusage(resource.RUSAGE_CHILDREN)
     try:
-        value = subprocess.run(['nsenter', '-t', str(pid), '-n', 'ss', '-tinmeH'],
-                               capture_output=True, text=True, timeout=.5)
+        value = CPU.run(['nsenter', '-t', str(pid), '-n', 'ss', '-tinmeH'], timeout=.5)
         if value.returncode or len(value.stdout.encode()) > 128*1024:
             raise RuntimeError('namespace TCP capture unavailable or over cap')
-        return {'at_ns': began, 'finished_ns': time.monotonic_ns(), 'output': value.stdout}
+        return {'at_ns': began, 'finished_ns': time.monotonic_ns(), 'output': value.stdout,
+                'observer_child_pid': value.observer_child_pid}
     finally:
         after = resource.getrusage(resource.RUSAGE_CHILDREN)
         COUNTS['child_cpu_ns'] += int(1e9*(after.ru_utime+after.ru_stime-before.ru_utime-before.ru_stime))
@@ -225,15 +233,18 @@ def sample():
     return result
 
 
+@CPU.measure('metadata')
 def metadata():
     with LOCK:
         rows = [{k: v for k, v in row.items() if k != 'socket'} for row in ROWS.values()]
     target = OUT / (ROLE + '-summary.json')
     tmp = target.with_suffix('.tmp')
-    tmp.write_text(json.dumps(dict(COUNTS, role=ROLE, connections=rows, first_failure=FIRST_FAILURE)))
+    tmp.write_text(json.dumps(dict(COUNTS, role=ROLE, connections=rows, first_failure=FIRST_FAILURE,
+                                  exclusive_cpu=CPU.snapshot())))
     tmp.replace(target)
 
 
+@CPU.measure('sampler', whole_thread=True)
 def sampling_loop():
     with (OUT / (ROLE + '.jsonl')).open('w', buffering=65536) as out:
         while not STOP.is_set():
@@ -257,6 +268,7 @@ def sampling_loop():
     metadata()
 
 
+@CPU.measure('setup')
 def start(role):
     global THREAD, ROLE
     ROLE = role
@@ -265,6 +277,7 @@ def start(role):
     THREAD.start()
 
 
+@CPU.measure('checkpoint')
 def checkpoint(name):
     """Preserve first failure and final live state before fixture shutdown."""
     cpu = time.thread_time_ns()
@@ -280,6 +293,7 @@ def checkpoint(name):
         COUNTS['callback_cpu_ns'] += time.thread_time_ns()-cpu
 
 
+@CPU.measure('failure')
 def failure(exc):
     global FIRST_FAILURE
     if FIRST_FAILURE is None:
@@ -287,10 +301,20 @@ def failure(exc):
         checkpoint('first-failure')
 
 
+@CPU.measure('finish')
 def finish():
     STOP.set()
     if THREAD is not None:
         THREAD.join(3)
+        if THREAD.is_alive():
+            CPU.errors.append('sampler did not stop')
     if ROLE is not None:
         checkpoint('final')
+        # Charge checkpoint and final serialization work before the terminal
+        # CPU receipt. Its counter-read instant is the accounting boundary.
         metadata()
+        CPU.close()
+        metadata()
+
+
+CPU.add_setup(_IMPORT_CPU_BEGAN)

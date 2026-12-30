@@ -17,7 +17,9 @@ jobs:
     if: >-
       github.repository_id == '1467580052' &&
       github.ref == 'refs/heads/chore/awg-amd64-observation' &&
-      github.event_name == 'push' && github.event.deleted == false
+      github.event_name == 'push' && github.event.deleted == false &&
+      github.event.before == '52ecd1542c6a6cc2e3627a122b4a9ca10f0cbb69' &&
+      github.event.created == false && github.event.forced == false && github.run_attempt == 1
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
@@ -36,7 +38,9 @@ jobs:
   awg:
     name: One AMD64 AWG observation (not acceptance)
     needs: validate
-    if: github.event.created == true && github.run_attempt == 1
+    if: >-
+      github.event.before == '52ecd1542c6a6cc2e3627a122b4a9ca10f0cbb69' &&
+      github.event.created == false && github.event.forced == false && github.run_attempt == 1
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     env:
