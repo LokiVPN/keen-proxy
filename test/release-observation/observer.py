@@ -17,7 +17,7 @@ import struct
 import threading
 
 from observer_cpu import Accounting
-from namespace_collector import Collector, decode_record
+from namespace_collector import Collector
 
 CPU = Accounting()
 
@@ -174,13 +174,8 @@ def namespace_tcp(pid):
         if pid not in COLLECTORS:
             COLLECTORS[pid] = Collector(CPU, pid)
         value = COLLECTORS[pid].capture()
-        # Keep tuple-oriented text for earlier offline readers; structured
-        # records retain all timers, memory, TCP_INFO and raw kernel attributes.
-        value['output'] = '\n'.join(
-            f"{row['state']} {row['recv_q']} {row['send_q']} "
-            f"{row['local'][0]}:{row['local'][1]} {row['peer'][0]}:{row['peer'][1]} "
-            f"bytes_acked:{row['tcp'].get('bytes_acked',0)} snd_wnd:{row['tcp'].get('snd_wnd',0)}"
-            for row in map(decode_record,value['sockets']))
+        # The child formats text from its one validated decode. Re-inflating
+        # every raw record here duplicates work without adding evidence.
         value['dump_finished_ns'] = value['finished_ns']
         value['finished_ns'] = time.monotonic_ns()
         return value

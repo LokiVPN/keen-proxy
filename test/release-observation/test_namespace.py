@@ -6,7 +6,7 @@ import os
 import signal
 import unittest
 
-from namespace_collector import Collector, decode, decode_record
+from namespace_collector import Collector, decode, decode_record, summary_line
 from observer_cpu import Accounting
 
 
@@ -33,6 +33,7 @@ class NamespaceContracts(unittest.TestCase):
                         row = next(r for r in map(decode_record,second['sockets']) if r['local']==list(peer.getsockname()) and r['peer']==list(peer.getpeername()))
                         raw = base64.b64decode(row['raw_inet_diag_base64'])
                         self.assertEqual(decode(raw),row)
+                        self.assertIn(summary_line(row),second['output'].splitlines())
                         self.assertGreater(row['recv_q'],0)
                         self.assertGreater(row['inode'],0)
                         self.assertGreaterEqual(len(row['skmem']),9)

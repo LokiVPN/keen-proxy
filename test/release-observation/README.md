@@ -4,10 +4,18 @@ This branch adds a single GitHub-hosted synthetic observation of master
 `de56664399e030650afabb9a75e995e790bf5459`, following failed run 52585514264.
 The original observations were runs 52703019848 and 52707092399. The next
 authorized experiment reuses persistent namespace collectors. Only an ordinary push
-whose previous head is `08f193131e6d3945ea7d34ebdefd6dd43a811a53` can start
+whose previous head is `f0fa7b37895674aefd230126e2337d7824454900` can start
 it. The new head must be a direct child of that commit. Later pushes, forced
 pushes, dispatch and repeated attempts cannot start another workload.
 Attempt 1 and the exact fork are required.
+
+Run 52814668767 passed transfer but exceeded the observer budget at
+5.7102251%. Its successor removes duplicate kernel-record decoding: the
+collector formats lookup text from its already validated record, while the
+parent preserves raw records without re-inflating them. Thread-local identity,
+clock and ledger row are initialized once per thread instead of per callback;
+all scope timer reads, nesting rules, active-clock locks and accumulated CPU
+remain unchanged. This is a measured-hot-path hypothesis, not a promised pass.
 
 The private source snapshot retains all original gate decisions and socket
 calls. An AST comparison removes observer calls and proves the executable

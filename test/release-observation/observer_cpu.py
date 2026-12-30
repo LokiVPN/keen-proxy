@@ -31,11 +31,17 @@ class Accounting:
                 if getattr(self.local, 'inside', False):
                     return function(*args, **kwargs)
                 began = 0 if whole_thread else time.thread_time_ns()
-                tid = threading.get_native_id()
+                identity = getattr(self.local, 'identity', None)
+                if identity is None:
+                    tid = threading.get_native_id()
+                    clock = time.pthread_getcpuclockid(threading.get_ident())
+                    with self.lock:
+                        row = self.threads.setdefault(tid, {'tid': tid, 'cpu_ns': 0, 'scopes': 0, 'categories': {}})
+                    identity = self.local.identity = (tid, clock, row)
+                tid, clock, row = identity
                 self.local.inside = True
                 with self.lock:
-                    row = self.threads.setdefault(tid, {'tid': tid, 'cpu_ns': 0, 'scopes': 0, 'categories': {}})
-                    self.active[tid] = (began, time.pthread_getcpuclockid(threading.get_ident()), category)
+                    self.active[tid] = (began, clock, category)
                 try:
                     return function(*args, **kwargs)
                 finally:

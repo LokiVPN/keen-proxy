@@ -71,6 +71,23 @@ class ExclusiveCPUContracts(unittest.TestCase):
         self.assertGreater(receipt_cpu(row), 0)
         self.assertEqual(row['self_cpu_ns'], sum(x['cpu_ns'] for x in row['threads']))
 
+    def test_repeated_scopes_preserve_accumulated_cpu_and_categories(self):
+        ledger = Accounting()
+        @ledger.measure('callback')
+        def callback():
+            return sum(range(10000))
+        callback()
+        first = ledger.snapshot()['self_cpu_ns']
+        for _ in range(10):
+            callback()
+        ledger.close()
+        receipt = ledger.snapshot()
+        self.assertTrue(receipt['complete'])
+        self.assertEqual(len(receipt['threads']),1)
+        self.assertEqual(receipt['threads'][0]['scopes'],11)
+        self.assertGreater(receipt_cpu(receipt),first)
+        self.assertEqual(receipt['threads'][0]['categories']['callback'],receipt['self_cpu_ns'])
+
     def test_unrelated_reaped_client_cannot_enter_owned_child_cpu(self):
         ledger = Accounting()
         unrelated = subprocess.Popen([sys.executable, '-c',

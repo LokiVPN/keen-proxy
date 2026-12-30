@@ -23,7 +23,7 @@ FIELDS = {'rto_us': (8, 'I'), 'unacked': (24, 'I'), 'lost': (32, 'I'),
           'notsent': (144, 'I'), 'bytes_sent': (200, 'Q'), 'snd_wnd': (228, 'I')}
 
 
-def decode(body):
+def decode(body, retain_raw=True):
     """Decode network-order tuples and native-endian Linux counters."""
     if len(body) < 72:
         raise RuntimeError('short inet_diag message')
@@ -50,16 +50,25 @@ def decode(body):
     for name, (position, fmt) in FIELDS.items():
         if len(info) >= position+struct.calcsize(fmt):
             tcp[name] = struct.unpack_from('='+fmt, info, position)[0]
-    return {'local': local, 'peer': peer, 'state': state, 'timer': timer,
+    result = {'local': local, 'peer': peer, 'state': state, 'timer': timer,
             'retransmits': retrans, 'expires_ms': expires, 'recv_q': recv_q, 'send_q': send_q,
             'uid': uid, 'inode': inode, 'cookie': list(struct.unpack_from('=2I', body, 44)),
-            'tcp': tcp, 'skmem': list(struct.unpack('='+str(len(attrs.get(7,b''))//4)+'I', attrs.get(7,b''))),
-            'raw_inet_diag_base64': base64.b64encode(body).decode()}
+            'tcp': tcp, 'skmem': list(struct.unpack('='+str(len(attrs.get(7,b''))//4)+'I', attrs.get(7,b'')))}
+    if retain_raw:
+        result['raw_inet_diag_base64'] = base64.b64encode(body).decode()
+    return result
+
+
+def summary_line(row):
+    """Format legacy tuple lookups from the already validated kernel record."""
+    return (f"{row['state']} {row['recv_q']} {row['send_q']} "
+            f"{row['local'][0]}:{row['local'][1]} {row['peer'][0]}:{row['peer'][1]} "
+            f"bytes_acked:{row['tcp'].get('bytes_acked',0)} snd_wnd:{row['tcp'].get('snd_wnd',0)}")
 
 
 def dump(netlink, sequence):
     """Request both address families, rejecting interrupted/truncated dumps."""
-    rows = []
+    rows, output = [], []
     for family in (socket.AF_INET, socket.AF_INET6):
         sequence += 1
         request = struct.pack('=BBBBI', family, socket.IPPROTO_TCP, 67, 0, 0xfff & ~(1 << 10)) + bytes(48)
@@ -82,14 +91,15 @@ def dump(netlink, sequence):
                         raise RuntimeError('netlink dump failed')
                     done = True
                 elif kind == 20:
-                    decode(body)  # Reject missing ABI fields before exporting a complete dump.
+                    row = decode(body, retain_raw=False)
+                    output.append(summary_line(row))
                     rows.append(base64.b64encode(zlib.compress(body,1)).decode())
                     if len(rows) > 128:
                         raise RuntimeError('socket capture bound')
                 else:
                     raise RuntimeError('unexpected netlink response')
                 offset += (length+3) & ~3
-    return rows, sequence
+    return rows, sequence, '\n'.join(output)
 
 
 def decode_record(record):
@@ -112,9 +122,10 @@ def serve():
             if command != b'capture\n':
                 raise RuntimeError('invalid collector request')
             began = time.monotonic_ns()
-            rows, sequence = dump(netlink, sequence)
+            rows, sequence, output = dump(netlink, sequence)
             result = {'at_ns': began, 'finished_ns': time.monotonic_ns(), 'sockets': rows,
                       'socket_encoding': 'zlib+base64 inet_diag_msg',
+                      'output': output,
                       'namespace_inode': os.stat('/proc/self/ns/net').st_ino, 'sequence': sequence}
             encoded = json.dumps(result, separators=(',', ':')).encode()
             if len(encoded) > CAP:
