@@ -58,6 +58,20 @@ class NamespaceContracts(unittest.TestCase):
                     first, second = collector.capture(), collector.capture()
                     self.assertEqual(first['observer_child_pid'],second['observer_child_pid'])
                     self.assertEqual(second['sequence'], first['sequence']+2)
+                    phase_cpu = 0
+                    for capture in [first,second]:
+                        self.assertEqual([x['family'] for x in capture['cpu_phases']],
+                                         [socket.AF_INET,socket.AF_INET6])
+                        self.assertEqual(sum(x['records'] for x in capture['cpu_phases']),len(capture['sockets']))
+                        for phase in capture['cpu_phases']:
+                            self.assertLessEqual(phase['started_ns'],phase['finished_ns'])
+                            self.assertGreater(phase['recv_calls'],0)
+                            self.assertGreaterEqual(phase['send_cpu_ns'],0)
+                            self.assertGreaterEqual(phase['recv_cpu_ns'],0)
+                            for key in ['user_ns','system_ns']:
+                                delta=phase['cpu_after'][key]-phase['cpu_before'][key]
+                                self.assertGreaterEqual(delta,0)
+                                phase_cpu += delta
                     for peer in peers:
                         row = next(r for r in map(decode_record,second['sockets']) if r['local']==list(peer.getsockname()) and r['peer']==list(peer.getpeername()))
                         raw = base64.b64decode(row['raw_inet_diag_base64'])
@@ -82,6 +96,7 @@ class NamespaceContracts(unittest.TestCase):
                 self.assertEqual(len(receipt['children']),1)
                 self.assertEqual(receipt['children'][0]['pid'],first['observer_child_pid'])
                 self.assertGreater(receipt['child_cpu_ns'],0)
+                self.assertLessEqual(phase_cpu,receipt['child_cpu_ns'])
             finally:
                 for sock in peers+senders:
                     sock.close()

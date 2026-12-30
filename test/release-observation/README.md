@@ -4,7 +4,7 @@ This branch adds a single GitHub-hosted synthetic observation of master
 `de56664399e030650afabb9a75e995e790bf5459`, following failed run 52585514264.
 The original observations were runs 52703019848 and 52707092399. The next
 authorized experiment reuses persistent namespace collectors. Only an ordinary push
-whose previous head is `1b6e523a393497125e139b2016e6618d1cfd3eb9` can start
+whose previous head is `07f656148ec2b84441786391c27aaf95f3bdeac6` can start
 it. The new head must be a direct child of that commit. Later pushes, forced
 pushes, dispatch and repeated attempts cannot start another workload.
 Attempt 1 and the exact fork are required.
@@ -26,6 +26,16 @@ FIN/CLOSE_WAIT transitions, first-error/final hooks, both address families and
 all original ss-covered states remain observed at the same cadence. A CI
 contract creates an actual TIME_WAIT socket and checks parity against the
 original ss command; the existing 32-flow and IPv6 contracts remain required.
+
+Run 52861826334 confirmed state parity and full transfer/receipts, but failed
+CPU admission at 6.9618182%. The next experiment measures collector CPU per
+IPv4/IPv6 dump, send and receive calls to distinguish kernel collection from
+formatting/serialization before choosing another optimization. Raw process
+user/system counters bracket disjoint family phases; thread CPU brackets
+cover send/recv calls. These are diagnostic subsets already included in
+lifetime wait4 usage, never extra numerator terms or subtractions. All added
+instrumentation CPU remains charged, including startup and stopping. No
+cadence, ABI/state coverage, cap, workload or acceptance threshold changes.
 
 The private source snapshot retains all original gate decisions and socket
 calls. An AST comparison removes observer calls and proves the executable

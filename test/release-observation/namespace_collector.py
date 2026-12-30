@@ -6,6 +6,7 @@ retained beside decoded values; this collector never touches TCP payload.
 import base64
 import json
 import os
+import resource
 from pathlib import Path
 import select
 import socket
@@ -70,16 +71,30 @@ def summary_line(row):
             f"bytes_acked:{row['tcp'].get('bytes_acked',0)} snd_wnd:{row['tcp'].get('snd_wnd',0)}")
 
 
+def process_cpu():
+    """Raw collector-only counters; phase deltas are never added to wait4 CPU."""
+    usage = resource.getrusage(resource.RUSAGE_SELF)
+    return {'user_ns': round(usage.ru_utime*1e9), 'system_ns': round(usage.ru_stime*1e9)}
+
+
 def dump(netlink, sequence):
     """Request both address families, rejecting interrupted/truncated dumps."""
-    rows, output = [], []
+    rows, output, phases = [], [], []
     for family in (socket.AF_INET, socket.AF_INET6):
+        phase = {'family': family, 'started_ns': time.monotonic_ns(),
+                 'cpu_before': process_cpu(), 'recv_calls': 0, 'recv_cpu_ns': 0,
+                 'records_before': len(rows)}
         sequence += 1
         request = struct.pack('=BBBBI', family, socket.IPPROTO_TCP, 67, 0, SS_DEFAULT_STATES) + bytes(48)
+        cpu = time.thread_time_ns()
         netlink.send(struct.pack('=IHHII', 16+len(request), 20, 0x301, sequence, 0)+request)
+        phase['send_cpu_ns'] = time.thread_time_ns()-cpu
         done = False
         while not done:
+            cpu = time.thread_time_ns()
             packet, _, flags, _ = netlink.recvmsg(CAP)
+            phase['recv_cpu_ns'] += time.thread_time_ns()-cpu
+            phase['recv_calls'] += 1
             if flags & socket.MSG_TRUNC:
                 raise RuntimeError('truncated netlink datagram')
             offset = 0
@@ -103,7 +118,10 @@ def dump(netlink, sequence):
                 else:
                     raise RuntimeError('unexpected netlink response')
                 offset += (length+3) & ~3
-    return rows, sequence, '\n'.join(output)
+        phase.update(cpu_after=process_cpu(), finished_ns=time.monotonic_ns(),
+                     records=len(rows)-phase['records_before'])
+        phases.append(phase)
+    return rows, sequence, '\n'.join(output), phases
 
 
 def decode_record(record):
@@ -126,10 +144,12 @@ def serve():
             if command != b'capture\n':
                 raise RuntimeError('invalid collector request')
             began = time.monotonic_ns()
-            rows, sequence, output = dump(netlink, sequence)
+            rows, sequence, output, phases = dump(netlink, sequence)
             result = {'at_ns': began, 'finished_ns': time.monotonic_ns(), 'sockets': rows,
                       'socket_encoding': 'zlib+base64 inet_diag_msg',
                       'output': output,
+                      'cpu_phases': phases,
+                      'phase_cpu_contract': 'breakdown only; included once in lifetime wait4',
                       'namespace_inode': os.stat('/proc/self/ns/net').st_ino, 'sequence': sequence}
             encoded = json.dumps(result, separators=(',', ':')).encode()
             if len(encoded) > CAP:
