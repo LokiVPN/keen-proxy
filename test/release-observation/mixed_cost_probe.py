@@ -70,8 +70,10 @@ def handoff_target(root):
     exec(compile(source,'frozen-evidence-handoff','exec'),{'__name__':'__main__'})
 
 
-def handoff_controller(root,image):
+def handoff_controller(root,image,normalization_context=None):
     from launcher_boundary import wait_child,starttime
+    from normalization_identity import load_context
+    context=load_context(normalization_context.parent)if normalization_context is not None else None
     root.mkdir(parents=True)
     output=root/'container';output.mkdir()
     for name in ('results','container-tmp'):(output/name).mkdir()
@@ -112,6 +114,7 @@ def handoff_controller(root,image):
              str(pid),str(root/'attached.json'),str(root/'trace.json')])
         ready(root/'attached.json',supervisor)
         attached=json.loads((root/'attached.json').read_text())
+        process_identity=attached['tracee_identity']
         tracer=Path(f"/proc/{attached['supervisor_pid']}/stat").read_text()
         save(root/'tracer-identity.json',dict(stat=tracer,waiter_pid=supervisor.pid))
         tasks=list(Path(f'/proc/{pid}/task').iterdir())
@@ -133,6 +136,7 @@ def handoff_controller(root,image):
         save(root/'bundle.json',dict(name='evidence-handoff',diagnostic_boundary='evidence-handoff',
              cost_class='diagnostic',diagnostic_evidence_only=True,
              source_sha256=digest(output/'handoff.py'),mapping=mapping,trace=trace,waiter=waiter,
+             normalization_context=context,process_identity=process_identity,
              tracer_identity=tracer,one_thread_no_children_before_release=descendants))
     finally:
         if cid:
@@ -161,7 +165,7 @@ def measured(root,image,case):
         row['non_diagnostic_boundary']=dict(identity=[row['pid'],row['starttime']],source_sha256=digest(Path(__file__)),
              source_boundary='mixed_cost_probe.py: ordinary branch only; no diagnostic work',diagnostic_work_absent=True)
         excluded=[row]
-    set_scope(dict(complete=True,exclusive_cpu_seconds=host['inclusive_cpu_ns']/1e9,duration_seconds=None),
+    set_scope(dict(complete=True,exclusive_cpu_seconds=host['inclusive_cpu_ns']/1e9,duration_seconds=None,base_normalization_kind='host-only'),
          [host],excluded,measure_only=True,mixed=mixed,outside=[bundle],external_requirements=['evidence-handoff'])
     # Post-controller normalization and serialization remain in the measured L.
     save(root/'post-controller.json',dict(controller_finished_ns=host['finished_ns'],at_ns=time.monotonic_ns(),

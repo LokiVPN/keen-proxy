@@ -13,6 +13,7 @@ import signal
 import sys
 import time
 import resource
+from normalization_identity import capture
 
 
 def ptrace(request, pid, data=0):
@@ -34,8 +35,10 @@ def restart_action(status):
 def observe(pid, ready, output):
     began=time.monotonic_ns()
     identity=Path(f'/proc/{pid}/stat').read_text()
+    supervisor_identity=capture(os.getpid());tracee_identity=capture(pid);waiter_identity=capture(os.getppid())
     ptrace(0x4206,pid)  # PTRACE_SEIZE; no syscall/exec/fork/exit-stop options.
-    Path(ready).write_text(json.dumps(dict(pid=pid,supervisor_pid=os.getpid())))
+    Path(ready).write_text(json.dumps(dict(pid=pid,supervisor_pid=os.getpid(),
+         supervisor_identity=supervisor_identity,tracee_identity=tracee_identity,waiter_identity=waiter_identity)))
     stops=[]
     while True:
         found,status,usage=os.wait4(pid,0x40000000)  # __WALL, exact owned tracee.
@@ -56,6 +59,7 @@ def observe(pid, ready, output):
         inclusive_cpu_ns=round((usage.ru_utime+usage.ru_stime)*1e9),
         user_seconds=usage.ru_utime,system_seconds=usage.ru_stime,maximum_rss_kib=usage.ru_maxrss,
         supervisor_pid=os.getpid(),
+        supervisor_identity=supervisor_identity,tracee_identity=tracee_identity,waiter_identity=waiter_identity,
         supervisor_reaped_children_ns=round((children.ru_utime+children.ru_stime)*1e9))))
 
 

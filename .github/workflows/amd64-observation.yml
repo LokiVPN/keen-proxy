@@ -13,7 +13,7 @@ concurrency:
 
 jobs:
   validate:
-    name: Mixed diagnostic cost and external handoff (no traffic)
+    name: Normalized process identities and external handoff (no traffic)
     permissions:
       contents: read
       actions: read
@@ -21,7 +21,7 @@ jobs:
       github.repository_id == '1467580052' &&
       github.ref == 'refs/heads/chore/awg-amd64-observation' &&
       github.event_name == 'push' && github.event.deleted == false &&
-      github.event.before == 'afd8133960fdf068b22a3b9f717229ad71991648' &&
+      github.event.before == '37f9ffded79ba316089dda76a9761ba3f87137a1' &&
       github.event.created == false && github.event.forced == false && github.run_attempt == 1
     runs-on: ubuntu-24.04
     timeout-minutes: 10
@@ -40,18 +40,19 @@ jobs:
           python3 -B -m py_compile test/release-observation/*.py
           python3 -B -m py_compile test/openwrt/crash.py test/openwrt/qemu.py
           make check-language
-      - name: Verify mixed cost, pure control and external handoff accounting refusals
+      - name: Verify nonempty normalized identities and one disjoint handoff
         env:
           KEENPROXY_NO_LOAD: "1"
+          GITHUB_TOKEN: ${{ github.token }}
         run: |
           mkdir -p "$RUNNER_TEMP/phase-audit"
-          /usr/bin/time -v -o "$RUNNER_TEMP/phase-audit/mixed-cost-time.txt" \
-            python3 -B test/release-observation/mixed_cost_probe.py "$RUNNER_TEMP/phase-audit/mixed-cost"
-      - name: Preserve mixed trees, external handoff and classification receipts
+          /usr/bin/time -v -o "$RUNNER_TEMP/phase-audit/normalization-identity-time.txt" \
+            python3 -B test/release-observation/normalization_identity_probe.py "$RUNNER_TEMP/phase-audit/normalization-identity"
+      - name: Preserve normalized identities, raw wait4 and derived refusals
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: mixed-cost-${{ github.run_id }}-${{ github.run_attempt }}
+          name: normalization-identity-${{ github.run_id }}-${{ github.run_attempt }}
           retention-days: 14
           if-no-files-found: error
           path: ${{ runner.temp }}/phase-audit/

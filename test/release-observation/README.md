@@ -855,6 +855,54 @@ only in the test. Mixed real output trees are not classified by filenames.
 Twelve derived corruption cases retain their inputs and separate refusal reasons.
 An additional derived mixed-handoff case preserves its measured bound without
 claiming an exact share. Tracees already normalized in B cannot be added again
-without proof of disjointness; the current interface rejects that combination.
+without proof of disjointness. The following identity contract supplies that
+proof only for complete producer evidence.
 No resource window, ACK or 5% result is created from this control. GNU time and
 test/image orchestration remain separate from the enclosed diagnostic scope.
+
+## Nonempty normalization identity contract
+
+`final_accounting` now retains the raw role mapping, independent trace wait4,
+terminal receipt and host-produced identity binding alongside its CPU summary.
+One invocation binds run/attempt/source SHA, producer file hashes, host boot ID,
+host PID namespace and the externally waited controller PID/starttime. The
+actual host controller captures each tracee, tracer, covered waiter and its
+owned child identities before registration is acknowledged. The existing exit
+tracer supplies independent host-coordinate identity snapshots. No sampler,
+working observer or application I/O changes are introduced.
+
+The common outer reconciler validates the complete fixed echo/client/resources
+membership, mappings, generations, container/owner/image, namespace and lifetime
+evidence, CPU normalization and host-child enclosure before accepting a nonempty
+B inventory. It checks the external helper against that inventory, its separate
+container and invocation. Only one disjoint T-N is added; the tracer/waiter cost
+already enclosed by H/L is retained once. Names, a single PID, missing metadata
+or clearing summaries cannot establish disjointness. An explicitly host-only B
+must equal its covered host counters and contain no normalized-role summary.
+
+Role-owned observer child receipts from the earlier producer lack host-coordinate
+generations. They are explicitly incomplete for this identity contract; guest
+PIDs are never imputed as host identities. Full workload attribution remains
+blocked when those descendants, mixed make phases or real handoff evidence are
+unresolved. Earlier arithmetic is retained as raw/preliminary evidence, not a
+new final admission. No old receipt is repaired by a later read.
+
+The single CI-only `normalization_identity_probe.py` uses the original verified
+53011742782 artifact solely as saved/derived evidence of the old issue and
+retained mixed/missing-handoff bounds. It does not combine that runner with the
+new one. A new bounded no-traffic case creates three own processes in one owned
+network-none container and a separate handoff while those processes are alive.
+The real host registration, terminal normalization, final_accounting, set_scope
+and outer exact wait4 form the positive producer-to-consumer path. Its ledgers
+have no observer-owned role children; workload child roles are all three mapped
+roots and their reaped usage is normalized without double addition. No existing
+network scenario or container-entry matrix is repeated.
+
+Derived controls preserve inputs and specific failures for absent/empty membership,
+duplicates, overlaps, source/owner/namespace mismatch, missing descendant or
+tracer identity, changed CPU, missing handoff and isolated starttime changes
+with the same PID. They are not new kernel events. Case setup, post-controller
+serialization and exit remain inside the measured launcher; image/test fixture
+setup and the fixed external meter remain declared test instrumentation. GNU
+time is separate. There is no resource-frame window, 5% result, timeout, ACK or
+AWG attribution in this control. The excluded AWG command and guard are unchanged.

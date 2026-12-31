@@ -13,6 +13,7 @@ import time
 
 from observer_cpu import Accounting
 from host_registration import checked_container,resolve
+from normalization_identity import track_children,bind_registration,capture
 
 
 def save(path, value):
@@ -26,6 +27,7 @@ def starttime(stat):
 
 def serve(control,prefix=None):
     ledger=Accounting();roles={};errors=[]
+    track_children(ledger)
     control=control.resolve()
     def query(*args):
         result=ledger.run(list(args),timeout=10)
@@ -72,6 +74,7 @@ def serve(control,prefix=None):
                     while not ready.exists():
                         if time.monotonic()>deadline:raise RuntimeError('role attach timed out')
                         time.sleep(.01)
+                    bind_registration(control,role,mapping,meta,process.pid)
                     connection.sendall(b'attached\n')
                 except Exception as exc:
                     errors.append(type(exc).__name__+': '+str(exc))
@@ -84,7 +87,8 @@ def serve(control,prefix=None):
     ledger.close()
     receipt=ledger.snapshot()
     save(control/'manager.json',dict(pid=os.getpid(),roles=list(roles),errors=errors,
-        receipt=receipt,complete=set(roles)=={'echo','client','resources'} and not errors and receipt['complete']))
+        receipt=receipt,process_identity=capture(os.getpid()),
+        complete=set(roles)=={'echo','client','resources'} and not errors and receipt['complete']))
     if prefix:prefix.finish()
 
 

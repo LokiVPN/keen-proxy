@@ -14,6 +14,7 @@ from terminal_cpu import reconcile, usage_ns
 from observation_quality import observation_quality,load_selected
 from native_timeout_link import gather_bank, gather_native, read_gathered
 from launcher_boundary import entry as launcher_entry, consume_child, set_scope, wait_child, starttime
+from normalization_identity import create_context,build as normalized_identities
 
 from common import SOURCE, DAEMON, SERVER, admission, require, save, snapshot_source
 
@@ -101,6 +102,7 @@ def observed_fixture(source, name):
 
 def start_control(control,script='host_control.py',python_flags=()):
     control.mkdir(parents=True);control.chmod(0o777)
+    normalization_context=create_context(control)
     script=Path(script)
     if not script.is_absolute():script=Path(__file__).with_name(str(script))
     with (control/'manager.log').open('w')as log:
@@ -110,6 +112,8 @@ def start_control(control,script='host_control.py',python_flags=()):
         process.launcher_started_ns=began
         process.launcher_identity=Path(f'/proc/{process.pid}/stat').read_text()
         process.launcher_starttime=starttime(process.launcher_identity)
+        normalization_context.update(controller_pid=process.pid,controller_starttime=process.launcher_starttime)
+        save(control/'normalization-context.json',normalization_context)
     deadline=time.monotonic()+5
     while not (control/'ready.json').exists():
         if time.monotonic()>deadline:
@@ -184,12 +188,14 @@ def final_accounting(accounting, bank, control, external):
         require(overhead>=0,'controller CPU normalization failed')
         cpu=(sum(r['observer_cpu_ns']for r in roles.values())+overhead)/1e9
         accounting.update(complete=True,exclusive_cpu_seconds=cpu,
-            exclusive_fraction_two_cores=cpu/(2*accounting['duration_seconds']),
+            exclusive_fraction_two_cores=cpu/(2*accounting['duration_seconds'])if accounting['duration_seconds']is not None else None,
             full_role_receipts=roles,controller_cpu_ns=overhead,
             bounded_role_cpu_ns=accounting['exclusive_role_cpu_ns'],
             exclusive_role_cpu_ns={role:r['observer_cpu_ns']for role,r in roles.items()},
             raw_controller_external=external,controller_tracee_normalization_ns=normalization,
             terminal_boundary='external wait4 through actual role and controller exit')
+        accounting['base_normalization_kind']='roles'
+        accounting['normalization_identity']=normalized_identities(control,bank,external,roles,manager)
     except (OSError,RuntimeError,KeyError,TypeError,ValueError)as exc:
         accounting.update(complete=False,exclusive_cpu_seconds=None,exclusive_fraction_two_cores=None)
         accounting['errors'].append('final accounting: '+str(exc))

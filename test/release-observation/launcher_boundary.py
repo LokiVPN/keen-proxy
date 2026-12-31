@@ -56,6 +56,8 @@ def set_scope(accounting,covered,excluded=(),measure_only=False,non_cpu_admissio
                 duration_seconds=accounting.get('duration_seconds'),measure_only=measure_only,
                 non_cpu_admission=non_cpu_admission,
                 mixed=list(mixed),outside=list(outside),external_requirements=list(external_requirements),
+                base_normalization_kind=accounting.get('base_normalization_kind'),
+                normalization_identity=accounting.get('normalization_identity'),
                 tracees_already_normalized=accounting.get('full_role_receipts',{}))
 
 
@@ -118,14 +120,32 @@ def reconcile(sealed,external):
         if type(base)is not int or base<0 or extra<0:raise RuntimeError('launcher CPU does not enclose children')
         # Docker tracees are outside the host CLI tree. Their exact waiter is
         # already inside H/L; subtract only its measured reaped-child counter.
-        if outside and scope.get('tracees_already_normalized'):
-            raise RuntimeError('external disjointness from normalized role data unproven')
+        normalized=None
+        if scope.get('base_normalization_kind')=='roles':
+            from normalization_identity import validate
+            normalized=validate(scope.get('normalization_identity')or{})
+            if scope['tracees_already_normalized']!=scope['normalization_identity']['summaries']:
+                raise RuntimeError('normalized role summary membership contradiction')
+            enclosed=normalized['covered_host'];launcher=normalized['context']['launcher_identity']
+            covers=[r for r in scope['covered']if r==enclosed or
+                    ((r['pid'],r['starttime'])==(launcher['pid'],launcher['starttime'])and
+                     r['started_ns']<=enclosed['started_ns']<=enclosed['finished_ns']<=r['finished_ns'])]
+            if len(covers)!=1:raise RuntimeError('normalized covered host identity missing or ambiguous')
+            covering=covers[0]
+            expected_base=normalized['base_cpu_ns']+covering['inclusive_cpu_ns']-enclosed['inclusive_cpu_ns']+sum(r['inclusive_cpu_ns']for r in scope['covered']if r!=covering)
+            if base!=expected_base:raise RuntimeError('normalized base CPU provenance contradiction')
+        elif outside:
+            if (scope.get('base_normalization_kind')!='host-only'or scope.get('tracees_already_normalized')or
+                scope.get('normalization_identity')or base!=covered):
+                raise RuntimeError('base normalization provenance missing or contradictory')
         outside_cpu=0;outside_mixed=0;seen=set();tracees=set();waiters=set()
         for bundle in outside:
             trace=bundle['trace'];mapping=bundle['mapping'];waiter=bundle['waiter']
             host=bundle['covered_host'];name=bundle['name']
             key=(trace['pid'],starttime(trace['identity_before']))
             waiter_key=(waiter['pid'],waiter['starttime'])
+            if normalized is not None and key in normalized['identities']:
+                raise RuntimeError('external process overlaps normalized scope')
             if name in seen or key in tracees or key in identities or key in waiters or waiter_key in waiters or waiter_key in identities or waiter_key in tracees:
                 raise RuntimeError('duplicate or overlapping external accounting')
             seen.add(name);tracees.add(key);waiters.add(waiter_key)
@@ -150,6 +170,35 @@ def reconcile(sealed,external):
                 len(bundle['source_sha256'])!=64 or any(c not in '0123456789abcdef'for c in bundle['source_sha256'])or
                 mapping.get('source_sha256')!=bundle['source_sha256']):
                 raise RuntimeError('external tracee ownership or source incomplete')
+            if normalized is not None:
+                from normalization_identity import checked
+                if bundle.get('normalization_context')!=normalized['context']:
+                    raise RuntimeError('external normalization invocation mismatch')
+                external_identity=bundle.get('process_identity')
+                if external_identity is None or checked(external_identity)!=key:
+                    raise RuntimeError('external process generation missing or contradictory')
+                if (external_identity['boot_id']!=normalized['context']['boot_id']or
+                    external_identity['pidns']!=mapping['guest']['pidns']or external_identity['netns']!=mapping['guest']['netns']or
+                    external_identity['nspid'][-1]!=mapping['guest']['pid']):
+                    raise RuntimeError('external process namespace mapping contradiction')
+                supervisor=trace.get('supervisor_identity');waiting=trace.get('waiter_identity')
+                if supervisor is None or waiting is None:
+                    raise RuntimeError('external supervisor or waiter identity missing')
+                wrapper_key=checked(supervisor)if tracer_pid==waiter['pid']else checked(waiting)
+                expected_parent=(host['pid'],host['starttime'])if tracer_pid==waiter['pid']else waiter_key
+                if (checked(supervisor)!=(tracer_pid,starttime(tracer))or wrapper_key!=waiter_key or
+                    (checked(waiting)if tracer_pid==waiter['pid']else (waiting['pid'],waiting['starttime']))!=expected_parent or
+                    supervisor['parent_pid']!=waiting['pid']or
+                    (tracer_pid!=waiter['pid']and supervisor['uids'][1]!=waiting['uids'][1])or
+                    any(p['boot_id']!=normalized['context']['boot_id']or p['pidns']!=normalized['context']['host_pidns']for p in(supervisor,waiting))):
+                    raise RuntimeError('external supervisor or waiter generation context contradiction')
+                if key in normalized['identities']:raise RuntimeError('external process overlaps normalized scope')
+                if any(pid==key[0]for pid,_ in normalized['identities']):
+                    raise RuntimeError('external normalized PID generation conflict')
+                if mapping['container']in{cid for cid,_ in normalized['containers']}or external_identity['pidns']in normalized['pidns']:
+                    raise RuntimeError('external container or namespace separation unproven')
+                if waiter_key in normalized['tracees']or waiter_key in normalized['tracers']or tracer_pid in{pid for pid,_ in normalized['tracers']}:
+                    raise RuntimeError('external waiter or tracer normalization overlap')
             total_trace=trace['inclusive_cpu_ns'];nested=trace['supervisor_reaped_children_ns']
             if (type(total_trace)is not int or type(nested)is not int or
                 not 0<=nested<=total_trace or type(waiter['inclusive_cpu_ns'])is not int or
