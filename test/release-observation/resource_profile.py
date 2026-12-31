@@ -60,7 +60,8 @@ class Meter:
             def flush(self):return meter.wrap('write_flush',self.f.flush)()
         def opened(path,*args,**kwargs):
             f=original_open(path,*args,**kwargs)
-            return Output(f)if path.suffix=='.jsonl'else f
+            mode=args[0] if args else kwargs.get('mode','r')
+            return Output(f)if path.suffix=='.jsonl' and mode in ('w','a','x')else f
         self.restore.append((Path,'open',original_open));Path.open=opened
         self.patch(Path,'write_text','write_flush');self.patch(Path,'replace','write_flush')
     def close(self):
