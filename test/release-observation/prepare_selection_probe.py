@@ -31,6 +31,15 @@ def archive(root,aid,size,digest,run):
     return root/'data'
 
 
+def invalidate_identity(values):
+    """Mutate one recorded identity, retaining legitimate empty startup samples."""
+    for proof in values['resources']['proof']:
+        for identity in proof['identities']:
+            identity['complete']=False
+            return dict(sample_at_ns=proof['sample_at_ns'],pid=identity['pid'],tid=identity['tid'])
+    raise RuntimeError('no identity available for the missing-data control')
+
+
 def controller(root):
     root.mkdir();entry=str(Path(__file__).with_name('run_awg.py').resolve())
     os.environ['KEENPROXY_NO_LOAD']='1'
@@ -71,6 +80,7 @@ def controller(root):
     # Derived adversarial copies are never labelled new live observations.
     bank=exp/'ba-baseline/cases/drain/results/observer'
     good=load_selected(bank)
+    missing_target=None
     for kind in ('operation','cookie','closed','unstable','foreign','missing','gap','close','time'):
         values=copy.deepcopy(good);active=values['echo']['last_active']['0']
         if kind=='operation':active['op']-=1
@@ -78,13 +88,13 @@ def controller(root):
         elif kind=='closed':active['tcp']['state']=7
         elif kind=='unstable':active['eligible']=False
         elif kind=='foreign':active['peer']=['127.0.0.1',1]
-        elif kind=='missing':values['resources']['proof'][0]['identities'][0]['complete']=False
+        elif kind=='missing':missing_target=invalidate_identity(values)
         elif kind=='gap':values['resources']['proof'].pop()
         elif kind=='close':values['echo']['events'][-1]['eligible']=True
         else:active['tcp']['snapshot_end_ns']=active['at_ns']+1
         if selected_coverage(values):raise RuntimeError('derived negative control admitted: '+kind)
     save(root/'replay.json',dict(historical=historical,final_frontiers=count,saved_selected_identity=checks,saved_full_quality=full_checks,
-        derived_controls=['operation','cookie','closed','unstable','foreign','missing','gap','close','time'],
+        missing_control_target=missing_target,derived_controls=['operation','cookie','closed','unstable','foreign','missing','gap','close','time'],
         workload_started=False,not_awg_acceptance=True,
         limitation='saved real records and derived controls; no new live timeout, registration or loaded CPU measurement; sequential captures remain sequential'))
 

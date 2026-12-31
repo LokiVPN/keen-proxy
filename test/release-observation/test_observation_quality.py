@@ -12,4 +12,20 @@ class SelectionQuality(unittest.TestCase):
         with self.assertRaises(RuntimeError):observation_quality({},[],{},'unrecognized')
 
 
+class MissingIdentityControl(unittest.TestCase):
+    def test_initial_empty_resource_frames_do_not_hide_the_target(self):
+        from prepare_selection_probe import invalidate_identity
+        empty=dict(sample_at_ns=10,identities=[])
+        real=dict(pid=1,tid=2,complete=True)
+        values=dict(resources=dict(proof=[empty,dict(sample_at_ns=20,identities=[real])]))
+        self.assertEqual(invalidate_identity(values),dict(sample_at_ns=20,pid=1,tid=2))
+        self.assertEqual(empty['identities'],[])
+        self.assertFalse(real['complete'])
+
+    def test_missing_target_fails_instead_of_skipping_the_control(self):
+        from prepare_selection_probe import invalidate_identity
+        with self.assertRaisesRegex(RuntimeError,'no identity'):
+            invalidate_identity(dict(resources=dict(proof=[dict(identities=[])])))
+
+
 if __name__=='__main__':unittest.main()
