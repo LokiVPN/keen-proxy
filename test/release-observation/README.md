@@ -175,3 +175,21 @@ earlier observer finish, an unrelated busy child, actual observer child CPU,
 nonzero normal exit and deliberate CPU after the last internal counter.
 This is a CI prerequisite for integration into the actual fixture supervisors;
 the existing AWG quality gate is not changed or newly certified by it.
+
+The terminal contract passed for exit 0/7 while excluding late fixture work
+and unrelated child CPU. The remaining integration issue is that container
+PID 1 has no ordinary wait4 parent in the diagnostic controller. An isolated
+host contract now tests PTRACE_SEIZE final wait4 from a non-parent, forwarding
+signals without syscall or memory tracing. The original parent must still
+reap its original PID/status. Exact external wait4 also measures the entire
+supervisor/sudo lifetime; its own previously reaped tracee CPU is normalized
+out rather than charging workload CPU again. All raw counters are retained.
+No attach failure or missing receipt is accepted as successful accounting.
+
+The validated raw collector is now selected by the diagnostic observer's
+real persistent Collector API; the legacy path remains the comparison
+control. The bounded writer rejects a full 16MiB file without a partial frame
+and marks collection incomplete. This stage tests those real APIs and the
+non-parent kernel boundary before enabling any AWG load. Actual PID-namespace
+mapping and proof of no workload after the real terminal hook still require
+integration evidence; the previous numerical AWG projection is not acceptance.

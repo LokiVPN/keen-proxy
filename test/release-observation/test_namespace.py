@@ -12,6 +12,21 @@ from observer_cpu import Accounting
 
 
 class NamespaceContracts(unittest.TestCase):
+    def test_real_optimized_pipe_retains_both_families_and_owned_exit_usage(self):
+        ledger=Accounting(); collector=Collector(ledger,optimized=True)
+        try:
+            first,second=collector.capture(),collector.capture()
+            self.assertEqual(second['sequence'],first['sequence']+1)
+            self.assertEqual(first['socket_encoding'],'raw+base64 inet_diag_msg')
+            self.assertEqual([p['family'] for p in first['cpu_phases']],[socket.AF_UNSPEC])
+            for record in first['sockets']:
+                self.assertIn(decode_record(record)['state'],range(1,13))
+        finally:
+            collector.close()
+        ledger.close()
+        self.assertTrue(ledger.snapshot()['complete'])
+        self.assertEqual(len(ledger.snapshot()['children']),1)
+
     def test_matches_original_ss_default_for_closed_time_wait_socket(self):
         with socket.socket() as listener:
             listener.bind(('127.0.0.1',0)); listener.listen(1)

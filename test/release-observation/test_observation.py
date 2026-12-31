@@ -14,6 +14,23 @@ from common import DAEMON, SERVER, SOURCE
 
 
 class ObservationContracts(unittest.TestCase):
+    def test_long_pause_cannot_turn_full_16_mib_trace_into_complete_data(self):
+        import io
+        import observer
+        counters=dict(observer.COUNTS,bytes=0,frames=0,cap=False)
+        output=io.StringIO()
+        with patch.object(observer,'COUNTS',counters):
+            row={'raw':'x'*65536}
+            while observer.write_frame(output,row):
+                pass
+            accepted=output.getvalue()
+            self.assertTrue(counters['cap'])
+            self.assertLessEqual(len(accepted),16*1024**2)
+            self.assertGreater(len(accepted),16*1024**2-66000)
+            self.assertFalse(observer.write_frame(output,row))
+            self.assertEqual(output.getvalue(),accepted)
+            self.assertEqual(counters['bytes'],len(accepted))
+
     def test_first_timeout_retains_both_namespaces_only_for_failed_owner(self):
         import observer
         with tempfile.TemporaryDirectory() as directory:

@@ -177,7 +177,7 @@ def namespace_tcp(pid):
     before = resource.getrusage(resource.RUSAGE_CHILDREN)
     try:
         if pid not in COLLECTORS:
-            COLLECTORS[pid] = Collector(CPU, pid)
+            COLLECTORS[pid] = Collector(CPU, pid, optimized=True)
         value = COLLECTORS[pid].capture()
         # The child formats text from its one validated decode. Re-inflating
         # every raw record here duplicates work without adding evidence.
@@ -261,13 +261,8 @@ def sampling_loop():
             cpu = time.thread_time_ns()
             try:
                 row = sample()
-                encoded = json.dumps(row, separators=(',', ':')) + '\n'
-                if COUNTS['bytes'] + len(encoded) > LIMIT:
-                    COUNTS['cap'] = True
+                if not write_frame(out, row):
                     break
-                out.write(encoded)
-                COUNTS['bytes'] += len(encoded)
-                COUNTS['frames'] += 1
                 if COUNTS['frames'] % 5 == 0:
                     out.flush()
                     metadata()
@@ -276,6 +271,18 @@ def sampling_loop():
             COUNTS['sampler_cpu_ns'] += time.thread_time_ns() - cpu
             STOP.wait(.1)
     metadata()
+
+
+def write_frame(out, row):
+    """A full trace cap invalidates collection; never truncate a frame."""
+    encoded = json.dumps(row, separators=(',', ':')) + '\n'
+    if COUNTS['bytes']+len(encoded) > LIMIT:
+        COUNTS['cap'] = True
+        return False
+    out.write(encoded)
+    COUNTS['bytes'] += len(encoded)
+    COUNTS['frames'] += 1
+    return True
 
 
 @CPU.measure('setup')

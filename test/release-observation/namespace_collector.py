@@ -150,7 +150,7 @@ def decode_record(record):
     return decode(raw)
 
 
-def serve():
+def serve(optimized=False):
     """One namespace entry and netlink socket for the collector's full life."""
     with socket.socket(socket.AF_NETLINK, socket.SOCK_RAW, 4) as netlink:
         netlink.bind((0, 0))
@@ -161,9 +161,10 @@ def serve():
             if command != b'capture\n':
                 raise RuntimeError('invalid collector request')
             began = time.monotonic_ns()
-            rows, sequence, output, phases = dump(netlink, sequence)
+            rows, sequence, output, phases = dump(netlink, sequence,
+                                                  combined=optimized, raw_records=optimized)
             result = {'at_ns': began, 'finished_ns': time.monotonic_ns(), 'sockets': rows,
-                      'socket_encoding': 'zlib+base64 inet_diag_msg',
+                      'socket_encoding': ('raw+base64' if optimized else 'zlib+base64')+' inet_diag_msg',
                       'output': output,
                       'cpu_phases': phases,
                       'phase_cpu_contract': 'breakdown only; included once in lifetime wait4',
@@ -177,8 +178,11 @@ def serve():
 
 class Collector:
     """Serialize bounded requests; the CPU ledger alone owns child reaping."""
-    def __init__(self, ledger, pid=None):
+    def __init__(self, ledger, pid=None, optimized=False):
         args = [sys.executable, '-B', str(Path(__file__).resolve())]
+        self.sequence_step = 1 if optimized else 2
+        if optimized:
+            args.append('--optimized')
         if pid is not None:
             args = ['nsenter', '-t', str(pid), '-n', *args]
         self.ledger, self.lock = ledger, threading.Lock()
@@ -209,7 +213,7 @@ class Collector:
             if length > CAP:
                 raise RuntimeError('namespace capture cap')
             value = json.loads(self.read(length,deadline))
-            if (value['sequence'] != self.sequence+2 or value['namespace_inode'] != self.namespace_inode or
+            if (value['sequence'] != self.sequence+self.sequence_step or value['namespace_inode'] != self.namespace_inode or
                     not began <= value['at_ns'] <= value['finished_ns'] <= time.monotonic_ns()):
                 raise RuntimeError('stale or incomplete namespace capture')
             self.sequence = value['sequence']
@@ -238,4 +242,4 @@ class Collector:
 
 
 if __name__ == '__main__':
-    serve()
+    serve(optimized=sys.argv[1:] == ['--optimized'])
