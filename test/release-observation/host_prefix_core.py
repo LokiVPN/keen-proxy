@@ -81,4 +81,4 @@ class Prefix:
             self_at_finish_ns=time.process_time_ns(),
             source_hashes={n:hashlib.sha256(Path(__file__).with_name(n).read_bytes()).hexdigest()
                 for n in ['host_prefix.py','host_prefix_core.py','host_registration.py']},
-            scope='cold initialization plus actual registration only; legacy backend and tracers remain fully charged, not candidate savings')))
+            scope='cold initialization plus actual registration only; legacy backend and tracers remain fully charged, not candidate savings'))
