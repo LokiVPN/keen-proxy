@@ -54,15 +54,18 @@ class Phases:
         self.patch(json,'dumps','encode')
         self.patch(Path,'write_text','write_flush')
         self.patch(Path,'replace','write_flush')
-        original_open=open;meter=self
+        original_open=Path.open;meter=self
         class Output:
             def __init__(self, file):self.file=file
             def __enter__(self):self.file.__enter__();return self
             def __exit__(self,*args):return meter.wrap('write_flush',self.file.__exit__)(*args)
             def write(self,*args):return meter.wrap('write_flush',self.file.write)(*args)
             def flush(self):return meter.wrap('write_flush',self.file.flush)()
-        observer.open=lambda *args,**kwargs:Output(original_open(*args,**kwargs))
-        self.restore.append((observer,'open',None))
+        def opened(path,*args,**kwargs):
+            file=original_open(path,*args,**kwargs)
+            return Output(file) if path.suffix=='.jsonl' else file
+        self.restore.append((Path,'open',original_open))
+        Path.open=opened
 
     def close(self):
         for owner,key,value in reversed(self.restore):
@@ -81,7 +84,38 @@ class BoundedStop(threading.Event):
         return result
 
 
-def worker(root, enabled):
+class SchedFiles:
+    """Own proc handles only while the exact registered thread objects live."""
+    def __init__(self, threads, original):
+        self.threads={t.native_id:t for t in threads};self.files={};self.original=original
+        for tid in self.threads:
+            self.files[tid]=os.open(f'/proc/{os.getpid()}/task/{tid}/schedstat',os.O_RDONLY)
+        self.checks=0
+        self.verify()
+        tid=next(iter(self.files));os.close(self.files[tid])
+        if self.read(os.getpid(),tid)is not None:raise RuntimeError('closed proc descriptor admitted')
+        self.files[tid]=os.open(f'/proc/{os.getpid()}/task/{tid}/schedstat',os.O_RDONLY)
+        if self.read(os.getpid()+1,tid)is not None or self.read(os.getpid(),-1)is not None:
+            raise RuntimeError('foreign or absent thread admitted')
+    def read(self,pid,tid):
+        if pid!=os.getpid() or tid not in self.files or not self.threads[tid].is_alive():return None
+        try:
+            values=[int(x)for x in os.pread(self.files[tid],4096,0).split()]
+            return values if len(values)==3 else None
+        except (OSError,ValueError):return None
+    def verify(self):
+        for tid in self.threads:
+            low=self.original(os.getpid(),tid);value=self.read(os.getpid(),tid);high=self.original(os.getpid(),tid)
+            if low is None or value is None or high is None or not all(a<=b<=c for a,b,c in zip(low,value,high)):
+                raise RuntimeError('persistent sched counters fail live fresh-path bracket')
+            self.checks+=1
+    def close(self):
+        for fd in self.files.values():os.close(fd)
+        self.files.clear()
+
+
+def worker(root, mode):
+    enabled=mode=='on'
     import observer
     os.sched_setaffinity(0,sorted(os.sched_getaffinity(0))[:2])
     root.mkdir(parents=True);observer.OUT=root/'data';observer.OUT.mkdir()
@@ -109,7 +143,7 @@ def worker(root, enabled):
         finally:
             if cid is not None:observer.observe('close',cid)
             sock.close()
-    meter=Phases();installed=False
+    meter=Phases();installed=False;cache=None;original_sched=observer.sched
     try:
         with socket.socket()as listener:
             listener.bind(('127.0.0.1',0));listener.listen(32)
@@ -125,19 +159,31 @@ def worker(root, enabled):
                 if reply!=payload:raise RuntimeError('synthetic stream pattern mismatch')
             if not all(event.wait(5)for event in ready):raise RuntimeError('incomplete 32-thread setup')
             time.sleep(.25)  # Settle initial delayed ACKs before the paired sampler window.
+            if mode=='cached':
+                cache=SchedFiles(threads,original_sched);observer.sched=cache.read
             if enabled:meter.install(observer);installed=True
             observer.start('echo');observer.THREAD.join(35)
             if observer.THREAD.is_alive():raise RuntimeError('bounded sampler did not stop')
             if installed:meter.close();installed=False
+            if cache is not None:cache.verify()
     finally:
         if installed:meter.close()
         observer.STOP.set()
+        observer.sched=original_sched
         for client in clients:
             try:client.sendall(b'!');client.shutdown(socket.SHUT_WR)
             except OSError:pass
         for thread in threads:thread.join(3)
         for client in clients:client.close()
     if errors or any(t.is_alive()for t in threads):raise RuntimeError('owned handler failed or did not exit: '+str(errors))
+    cache_checks=0
+    if cache is not None:
+        cache_checks=cache.checks
+        if any(cache.read(os.getpid(),t.native_id)is not None for t in threads):
+            raise RuntimeError('dead thread admitted by cached sched handle')
+        cache.close()
+        if any(cache.read(os.getpid(),t.native_id)is not None for t in threads):
+            raise RuntimeError('closed sched handle admitted')
     post=observer.sample()
     if post['rows']:raise RuntimeError('closed socket admitted after completion')
     observer.finish();receipt=observer.CPU.snapshot()
@@ -174,7 +220,10 @@ def worker(root, enabled):
     plain=time.thread_time_ns()-start;start=time.thread_time_ns()
     for _ in range(10000):counted()
     counted_ns=time.thread_time_ns()-start
-    phases=meter.rows;entry=phases.get('entry',{}).get('inclusive_ns')
+    phases=meter.rows
+    if enabled and phases.get('write_flush',{}).get('calls')!=323:
+        raise RuntimeError('sampler stream write/flush/close phases are incomplete')
+    entry=phases.get('entry',{}).get('inclusive_ns')
     named=('tcp_info','sched','rows','metadata','cpu_snapshot','encode','write_flush')
     exclusive=sum(phases.get(n,{}).get('exclusive_ns',0)for n in named)
     residual=None if entry is None else entry-exclusive
@@ -183,7 +232,7 @@ def worker(root, enabled):
         if isinstance(value,dict):return {k:structure(v)for k,v in sorted(value.items())}
         if isinstance(value,list):return sorted([structure(v)for v in value],key=repr)
         return type(value).__name__
-    save(root/'result.json',dict(metadata_shape=structure(summary),enabled=enabled,frames=len(frames),active_rows=FRAMES*32,bytes=size,
+    save(root/'result.json',dict(mode=mode,sched_freshness_checks=cache_checks,metadata_shape=structure(summary),enabled=enabled,frames=len(frames),active_rows=FRAMES*32,bytes=size,
         shape=sorted(shape),semantic_sha256=hashlib.sha256(json.dumps(semantic).encode()).hexdigest(),
         period_wait_seconds=.1,interval_min_ns=min(gaps),interval_median_ns=statistics.median(gaps),interval_max_ns=max(gaps),
         sampler_thread_cpu_ns=sum(t['categories'].get('sampler',0)for t in receipt['threads']),
@@ -196,7 +245,7 @@ def controller(directory):
     directory.mkdir(parents=True);pairs=[];children=[]
     here=str(Path(__file__).resolve())
     for index in range(3):
-        order=('off','on')if index%2==0 else('on','off');results={};usage={}
+        order=(('off','on','cached'),('cached','on','off'),('on','off','cached'))[index];results={};usage={}
         for mode in order:
             root=directory/f'{index}-{mode}'
             r=waited([sys.executable,'-B',here,'worker',str(root),mode],directory/f'{index}-{mode}-wait4.json')
@@ -204,20 +253,24 @@ def controller(directory):
             if r['exit']!=0:raise RuntimeError('phase worker failed; preserve partial data')
             results[mode]=json.loads((root/'result.json').read_text());usage[mode]=r['cpu_ns']
         for key in ('frames','active_rows','shape','metadata_shape','semantic_sha256','period_wait_seconds','closed_rows','closed_admitted'):
-            if results['off'][key]!=results['on'][key]:raise RuntimeError('profiling changed data completeness or admission')
-        pairs.append(dict(pair=index,order=order,full_off_ns=usage['off'],full_on_ns=usage['on'],full_meter_delta_ns=usage['on']-usage['off'],
+            if results['off'][key]!=results['on'][key]or results['off'][key]!=results['cached'][key]:raise RuntimeError('profiling changed data completeness or admission')
+        pairs.append(dict(cached_full_ns=usage['cached'],full_cached_saving_ns=usage['off']-usage['cached'],
+            cached_sampler_saving_ns=results['off']['sampler_thread_cpu_ns']-results['cached']['sampler_thread_cpu_ns'],
+            bytes_cached=results['cached']['bytes'],interval_cached=results['cached']['interval_median_ns'],
+            pair=index,order=order,full_off_ns=usage['off'],full_on_ns=usage['on'],full_meter_delta_ns=usage['on']-usage['off'],
             sampler_meter_delta_ns=results['on']['sampler_thread_cpu_ns']-results['off']['sampler_thread_cpu_ns'],
             on_phases=results['on']['phases'],unattributed_including_meter_ns=results['on']['unattributed_including_meter_ns'],
             bytes_off=results['off']['bytes'],bytes_on=results['on']['bytes'],
             interval_off=results['off']['interval_median_ns'],interval_on=results['on']['interval_median_ns']))
-    if len({x['pid']for x in children})!=6:raise RuntimeError('duplicate child receipt')
+    if len({x['pid']for x in children})!=9:raise RuntimeError('duplicate child receipt')
     save(directory/'comparison.json',dict(pairs=pairs,children=children,child_cpu_ns=sum(x['cpu_ns']for x in children),
         median_full_meter_delta_ns=statistics.median(p['full_meter_delta_ns']for p in pairs),
+        median_full_cached_saving_ns=statistics.median(p['full_cached_saving_ns']for p in pairs),
         limitation='200 fixed 0.1s frames and 32 own sockets per arm; never an AWG denominator or a 0.408284 saving proof'))
 
 
 if __name__=='__main__':
-    if sys.argv[1]=='worker':worker(Path(sys.argv[2]),sys.argv[3]=='on')
+    if sys.argv[1]=='worker':worker(Path(sys.argv[2]),sys.argv[3])
     elif sys.argv[1]=='controller':controller(Path(sys.argv[2]))
     else:
         if os.environ.get('GITHUB_ACTIONS')!='true' or os.environ.get('GITHUB_REPOSITORY_ID')!='1467580052':
@@ -228,4 +281,4 @@ if __name__=='__main__':
         comparison=json.loads((root/'results/comparison.json').read_text());children=comparison['child_cpu_ns']
         if children>r['cpu_ns']:raise RuntimeError('child normalization failed')
         save(root/'full-cpu.json',dict(total_ns=r['cpu_ns'],children_subset_ns=children,controller_self_ns=r['cpu_ns']-children,
-            boundary='exact wait4 through controller and all six workers exit; GNU time outside is inclusive and overlaps'))
+            boundary='exact wait4 through controller and all nine workers exit; GNU time outside is inclusive and overlaps'))

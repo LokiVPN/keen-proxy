@@ -370,3 +370,25 @@ and interval distributions remain separate measurable effects. The 16MiB
 cap still invalidates incomplete evidence. This stand does not profile
 namespace-collector children, real AWG contention or pending-write classify
 frequency, and stage cost is neither achievable saving nor 5% acceptance.
+
+Run 52893292167 preserved 32 connections and measured phases, but the
+write/flush wrapper targeted observer.open while the real stream uses
+Path.open. Its 82 I/O calls covered metadata only; stream I/O remained in
+residual/full CPU. The corrected profiler wraps only Path.open JSONL streams
+and requires all 323 write/flush/close/metadata calls. No prior result is
+relabeled complete for that dedicated phase.
+
+Its largest exclusive phase was sched (median 0.126905071 CPU-s for 6400
+reads). A new isolated arm reuses owned schedstat descriptors with pread at
+offset zero while the exact registered Thread objects live. Fresh-path
+monotone brackets before/after the window verify all 32 handles. Closed
+descriptors, foreign/missing TIDs and dead threads must return no data, and
+all descriptors close before worker exit. Setup and verification costs stay
+in full wait4 CPU. This is not installed in the live observer.
+
+Three triples rotate original off, corrected profile on and unprofiled cached
+sched. Each arm retains 200 frames/32 connections, data shape, byte semantics
+and closed-socket exclusion. Original-versus-cached actual full CPU savings
+are separate from profiling overhead and phase cost. Neither a measured
+stage cost nor a scaled forecast establishes 0.408284 savings or loaded
+AWG admission. No AWG, LuCI, standard CI or old encoder replay is enabled.
