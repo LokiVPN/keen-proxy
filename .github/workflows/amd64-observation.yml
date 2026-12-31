@@ -13,7 +13,7 @@ concurrency:
 
 jobs:
   validate:
-    name: Fresh path starttime acquisition cost comparison (no AWG)
+    name: Joint own and fresh-path resource cost (no AWG)
     permissions:
       contents: read
       actions: read
@@ -21,7 +21,7 @@ jobs:
       github.repository_id == '1467580052' &&
       github.ref == 'refs/heads/chore/awg-amd64-observation' &&
       github.event_name == 'push' && github.event.deleted == false &&
-      github.event.before == 'bbbeff04c702322442475577bf5aa6f12be9c6a6' &&
+      github.event.before == '5ce84f0e411977f18fa201b3353e362c2a129075' &&
       github.event.created == false && github.event.forced == false && github.run_attempt == 1
     runs-on: ubuntu-24.04
     timeout-minutes: 10
@@ -37,17 +37,17 @@ jobs:
           python3 -B -m py_compile test/release-observation/*.py
           python3 -B -m py_compile test/openwrt/crash.py test/openwrt/qemu.py
           make check-language
-      - name: Compare equivalent fresh path readers with full post-capture identity proof
+      - name: Compare complete joint costs with the verified fresh path reader
         run: |
           mkdir -p "$RUNNER_TEMP/phase-audit"
-          sudo env GITHUB_ACTIONS=true GITHUB_REPOSITORY_ID=1467580052 KEENPROXY_SCHED_SCALE=1 KEENPROXY_FRESH_RAW_COMPARE=1 \
-            unshare --net /bin/bash -c 'set -eu; ip link set lo up; exec /usr/bin/time -v -o "$1/launcher-time.txt" python3 -B test/release-observation/statfd_cost.py "$1/experiment"' stand "$RUNNER_TEMP/phase-audit"
+          sudo env GITHUB_ACTIONS=true GITHUB_REPOSITORY_ID=1467580052 KEENPROXY_SCHED_SCALE=1 KEENPROXY_JOINT_STATFD=1 KEENPROXY_JOINT_FRESHRAW=1 \
+            unshare --net /bin/bash -c 'set -eu; ip link set lo up; exec /usr/bin/time -v -o "$1/launcher-time.txt" python3 -B test/release-observation/dynamic_cost.py "$1/experiment"' stand "$RUNNER_TEMP/phase-audit"
           sudo chown -R "$(id -u):$(id -g)" "$RUNNER_TEMP/phase-audit"
       - name: Preserve owned synthetic counters and full process receipts
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: freshpath-resource-cost-${{ github.run_id }}-${{ github.run_attempt }}
+          name: joint-freshpath-cost-${{ github.run_id }}-${{ github.run_attempt }}
           retention-days: 14
           if-no-files-found: error
           path: ${{ runner.temp }}/phase-audit/

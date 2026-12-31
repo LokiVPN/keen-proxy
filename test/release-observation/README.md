@@ -606,3 +606,19 @@ replaced by the cached FD. Extra proof serialization stays in whole wait4.
 The comparison measures whether a profiled acquisition cost is removable;
 no phase cost or historical gain is counted as demonstrated saving.
 No AWG, joint or application workload runs in this resource-only test.
+
+### Direct joint fresh-reader comparison
+
+`KEENPROXY_JOINT_FRESHRAW=1` together with `KEENPROXY_JOINT_STATFD=1`
+selects the verified new fresh-path reader only for the candidate resource
+worker in the joint AB/BA stand. Each arm retains two 279-frame own socket
+workers (17,856 own reads) and one 424-frame dynamic resource worker
+(11,784 periodic plus 33 final reads), raw identity chronology, all held
+FD evidence and per-group fresh open/read/close counts totalling 11,817.
+Complete external worker/controller CPU contains every probe and output.
+
+This directly measures the combined candidate; separate historical own and
+resource savings are never summed. Phase counters are disabled. Working
+observer/application, original I/O, cadence, caps and standard criteria are
+unchanged. Empty resource TCP and controlled membership do not certify
+AWG, numeric ID reuse or a read/exit race. No application workload runs.

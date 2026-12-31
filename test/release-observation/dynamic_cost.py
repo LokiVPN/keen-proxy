@@ -176,7 +176,9 @@ def controller(root):
             for role in ('own0','own1','resources'):
                 name=f'{pair}-{mode}-{role}';directory=root/name
                 argv=[sys.executable,'-B',here,'resource',str(directory),mode]if role=='resources'else[sys.executable,'-B',sampler,'worker',str(directory),mode]
-                if role=='resources' and mode=='cached' and os.environ.get('KEENPROXY_JOINT_STATFD')=='1':argv+=['plain','statfd']
+                if role=='resources' and mode=='cached' and os.environ.get('KEENPROXY_JOINT_STATFD')=='1':
+                    argv+=['plain','statfd']
+                    if os.environ.get('KEENPROXY_JOINT_FRESHRAW')=='1':argv.append('freshraw')
                 r=waited(argv,root/(name+'-wait4.json'));receipts.append(r);costs[mode]+=r['cpu_ns']
                 if r['exit']!=0:raise RuntimeError('joint worker failed; preserve incomplete data')
                 e=json.loads((directory/'result.json').read_text())
@@ -192,6 +194,10 @@ def controller(root):
                         if len(life['registered'])!=65 or len(life['closed'])!=65 or len(life['after_exit'])!=33:raise RuntimeError('stat-FD lifetime incomplete')
                         if any(q['held_starttimes']!=q['starttimes']for q in e['proof']):raise RuntimeError('held identity differs from independent fresh path')
                         if any(x['admitted']or x['raw_after_close']['error']['errno']!=9 for x in life['closed']):raise RuntimeError('stat close proof invalid')
+                        if os.environ.get('KEENPROXY_JOINT_FRESHRAW')=='1':
+                            if not e['fresh_path_io']['enabled']or any(e['fresh_path_io'][k]!=11817 for k in ('opened','read','closed')):raise RuntimeError('fresh path FD lifetime incomplete')
+                            for q in e['proof']:
+                                if any(q['fresh_io_after'][k]-q['fresh_io_before'][k]!=len(q['expected'])for k in ('opened','read','closed')):raise RuntimeError('fresh path per-sample evidence incomplete')
                     signatures.append(dict(frames=e['frames'],reads=e['sampling_reads'],membership=[len(x['expected'])for x in e['proof']]))
             semantics[mode]=signatures
         if semantics['off']!=semantics['cached']:raise RuntimeError('joint completeness or semantics changed')
