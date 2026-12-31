@@ -79,7 +79,7 @@ def bind_registration(control,role,mapping,meta,tracer_pid):
 
 
 def bind_live_child(control,request):
-    """Resolve a still-live role child without waiting for or reaping it."""
+    """Resolve a live child; retain the existing census without another poll/reap."""
     if int(request['owner_stat'].split()[0])!=request['owner_pid']or int(request['child_stat'].split()[0])!=request['child_pid']:
         raise RuntimeError('observer child guest identity contradiction')
     matches=[]
@@ -93,16 +93,18 @@ def bind_live_child(control,request):
     if request['collector_sha256']!=sources()['namespace_collector.py']:
         raise RuntimeError('observer child collector source mismatch')
     for task in Path(f"/proc/{owner['pid']}/task").iterdir():pids.update(int(x)for x in(task/'children').read_text().split())
-    found=[]
+    found=[];owner_children=[]
     for pid in pids:
         child=capture(pid)
+        owner_children.append(child)
         if child['nspid'][-1]==request['child_pid']and child['starttime']==generation(request['child_stat']):found.append(child)
     if len(found)!=1:raise RuntimeError('observer child host generation missing or ambiguous')
     child=found[0]
     if (checked(owner)!=checked(binding['tracee'])or child['parent_pid']!=owner['pid']or child['pidns']!=owner['pidns']or
         child['uids']!=owner['uids']or int(child['netns'].split('[')[1][:-1])!=request['namespace_inode']):
         raise RuntimeError('observer child owner or namespace contradiction')
-    value=dict(context=load_context(control),role=role,owner=owner,child=child,request=request)
+    value=dict(context=load_context(control),role=role,owner=owner,child=child,request=request,
+               owner_children=owner_children)
     path=control/f"child-{child['pid']}-{child['starttime']}.json"
     if path.exists():raise RuntimeError('duplicate observer child registration')
     path.write_text(json.dumps(value,indent=2)+'\n');return value

@@ -926,10 +926,39 @@ cannot yield a complete exact CPU. Default/original does not opt into the new
 binding. Selected staging includes the identity module and its manifest hash;
 observer.py and application I/O remain unchanged.
 
-The next no-traffic control extends the existing joint producer/consumer case
-with one actual optimized Collector using nsenter into its own network namespace.
-It creates no TCP workload. Raw namespace output, host binding and ledger child
-exit are retained; nonzero child CPU is required. The earlier 21 controls remain,
-with seven additional derived missing-binding, generation, owner, namespace,
-missing-receipt, double-inclusion and handoff-overlap cases. Their inputs are
-clearly derivative. No test wall duration is a resource window or 5% result.
+The preceding no-traffic control verified one actual optimized Collector in its
+parent's own network namespace. Its evidence remains limited to that case.
+The current joint producer/consumer control matches observer.namespace_tcp's
+one persistent Collector per target PID on a shared CPU ledger. The fixture's
+client role creates its own network namespace with unshare, charging setup to
+its ledger. Echo owns two actual Collector children targeting echo and client;
+the second performs nsenter into that distinct, owned network namespace.
+The network-none container and its existing privileges are unchanged. No host
+network namespace, TCP workload or additional namespace-holder process is used.
+
+The echo fixture imports the unchanged observer before exit callbacks, uses
+its actual namespace_tcp cache and CPU ledger, and retains its original
+terminal callback. It configures only the fixture role/output, without starting
+the sampler. The first calls lazily create the two collectors in target order;
+the next call per target reuses its persistent child. Each makes two real
+inet_diag captures; native dump completion remains distinct from the wrapper's
+later completion. Sequence numbers, target inode and guest/host generations
+are retained. The existing producer
+census also saves its raw live owner-child records, without another poll or
+wait owner. The second binding's census proves both children still live before
+release/close. Original receipts, independent producer files, role snapshots,
+final_accounting and external reconciliation include each nonzero child wait4
+once, without adding inclusive parent counters twice. Client namespace setup,
+controller work, terminal tails and the separate ownership handoff remain in
+their original accounting scopes; raw counters and discrepancies are preserved.
+
+The earlier 21 identity and seven child-derived refusals remain. Six additional
+derived controls remove the second exit or producer record, duplicate it, cross
+the two real child identities or requested target namespaces, or overlap the
+second child with handoff. Reordering valid bindings remains accepted because
+identity, not list position, defines membership. These are derivative controls,
+not kernel events. The working observer, its close/wait order, server I/O and
+excluded AWG command/guard are unchanged. No test wall duration supplies a
+resource window or 5% result. This control does not establish a real timeout,
+fresh per-operation socket proof, ACK progress, loaded make purity or a real
+loaded handoff measurement. Historical live completeness/CPU failures remain.
