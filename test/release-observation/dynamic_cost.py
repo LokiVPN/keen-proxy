@@ -1,0 +1,140 @@
+"""CI-only joint real-sampler cost with controlled owned-child membership.
+
+Two socket samplers and one resource sampler are charged together per arm.
+The resource namespace has no application traffic; no loaded AWG claim follows.
+"""
+import json
+import os
+from pathlib import Path
+import signal
+import sys
+import time
+from dynamic_sched import child
+from foreign_sched_lifetime import receive, stat, read
+from sampler_checks import save, waited
+
+FRAMES=424
+CHANGES={95:b'h',164:b'r',259:b'h',328:b'r'}
+
+
+class Stop:
+    """Preserve normal waits and stop only after the prescribed full frames."""
+    def __init__(self):
+        import threading
+        self.event=threading.Event();self.count=0
+    def is_set(self):return self.event.is_set()
+    def set(self):self.event.set()
+    def wait(self,timeout=None):
+        v=self.event.wait(timeout)
+        if timeout==.1:
+            self.count+=1
+            if self.count==FRAMES:self.set()
+        return v
+
+
+def resource_worker(root,cached):
+    import observer
+    root.mkdir(parents=True);observer.OUT=root/'data';observer.OUT.mkdir();observer.STOP=Stop()
+    cr,cw=os.pipe();rr,rw=os.pipe();pid=os.fork()
+    if pid==0:
+        os.close(cw);os.close(rr)
+        try:child(cr,rw)
+        except BaseException:os._exit(7)
+        os._exit(0)
+    os.close(cr);os.close(rw);handles={};starts={};reaped=False;finished=False;proof=[];retired=[];closures=[]
+    ready=None;owner=None;index=0;original_sample=observer.sample;original_sched=observer.sched
+    observer.PROCESSES['owned']=pid
+    def cached_read(process,tid):
+        tid=int(tid)
+        if process!=pid or tid not in handles:return None
+        result=read(handles[tid],True)
+        return result['value']if result['admitted']else None
+    def sampled():
+        nonlocal index,ready
+        if index in CHANGES:
+            os.write(cw,CHANGES[index]);ready=receive(rr)
+        expected=set(ready['tids'])|{pid};deadline=time.monotonic()+2
+        while {int(t.name)for t in Path(f'/proc/{pid}/task').iterdir()}!=expected:
+            if time.monotonic()>deadline:raise RuntimeError('incomplete owned task transition')
+            time.sleep(.01)
+        if stat(pid,pid)!=owner:raise RuntimeError('owned process identity changed')
+        if cached:
+            for tid in set(handles)-expected:
+                retired.append(dict(tid=tid,starttime=starts[tid],raw=read(handles[tid],False)))
+                fd=handles.pop(tid);os.close(fd);closures.append(dict(tid=tid,fd=fd,after_close=read(fd,False)));starts.pop(tid)
+            for tid in expected:
+                before=stat(pid,tid)
+                if tid not in handles:
+                    handles[tid]=os.open(f'/proc/{pid}/task/{tid}/schedstat',os.O_RDONLY);starts[tid]=before
+                if starts[tid]!=before:raise RuntimeError('stale task identity')
+        row=original_sample()
+        tasks=row['tasks']
+        if {x['tid']for x in tasks}!=expected or any(x['schedstat']is None for x in tasks):raise RuntimeError('missing task data')
+        # This validation remains in both arms, and is charged rather than hidden.
+        identities={tid:stat(pid,tid)for tid in expected}
+        if cached and any(identities[tid]!=starts[tid]for tid in expected):raise RuntimeError('task changed during capture')
+        proof.append(dict(index=index,expected=sorted(expected),starttimes=identities,fd=dict(handles),at_ns=row['at_ns']))
+        index+=1
+        return row
+    observer.sample=sampled
+    if cached:observer.sched=cached_read
+    try:
+        ready=receive(rr);owner=stat(pid,pid)
+        observer.start('resources');observer.THREAD.join(65)
+        if observer.THREAD.is_alive():raise RuntimeError('resource sampler did not stop')
+        observer.finish();finished=True  # Includes final sample/metadata and collector shutdown.
+        receipt=observer.CPU.snapshot()
+        summary=json.loads((observer.OUT/'resources-summary.json').read_text())
+        frames=[json.loads(x)for x in(observer.OUT/'resources.jsonl').read_text().splitlines()]
+        if len(frames)!=FRAMES or summary['cap']or summary['errors']or not receipt['complete']:raise RuntimeError('incomplete resource evidence')
+        if sum(len(f['tasks'])for f in frames)!=11784:raise RuntimeError('foreign read volume changed')
+        if not any('tcp'in f for f in frames):raise RuntimeError('namespace capture missing')
+        os.write(cw,b'x');cp,status,u=os.wait4(pid,0);reaped=True
+        child_receipt=dict(pid=cp,status=status,cpu_ns=round((u.ru_utime+u.ru_stime)*1e9),user_seconds=u.ru_utime,system_seconds=u.ru_stime)
+        if status!=0:raise RuntimeError('owned child failed')
+        after=[dict(tid=t,raw=read(fd,False))for t,fd in handles.items()]
+        save(root/'result.json',dict(cached=cached,frames=FRAMES,sampling_reads=11784,proof=proof,retired=retired,after_exit=after,child_wait4=child_receipt,exclusive_cpu=receipt,bytes=(observer.OUT/'resources.jsonl').stat().st_size,limitation='barrier changes; no forced reuse or race during pread; empty own namespace TCP'))
+    finally:
+        observer.STOP.set();observer.sample=original_sample;observer.sched=original_sched
+        if not finished:
+            try:observer.finish()
+            except Exception as exc:save(root/'incomplete-cleanup.json',dict(error=type(exc).__name__))
+        if not reaped:
+            try:os.kill(pid,signal.SIGKILL)
+            except ProcessLookupError:pass
+            cp,status,u=os.wait4(pid,0);save(root/'incomplete-child.json',dict(pid=cp,status=status,cpu_ns=round((u.ru_utime+u.ru_stime)*1e9)))
+        for tid,fd in handles.items():os.close(fd);closures.append(dict(tid=tid,fd=fd,after_close=read(fd,False)))
+        save(root/'closed-fds.json',closures);os.close(cw);os.close(rr)
+
+
+def controller(root):
+    root.mkdir(parents=True);receipts=[];pairs=[];here=str(Path(__file__).resolve());sampler=str(Path(__file__).with_name('sampler_phases.py').resolve())
+    for pair,order in enumerate([('off','cached'),('cached','off')]):
+        costs={};semantics={}
+        for mode in order:
+            costs[mode]=0;signatures=[]
+            for role in ('own0','own1','resources'):
+                name=f'{pair}-{mode}-{role}';directory=root/name
+                argv=[sys.executable,'-B',here,'resource',str(directory),mode]if role=='resources'else[sys.executable,'-B',sampler,'worker',str(directory),mode]
+                r=waited(argv,root/(name+'-wait4.json'));receipts.append(r);costs[mode]+=r['cpu_ns']
+                if r['exit']!=0:raise RuntimeError('joint worker failed; preserve incomplete data')
+                e=json.loads((directory/'result.json').read_text())
+                if role!='resources':signatures.append({k:e[k]for k in('frames','active_rows','shape','metadata_shape','semantic_sha256','closed_rows','closed_admitted')})
+                else:signatures.append(dict(frames=e['frames'],reads=e['sampling_reads'],membership=[len(x['expected'])for x in e['proof']]))
+            semantics[mode]=signatures
+        if semantics['off']!=semantics['cached']:raise RuntimeError('joint completeness or semantics changed')
+        pairs.append(dict(pair=pair,order=order,off_full_ns=costs['off'],cached_full_ns=costs['cached'],saving_ns=costs['off']-costs['cached'],target_ns=408284000))
+    save(root/'comparison.json',dict(pairs=pairs,worker_subsets_ns=sum(r['cpu_ns']for r in receipts),receipts=receipts,limitation='joint measured experiment, no addition of prior savings; no AWG acceptance'))
+
+
+if __name__=='__main__':
+    if sys.argv[1]=='resource':resource_worker(Path(sys.argv[2]),sys.argv[3]=='cached')
+    elif sys.argv[1]=='controller':controller(Path(sys.argv[2]))
+    else:
+        if os.environ.get('GITHUB_ACTIONS')!='true'or os.environ.get('GITHUB_REPOSITORY_ID')!='1467580052':raise SystemExit('isolated CI only')
+        root=Path(sys.argv[1]);root.mkdir(parents=True)
+        r=waited([sys.executable,'-B',__file__,'controller',str(root/'results')],root/'controller-wait4.json')
+        if r['exit']!=0:raise SystemExit('joint experiment failed')
+        c=json.loads((root/'results/comparison.json').read_text());subset=c['worker_subsets_ns']
+        if subset>r['cpu_ns']:raise RuntimeError('overlapping CPU subsets')
+        save(root/'full-cpu.json',dict(total_ns=r['cpu_ns'],worker_subsets_ns=subset,controller_own_ns=r['cpu_ns']-subset))

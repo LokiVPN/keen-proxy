@@ -479,3 +479,23 @@ reuse or exit during pread and is not a cheap refresh implementation: full
 identity checks are intentional and charged. No dynamic cache is installed
 in the working observer. It closes a membership evidence gap before any
 performance comparison or AWG attempt; it is not a savings/budget claim.
+
+### Joint real sampler and dynamic resource cost
+
+`dynamic_cost.py` compares AB/BA pairs, each arm containing two real
+279-frame own-socket workers (17,856 own reads) and one real resource
+sampling loop (424 frames, 11,784 sampling reads). Dynamic child membership
+is 33/17/33/17/33 including its main task over 95/69/95/69/96 frames.
+All final checkpoint reads remain charged in full CPU beyond these counts.
+No previous experiment's saving is added. Full controller wait4 contains
+all workers and their reaped fixture/collector children as subsets.
+
+Only this experiment enters a fresh owned network namespace with loopback.
+The resource path keeps normal cgroup, task discovery, TCP namespace capture,
+0.1s/0.2s scheduling, metadata, CPU accounting and serialization. Its TCP
+namespace is empty, so this cannot predict loaded collector cost. Own socket
+workers retain the existing byte/cookie/closure checks and 16 MiB per trace.
+The candidate's discovery and identity validation are charged; raw retired
+FD probes and closure receipts survive. Membership is barrier-controlled,
+not a forced exit during pread or a numeric-ID reuse proof. No candidate
+is installed in the working observer; no AWG or application run occurs.
