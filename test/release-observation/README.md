@@ -157,3 +157,21 @@ It retains encoding CPU as an overlapping diagnostic subset of lifetime CPU,
 never as a subtractable cost. Both orders and all three encodings/requests
 are measured; stable TCP counters and skmem are compared as well as tuples
 and ss queues. No new AWG or LuCI runs are enabled by this comparison.
+
+The raw-record comparison preserves the data and saves 44.34% against the
+original collector in that static experiment. This predicts neither the
+loaded cost nor a full-quality pass. Before another load, terminal_cpu tests
+a separate mixed-worker exit boundary. After all fixture work and children
+settle, retain process SELF and all-reaped-CHILDREN counters, then serialize
+the final observer ledger. External wait4 through actual exit, minus those
+two baseline counters, encloses the final serialization/shutdown CPU.
+Add that tail once to separated observer scopes and owned-child receipts;
+never add all fixture children to the observer numerator. Live threads,
+children, missing or mismatched receipts invalidate this boundary.
+
+The caller must prove no workload or later workload exit callback runs after
+the terminal boundary. The synthetic contract includes workload after the
+earlier observer finish, an unrelated busy child, actual observer child CPU,
+nonzero normal exit and deliberate CPU after the last internal counter.
+This is a CI prerequisite for integration into the actual fixture supervisors;
+the existing AWG quality gate is not changed or newly certified by it.
