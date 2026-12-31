@@ -420,3 +420,25 @@ or performance experiment. It neither forces PID reuse nor proves all
 kernels or real AWG applicability. Exact wait4 includes the parent worker
 and reaped child; GNU time outside overlaps. No prior profiling, encoder
 replay, AWG or LuCI workload repeats.
+
+The owned foreign lifetime contract 52896893390 observed ESRCH for all
+16 exited tasks while the process lived and all 32 tasks after process exit;
+no stale values were admitted. It did not force PID reuse or certify all
+kernels. The next isolated comparison uses three alternating original/cached
+pairs with fixed, barrier-controlled own and foreign cohorts, 32 threads each.
+
+Each arm issues exactly 17831 own and 11784 foreign sched reads over 558
+passes with the same 0.1s wait. Counts, call schedule, counter fields and
+monotonicity must agree; raw owner identities and path brackets are retained.
+Only known registered foreign TIDs may use held FDs. Missing/dead tasks
+invalidate readings; after half/full child exit they must return no data.
+Identity registration, descriptor open/close, own-thread checks, fresh-path
+validation, failures, logging and child lifecycle all remain in full wait4.
+Worker inclusive already includes its reaped child; controller inclusive
+already includes workers. GNU time outside overlaps, at coarser precision.
+
+This is a fixed cohort acquisition experiment, not dynamic Go-thread churn,
+a live observer deployment, standard CI or AWG. Joint savings are measured
+in one setup rather than summed from prior stand forecasts. Even a target
+met here would need integration/quality evidence before loaded acceptance.
+No encoder candidate or original sampler/gate is changed.
