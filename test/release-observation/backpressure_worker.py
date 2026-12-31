@@ -134,6 +134,7 @@ def client(case):
             if bytes(data)!=pattern(stream)[:len(data)]:raise RuntimeError('echo payload mismatch')
         except Exception as exc:error=type(exc).__name__+': '+str(exc)
         finally:
+            _observer.observe('close',stream)
             sock.close();results.append(dict(stream=stream,bytes=len(data),error=error,closed_ns=time.monotonic_ns()))
     threads=[threading.Thread(target=receive,args=(i,s))for i,s in enumerate(sockets)]
     for thread in threads:thread.start()

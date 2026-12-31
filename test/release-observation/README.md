@@ -656,3 +656,9 @@ receipts, prepared hashes, statuses and per-case full external CPU remain.
 Any incomplete selected identity causes this contract to fail. The 5%
 result is retained separately; short synthetic controls can exceed it and
 are never AWG acceptance. No gate or denominator is relaxed.
+
+The synthetic client reports its close boundary before the existing socket
+close, on success and read failure. The selected contract requires all 32
+individual receipts before the corresponding closes and rejects later frames
+that resample those sockets as active. Fresh-identity gaps during resource
+thread exits still fail collection; a close receipt never fills such a gap.

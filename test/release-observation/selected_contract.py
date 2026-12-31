@@ -39,6 +39,19 @@ def controller(root):
                 if not(q['at_ns']<=q['sample_at_ns']<=q['sample_end_ns']<=q['fresh_started_ns']<=q['fresh_finished_ns']):raise RuntimeError('selected post-read chronology invalid')
                 if any(not x['complete']for x in q['identities']):raise RuntimeError('selected identity measurement incomplete; not admitted')
         if set(resource['targets'])!={'daemon','server'}:raise RuntimeError('real target registration missing')
+        client=json.loads((bank/'client-selected.json').read_text())
+        client_verdict=json.loads((d/'results/client-verdict.json').read_text())
+        client_closes={}
+        for receipt in client['events']:
+            if receipt['event']!='close':continue
+            if receipt['cid']in client_closes or receipt['eligible']:raise RuntimeError('ambiguous or admitted client close')
+            client_closes[receipt['cid']]=receipt
+        if set(client_closes)!=set(range(32)):raise RuntimeError('client close boundary missing')
+        for result in client_verdict['results']:
+            if client_closes[result['stream']]['at_ns']>=result['closed_ns']:raise RuntimeError('client close receipt is not before close')
+        for line in(bank/'client.jsonl').read_text().splitlines():
+            frame=json.loads(line)
+            if any(frame['at_ns']>=client_closes[r['cid']]['at_ns']for r in frame['rows']):raise RuntimeError('closed client resampled as active')
         if len(echo['latest_attempted'])!=32 or len(echo['last_active'])!=32:raise RuntimeError('active or attempted operation receipt missing')
         summary=json.loads((bank/'echo-summary.json').read_text());verdict=json.loads((d/'results/echo-verdict.json').read_text())
         negatives=[]
