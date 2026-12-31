@@ -340,3 +340,33 @@ snapshots, counter/cookie/peer records, partial verified prefix and subsequent
 CLOSE_WAIT rejection. Forced ACK races, cookie/op mismatches, unstable and
 missing beginnings must remain insufficient data. These are bounded new
 phase checks, not another AWG transfer or historical failure reproduction.
+
+The next isolated experiment profiles the real sampling_loop/sample/metadata/
+write_frame entry points on 32 owned loopback sockets and 32 read-pending
+threads. There is no recorded metadata reconstruction and no AWG. Three
+predeclared off/on pairs take 200 real frames with the original 0.1s wait.
+The encoder candidate from replay is NOT installed; it saved too little.
+
+Only experimental workers install temporary phase wrappers. They separate
+tcp_info, sched, row projection/stability, metadata, CPU.snapshot, original
+JSON encoding and flush/write. Exclusive intervals subtract entire nested
+wrapper intervals; inclusive parents are not added to children. Entry CPU
+minus named exclusive phases is explicit unattributed/meter residual.
+Meter bookkeeping estimates and identical no-op calibration run alongside
+full-worker/entry off-on deltas; none is subtracted from whole-life wait4.
+Every worker and controller is reaped through exit. GNU time independently
+encloses the launcher and overlaps inner usage at coarser precision.
+
+Active frames require all 32 expected streams, cookies, stable ESTABLISHED
+states, counters and original data keys. Current operations are real blocked
+reads after a verified 16-byte synthetic echo; old completed writes are not
+substituted for those reads. After peer EOF/close, all owned threads finish
+and sample must return no closed rows. Full output consists only of safe
+synthetic counters, phase results and receipts, never traffic contents.
+
+Fresh clocks/cookies/sched counters cannot be byte-identical between arms.
+Field structure, known byte semantics and counts must agree; raw volumes
+and interval distributions remain separate measurable effects. The 16MiB
+cap still invalidates incomplete evidence. This stand does not profile
+namespace-collector children, real AWG contention or pending-write classify
+frequency, and stage cost is neither achievable saving nor 5% acceptance.
