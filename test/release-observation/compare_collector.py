@@ -31,9 +31,12 @@ def worker(mode, output):
         sequence = 0
         for _ in range(32 if mode != 'boundary' else 2):
             began = time.monotonic_ns()
-            rows, sequence, _, phases = dump(netlink, sequence, combined=mode != 'original')
-            captures.append(dict(at_ns=began, finished_ns=time.monotonic_ns(),
-                                 sockets=rows, phases=phases))
+            rows, sequence, _, phases = dump(netlink, sequence, combined=mode != 'original',
+                                             raw_records=mode == 'raw')
+            capture = dict(at_ns=began, finished_ns=time.monotonic_ns(), sockets=rows, phases=phases)
+            if len(json.dumps(capture).encode()) > 128*1024:
+                raise RuntimeError('unchanged capture size cap exceeded')
+            captures.append(capture)
             time.sleep(max(0, .2-(time.monotonic_ns()-began)/1e9))
     ledger.close()
     receipt = ledger.snapshot()
@@ -77,7 +80,7 @@ def measured(mode, output):
 def stable(row):
     return (tuple(row['local']), tuple(row['peer']), row['state'], row['inode'],
             tuple(row['cookie']), row['recv_q'], row['send_q'],
-            row['tcp']['bytes_acked'], row['tcp']['bytes_received'], row['tcp']['snd_wnd'])
+            tuple(sorted(row['tcp'].items())), tuple(row['skmem']))
 
 
 def ss_queues(text):
@@ -120,7 +123,7 @@ def main(directory):
             raise RuntimeError('fixture missing from original ss')
         results = []
         # Reverse order for the second pair; no favorable sample selection.
-        for index, mode in enumerate(['original', 'combined', 'combined', 'original', 'boundary']):
+        for index, mode in enumerate(['original', 'combined', 'raw', 'raw', 'combined', 'original', 'boundary']):
             results.append(measured(mode, directory/f'{index}-{mode}.json'))
         reference = None
         for result in results:
@@ -146,7 +149,8 @@ def main(directory):
             raise RuntimeError('normal/nonzero/killed child or parent tail missing')
         old = sum(x['external']['total_ns'] for x in results if x['mode']=='original')
         new = sum(x['external']['total_ns'] for x in results if x['mode']=='combined')
-        save(directory/'comparison.json', dict(original_ns=old, combined_ns=new,
+        raw = sum(x['external']['total_ns'] for x in results if x['mode']=='raw')
+        save(directory/'comparison.json', dict(original_ns=old, combined_ns=new, raw_ns=raw,
             saving_fraction=1-new/old, captures_per_worker=32, cadence_seconds=.2,
             tuple_count=len(expected), complete=True, boundary=boundary['external'],
             limitation='Static collector comparison only; no AWG transfer or mixed-parent tail acceptance'))
@@ -157,7 +161,7 @@ def main(directory):
 
 if __name__ == '__main__':
     parser = argparse.ArgumentParser()
-    parser.add_argument('--worker', choices=['original', 'combined', 'boundary'])
+    parser.add_argument('--worker', choices=['original', 'combined', 'raw', 'boundary'])
     parser.add_argument('--output', required=True, type=Path)
     args = parser.parse_args()
     if args.worker:

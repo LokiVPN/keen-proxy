@@ -77,7 +77,7 @@ def process_cpu():
     return {'user_ns': round(usage.ru_utime*1e9), 'system_ns': round(usage.ru_stime*1e9)}
 
 
-def dump(netlink, sequence, combined=False):
+def dump(netlink, sequence, combined=False, raw_records=False):
     """Request both address families, rejecting interrupted/truncated dumps."""
     rows, output, phases = [], [], []
     # Linux inet_diag_dump_compat uses AF_UNSPEC and walks the TCP table once.
@@ -85,6 +85,7 @@ def dump(netlink, sequence, combined=False):
     for family in ((socket.AF_UNSPEC,) if combined else (socket.AF_INET, socket.AF_INET6)):
         phase = {'family': family, 'started_ns': time.monotonic_ns(),
                  'cpu_before': process_cpu(), 'recv_calls': 0, 'recv_cpu_ns': 0,
+                 'encode_cpu_ns': 0,
                  'records_before': len(rows)}
         sequence += 1
         request = (struct.pack('=BBBB', 0, 0, 0, 67) + bytes(48) +
@@ -117,7 +118,10 @@ def dump(netlink, sequence, combined=False):
                 elif kind == message_type:
                     row = decode(body, retain_raw=False)
                     output.append(summary_line(row))
-                    rows.append(base64.b64encode(zlib.compress(body,1)).decode())
+                    cpu = time.thread_time_ns()
+                    rows.append(('raw:' + base64.b64encode(body).decode()) if raw_records else
+                                base64.b64encode(zlib.compress(body,1)).decode())
+                    phase['encode_cpu_ns'] += time.thread_time_ns()-cpu
                     if len(rows) > 128:
                         raise RuntimeError('socket capture bound')
                 else:
@@ -131,6 +135,14 @@ def dump(netlink, sequence, combined=False):
 
 def decode_record(record):
     """Lossless bounded raw record, avoiding duplicated decoded JSON per frame."""
+    if record.startswith('raw:'):
+        # Raw and compressed paths have the same ABI validation and byte cap.
+        if len(record) > 4+4*((8192+2)//3):
+            raise RuntimeError('invalid raw inet_diag record')
+        raw = base64.b64decode(record[4:], validate=True)
+        if len(raw) > 8192:
+            raise RuntimeError('invalid raw inet_diag record')
+        return decode(raw)
     decoder = zlib.decompressobj()
     raw = decoder.decompress(base64.b64decode(record,validate=True),8193)
     if len(raw)>8192 or not decoder.eof or decoder.unused_data:

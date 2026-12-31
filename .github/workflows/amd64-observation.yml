@@ -18,7 +18,7 @@ jobs:
       github.repository_id == '1467580052' &&
       github.ref == 'refs/heads/chore/awg-amd64-observation' &&
       github.event_name == 'push' && github.event.deleted == false &&
-      github.event.before == 'a6fbfcf9dc9f14101ca772f3a4e78fb54bffacfc' &&
+      github.event.before == '63060b4e59c7da69e31eb07c2f6293a318d45bf9' &&
       github.event.created == false && github.event.forced == false && github.run_attempt == 1
     runs-on: ubuntu-24.04
     timeout-minutes: 10
@@ -39,7 +39,7 @@ jobs:
     name: Isolated collector CPU and external lifetime boundary (no AWG)
     needs: validate
     if: >-
-      github.event.before == 'a6fbfcf9dc9f14101ca772f3a4e78fb54bffacfc' &&
+      github.event.before == '63060b4e59c7da69e31eb07c2f6293a318d45bf9' &&
       github.event.created == false && github.event.forced == false && github.run_attempt == 1
     runs-on: ubuntu-24.04
     timeout-minutes: 10
@@ -48,7 +48,7 @@ jobs:
         with:
           fetch-depth: 0
           persist-credentials: false
-      - name: Compare unchanged two-family dumps with one full dual-family dump
+      - name: Compare original, combined compressed and combined raw records
         run: python3 -B test/release-observation/compare_collector.py --output "$RUNNER_TEMP/collector-comparison"
       - name: Preserve raw captures and external lifetime receipts even on failure
         if: always()

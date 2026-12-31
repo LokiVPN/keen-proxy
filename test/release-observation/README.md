@@ -148,3 +148,12 @@ CPU is outside worker CPU and no AWG denominator or quality gate is changed.
 This establishes an external boundary for pure observer processes; it does
 not yet close the terminal tail in the mixed-process AWG fixture. AWG remains
 disabled pending results and a separately verified integration of that boundary.
+
+The first comparison preserved all 68 fixture endpoints and reduced full
+worker CPU by 25.44%, which is insufficient to project admission under 5%.
+The successor additionally compares lossless unsqueezed raw records against
+per-record zlib encoding, retaining the same raw-byte and capture-size caps.
+It retains encoding CPU as an overlapping diagnostic subset of lifetime CPU,
+never as a subtractable cost. Both orders and all three encodings/requests
+are measured; stable TCP counters and skmem are compared as well as tuples
+and ss queues. No new AWG or LuCI runs are enabled by this comparison.

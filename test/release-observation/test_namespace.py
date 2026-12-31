@@ -132,6 +132,7 @@ class NamespaceContracts(unittest.TestCase):
         info=bytearray(232); struct.pack_into('=Q',info,120,2**40+12); struct.pack_into('=I',info,228,1300)
         body=bytes(base)+struct.pack('=HH',236,2)+info+struct.pack('=HH9I',40,7,*range(9))+struct.pack('=HHI',8,99,123)
         row=decode(body)
+        self.assertEqual(decode_record('raw:'+base64.b64encode(body).decode()),row)
         self.assertEqual(row['local'],['127.0.0.1',1234])
         self.assertEqual(row['peer'],['127.0.0.2',5678])
         self.assertEqual((row['expires_ms'],row['recv_q'],row['send_q']),(700,800,900))
@@ -165,6 +166,8 @@ class NamespaceContracts(unittest.TestCase):
 
     def test_compressed_record_cap_and_corruption_are_rejected(self):
         import zlib
-        for value in ['!',base64.b64encode(zlib.compress(bytes(9000))).decode()]:
+        for value in ['!', 'raw:!', 'raw:'+base64.b64encode(bytes(9000)).decode(),
+                      'raw:'+base64.b64encode(bytes(71)).decode(),
+                      base64.b64encode(zlib.compress(bytes(9000))).decode()]:
             with self.assertRaises((RuntimeError,ValueError)):
                 decode_record(value)
