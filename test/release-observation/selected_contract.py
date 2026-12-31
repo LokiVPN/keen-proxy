@@ -13,7 +13,7 @@ from sampler_checks import waited
 from write_frontier import classify
 
 
-def controller(root):
+def prepare(root):
     admission();root.mkdir(parents=True);source=root/'source';snapshot_source(source)
     fixture=root/'prepared';fixture.mkdir()
     for name in ('scenario.py','stress.py'):shutil.copyfile(source/'test/memory'/name,fixture/name)
@@ -26,10 +26,12 @@ def controller(root):
     (fixture/'backpressure_worker.py').write_text(replacement)
     manifest=json.loads((fixture/'selected-manifest.json').read_text());manifest['files']['backpressure_worker.py']=hashlib.sha256(replacement.encode()).hexdigest();save(fixture/'selected-manifest.json',manifest)
     save(root/'prepared-manifest.json',manifest)
-    # Existing four cases keep all I/O, timeouts and original outcome checks.
-    run(root/'cases',prepared=fixture)
+    return fixture,manifest
+
+
+def audit_cases(root,manifest,cases=('drain','pause-nohook','pause','trickle')):
     findings=[]
-    for case in ('drain','pause-nohook','pause','trickle'):
+    for case in cases:
         d=root/'cases'/case;bank=d/'results/observer';echo=json.loads((bank/'echo-selected.json').read_text());resource=json.loads((bank/'resources-selected.json').read_text())
         for role in ('echo','client','resources'):
             value=json.loads((bank/(role+'-selected.json')).read_text())
@@ -89,6 +91,13 @@ def controller(root):
         analysis=json.loads((d/'analysis.json').read_text())
         findings.append(dict(case=case,original_exit=verdict['exit'],negatives=negatives,observation_cpu_within_budget=analysis['accounting'].get('within_original_cpu_budget'),not_awg_acceptance=True))
     save(root/'selected-contract.json',dict(cases=findings,limitation='artificial timeouts and own fixture roles; budget failures retained, never AWG acceptance'))
+
+
+def controller(root):
+    fixture,manifest=prepare(root)
+    # Existing four cases keep all I/O, timeouts and original outcome checks.
+    run(root/'cases',prepared=fixture)
+    audit_cases(root,manifest)
 
 
 if __name__=='__main__':

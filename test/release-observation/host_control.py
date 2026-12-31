@@ -12,6 +12,7 @@ import sys
 import time
 
 from observer_cpu import Accounting
+from host_registration import checked_container,resolve
 
 
 def save(path, value):
@@ -23,7 +24,7 @@ def starttime(stat):
     return int(stat.rsplit(')',1)[1].split()[19])
 
 
-def serve(control):
+def serve(control,prefix=None):
     ledger=Accounting();roles={};errors=[]
     control=control.resolve()
     def query(*args):
@@ -32,19 +33,13 @@ def serve(control):
         return result.stdout.strip()
     def container():
         ids=query('docker','ps','--filter','label=keenproxy.memory.owner','--format','{{.ID}}').splitlines()
-        found=[]
-        if ids:
-            for meta in json.loads(query('docker','inspect',*ids)):
-                if any(m['Source']==str(control) and m['Destination']=='/observer-control' for m in meta['Mounts']):
-                    if not meta['Config']['Labels'].get('keenproxy.memory.owner'):
-                        raise RuntimeError('missing owner')
-                    found.append(meta)
-        if len(found)!=1:raise RuntimeError('only one owned observation container is allowed')
-        save(control/'container.json',found[0]);return found[0]
+        found=checked_container(control,json.loads(query('docker','inspect',*ids))if ids else[])
+        save(control/'container.json',found);return found
     meta=None
-    with socket.socket(socket.AF_UNIX,socket.SOCK_STREAM)as listener:
-        listener.bind(str(control/'socket'));os.chmod(control/'socket',0o666);listener.listen(4)
-        save(control/'ready.json',dict(pid=os.getpid(),at_ns=time.monotonic_ns()))
+    with (prefix.listener if prefix else socket.socket(socket.AF_UNIX,socket.SOCK_STREAM))as listener:
+        if prefix is None:
+            listener.bind(str(control/'socket'));os.chmod(control/'socket',0o666);listener.listen(4)
+            save(control/'ready.json',dict(pid=os.getpid(),at_ns=time.monotonic_ns()))
         while True:
             connection,_=listener.accept()
             with connection:
@@ -63,29 +58,12 @@ def serve(control):
                         raise RuntimeError('duplicate or unknown role')
                     if request.get('exit_callback_first') is not True:
                         raise RuntimeError('unattested terminal callback order')
-                    if meta is None:meta=container()
-                    root=meta['State']['Pid']
-                    candidates=[root]+[int(x)for x in Path(f'/proc/{root}/task/{root}/children').read_text().split()]
-                    matching=[]
-                    for pid in candidates:
-                        try:
-                            status=Path(f'/proc/{pid}/status').read_text()
-                            nspid=next(line.split()[1:]for line in status.splitlines()if line.startswith('NSpid:'))
-                            stat=Path(f'/proc/{pid}/stat').read_text()
-                            if (int(nspid[-1])==request['pid'] and starttime(stat)==starttime(request['stat']) and
-                                    os.readlink(f'/proc/{pid}/ns/pid')==request['pidns'] and
-                                    os.readlink(f'/proc/{pid}/ns/net')==request['netns']):
-                                args=Path(f'/proc/{pid}/cmdline').read_bytes().split(b'\0')[:-1]
-                                argv=[x.decode()for x in args]
-                                if argv[-len(request['argv']):]!=request['argv']:
-                                    raise RuntimeError('role commandline mismatch')
-                                matching.append(dict(host_pid=pid,guest_pid=request['pid'],nspid=nspid,
-                                    host_stat=stat,host_pidns=os.readlink(f'/proc/{pid}/ns/pid'),
-                                    host_netns=os.readlink(f'/proc/{pid}/ns/net'),host_argv=argv,guest=request))
-                        except (FileNotFoundError,ProcessLookupError):
-                            continue
-                    if len(matching)!=1:raise RuntimeError('unowned or ambiguous role PID')
-                    mapping=matching[0];save(control/(role+'-mapping.json'),mapping)
+                    if prefix:
+                        mapping,meta=prefix.lookup(request,meta)
+                    else:
+                        if meta is None:meta=container()
+                        mapping=resolve(request,meta)
+                    save(control/(role+'-mapping.json'),mapping)
                     ready=control/(role+'-attached.json');trace=control/(role+'-trace.json')
                     process=ledger.spawn([sys.executable,'-B',str(Path(__file__).with_name('exit_supervisor.py')),
                         str(mapping['host_pid']),str(ready),str(trace)])
@@ -107,6 +85,7 @@ def serve(control):
     receipt=ledger.snapshot()
     save(control/'manager.json',dict(pid=os.getpid(),roles=list(roles),errors=errors,
         receipt=receipt,complete=set(roles)=={'echo','client','resources'} and not errors and receipt['complete']))
+    if prefix:prefix.finish()
 
 
 if __name__=='__main__':

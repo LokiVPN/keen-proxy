@@ -670,3 +670,25 @@ These are syscall receipts, not an inference that a task exited or an extra
 poll. An open/pread/parse/close failure never becomes complete observation;
 the existing strict identity gate still fails. Trace fields, frequency and
 the one-open/one-read/one-close identity validation path remain unchanged.
+
+### Mandatory host-prefix feasibility probe
+
+`host_prefix_probe.py` runs one original-control drain and one prefix drain,
+using the identical prepared 32-stream socket fixture. The control host code
+comes byte-for-byte from 8c919042. The candidate freezes its Python bootstrap,
+Docker Unix API queries and actual three-role PID mapping before loading a
+backend. Three original exit tracers remain as fully charged measurement
+apparatus; the future shared-tracer backend is not implemented by this probe.
+
+The cold-process initialization counter and disjoint actual registration
+intervals are a lower bound only for a future backend retaining this exact
+Python prefix. It is not a bound on a different native bootstrap. Full host,
+role, helper, verification and exit costs remain in external wait4. The
+prefix is never added to enclosing CPU again, and apparatus costs are not
+subtracted for acceptance. Invalid identity/field/CPU evidence fails the probe.
+
+The actual retained remainder and unchanged denominator formula are reported
+per trial. The historical 0.052047923 CPU-second replacement allowance applies
+only with its historical remainder; a cheap prefix proves no joint-runtime
+feasibility. The only positive decision this prefix can support is refutation
+of its fixed implementation under the explicitly reported remainder condition.

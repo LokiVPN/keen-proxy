@@ -90,10 +90,12 @@ def observed_fixture(source, name):
     return source
 
 
-def start_control(control):
+def start_control(control,script='host_control.py'):
     control.mkdir(parents=True);control.chmod(0o777)
+    script=Path(script)
+    if not script.is_absolute():script=Path(__file__).with_name(str(script))
     with (control/'manager.log').open('w')as log:
-        process=subprocess.Popen(['sudo','-n',sys.executable,'-B',str(Path(__file__).with_name('host_control.py')),str(control)],
+        process=subprocess.Popen(['sudo','-n',sys.executable,'-B',str(script),str(control)],
                                  stdout=log,stderr=subprocess.STDOUT)
     deadline=time.monotonic()+5
     while not (control/'ready.json').exists():
