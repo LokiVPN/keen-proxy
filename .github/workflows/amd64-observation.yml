@@ -13,7 +13,7 @@ concurrency:
 
 jobs:
   validate:
-    name: Two persistent namespace collectors and CPU (no traffic)
+    name: Real selected make preparation prefix (no traffic)
     permissions:
       contents: read
       actions: read
@@ -21,7 +21,7 @@ jobs:
       github.repository_id == '1467580052' &&
       github.ref == 'refs/heads/chore/awg-amd64-observation' &&
       github.event_name == 'push' && github.event.deleted == false &&
-      github.event.before == '591fe66f63c1e7e1cce39ec761489e06b8db4715' &&
+      github.event.before == '60f61e5866e91de23575734c7924d9f68964c90a' &&
       github.event.created == false && github.event.forced == false && github.run_attempt == 1
     runs-on: ubuntu-24.04
     timeout-minutes: 10
@@ -40,19 +40,19 @@ jobs:
           python3 -B -m py_compile test/release-observation/*.py
           python3 -B -m py_compile test/openwrt/crash.py test/openwrt/qemu.py
           make check-language
-      - name: Verify two live collectors across owned network namespaces
+      - name: Verify native make copy and mandatory pre-build stop
         env:
           KEENPROXY_NO_LOAD: "1"
-          GITHUB_TOKEN: ${{ github.token }}
         run: |
           mkdir -p "$RUNNER_TEMP/phase-audit"
-          /usr/bin/time -v -o "$RUNNER_TEMP/phase-audit/normalization-identity-time.txt" \
-            python3 -B test/release-observation/normalization_identity_probe.py "$RUNNER_TEMP/phase-audit/normalization-identity"
+          /usr/bin/time -v -o "$RUNNER_TEMP/phase-audit/make-prefix-time.txt" \
+            python3 -B test/release-observation/make_prefix_probe.py \
+              --root "$RUNNER_TEMP/phase-audit/make-prefix" --mode selected-fixture-copy-only-v1
       - name: Preserve normalized identities, raw wait4 and derived refusals
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: namespace-pair-${{ github.run_id }}-${{ github.run_attempt }}
+          name: make-prefix-${{ github.run_id }}-${{ github.run_attempt }}
           retention-days: 14
           if-no-files-found: error
           path: ${{ runner.temp }}/phase-audit/

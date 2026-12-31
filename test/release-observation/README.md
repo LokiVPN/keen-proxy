@@ -962,3 +962,42 @@ excluded AWG command/guard are unchanged. No test wall duration supplies a
 resource window or 5% result. This control does not establish a real timeout,
 fresh per-operation socket proof, ACK progress, loaded make purity or a real
 loaded handoff measurement. Historical live completeness/CPU failures remain.
+
+## Real selected make preparation prefix
+
+`make_prefix_probe.py` runs one original `make memory-stress` recipe only in a
+disposable selected source copy. It pins the master Makefile and driver bytes,
+uses the real selected prepare-only entry, verifies its manifest and command,
+and physically discards the driver after its original fixture-copy command.
+The normal Makefile, memory driver, observer, default/original preparation and
+disabled AWG command/guard remain unchanged. No application build, workload
+container or traffic follows this prefix, even if the mode is absent or wrong.
+Missing/incorrect mode, source, recipe, markers or prepared hashes refuse before
+make; the stopped shell also requires the explicit mode before native setup.
+
+The stopped copy retains the original executed preparation prefix, ownership
+checks, exit traps and cleanup. It removes the unreachable ownership-helper
+body instead of extracting or launching a helper. The original no-dirty cleanup
+return remains, while unexpected dirty evidence refuses handoff. No lifecycle
+flags are fabricated. Original copy failures/statuses remain failures. On success,
+the original copy is bracketed by direct shell `times` counters, followed only
+by a diagnostic stop record and exit. Its actual output is preserved by rename,
+not a second copy exercise. Original and added files are compared by bytes/hash.
+
+All new producer validation and serialization run inside the original external
+launcher measurement. Owned children have their own pre-exec identity and an
+independent live parent capture before exec, the real executable/argv and one
+final wait4. A stop helper captures the still-live native shell and make ancestry
+after the real copy. The complete make tree W is already within L and remains
+mixed. Shell-counter deltas retain their reported precision; exact copy CPU is
+unknown, not imputed from file size or a zero rounded delta. Nested setup,
+recording and wait4 costs are never added twice.
+
+Direct missing/wrong-mode shell controls refuse without native setup. Derived
+source/marker/command, missing/late/generation/namespace and overlap controls
+retain their specific refusals without editing the actual successful records.
+The expected original prefix exit is zero; the common external measurement
+retains incomplete mixed classification, null exact diagnostic CPU and negative
+admission. Its exit 1 remains in the measurement while the bounded verification
+may pass. There is no resource window or 5% result, and no claim to settle full
+handoff, gather-error handling, nonzero role normalization, ACK or master cause.
