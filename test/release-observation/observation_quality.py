@@ -55,6 +55,9 @@ def selected_coverage(values):
         for key,active in echo['last_active'].items():
             if not active['tcp']['snapshot_end_ns']<=active['at_ns']<closes[key]['at_ns']:return False
             if any(active[k]!=active['write_frontier'][k]for k in ('cid','op','local','peer')):return False
+        if echo.get('exact_binding_required'):
+            from active_binding import check_bank
+            if not check_bank(echo):return False
         return True
     except (KeyError,TypeError,ValueError):return False
 

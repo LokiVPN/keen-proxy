@@ -46,6 +46,7 @@ def install(o):
     for name,digest in manifest['files'].items():
         if hashlib.sha256(Path(__file__).with_name(name).read_bytes()).hexdigest()!=digest:raise RuntimeError('prepared diagnostic version mismatch')
     o.SELECTED_VARIANT=manifest;o.SELECTED_LOADED=loaded
+    registrations={};bindings=[]
     files={};threads={};owners={};proof=[];closed=[];attempted={};active={};events=[];targets={};lock=threading.RLock()
     original={k:getattr(o,k)for k in ('observe','sample','sched','track','finish')}
     start=task_start
@@ -64,6 +65,7 @@ def install(o):
             raw=os.pread(files[key][1],4096,0)
             if not raw or len(raw)==4096 or int(raw.rsplit(b')',1)[1].split()[19])!=owners[key]:raise RuntimeError('selected held identity changed')
             return
+        registration_began=time.monotonic_ns()
         before=start(pid,tid);opened=[]
         try:
             for name in ('schedstat','stat'):opened.append(os.open(f'/proc/{pid}/task/{tid}/{name}',os.O_RDONLY))
@@ -72,6 +74,12 @@ def install(o):
             for fd in opened:os.close(fd)
             raise
         files[key]=opened;owners[key]=before
+        if os.environ.get('KEENPROXY_EXACT_BINDING')=='1':
+            registrations[key]=dict(pid=pid,tid=tid,starttime=before,started_ns=registration_began,
+                finished_ns=time.monotonic_ns(),pidns=os.readlink('/proc/self/ns/pid'),netns=os.readlink('/proc/self/ns/net'),
+                held=[dict(owner_pid=os.getpid(),fd=fd,purpose=kind,path=os.readlink(f'/proc/self/fd/{fd}'),
+                    device=os.fstat(fd).st_dev,inode=os.fstat(fd).st_ino)for kind,fd in zip(('schedstat','stat'),opened)])
+        if key in registrations:registrations[key]['finished_ns']=time.monotonic_ns()
         if thread is not None:threads[key]=thread
     @o.CPU.measure('selected_track')
     def track(daemon,server):
@@ -95,6 +103,18 @@ def install(o):
                         receipt={k:copy.deepcopy(row.get(k))for k in ('cid','tid','stream','op','action','pending','local','peer','begin_ns','request_bytes','written_total','write_frontier','write_attribution')}
                         receipt['task_identity']=dict(pid=os.getpid(),tid=row['tid'],starttime=owners.get((os.getpid(),row['tid'])),fds=list(files.get((os.getpid(),row['tid']),[])))
                         receipt.update(event=kind,at_ns=time.monotonic_ns(),tcp=copy.deepcopy(tcp),eligible=bool(kind!='close' and not row.get('closed')and row.get('action')=='write' and row.get('write_frontier',{}).get('op')==row['op']and row.get('write_frontier',{}).get('complete')and tcp and valid(tcp)))
+                        if kind=='begin'and receipt['eligible']and os.environ.get('KEENPROXY_EXACT_BINDING')=='1':
+                            from active_binding import capture
+                            key=(os.getpid(),row['tid'])
+                            try:
+                                binding=capture(receipt,files[key],owners[key],registrations[key],start,len(bindings))
+                                bindings.append(binding);receipt['binding_id']=binding['id']
+                                receipt['task_identity']['binding_id']=binding['id']
+                                receipt['at_ns']=time.monotonic_ns()
+                                if not binding['complete']:receipt['eligible']=False
+                            except Exception as exc:
+                                receipt['eligible']=False;receipt['binding_error']=type(exc).__name__
+                                o.error('exact callback identity incomplete')
                         if kind=='begin':
                             attempted[result]=receipt
                             if receipt['eligible']:active[result]=copy.deepcopy(receipt)
@@ -151,7 +171,7 @@ def install(o):
         original['finish']()
         with lock:
             for key in list(files):retire(key)
-            value=dict(variant=manifest,loaded=loaded,role=o.ROLE,process_id=os.getpid(),targets=targets,latest_attempted=attempted,last_active=active,events=events,proof=proof,closed=closed,
+            value=dict(variant=manifest,loaded=loaded,role=o.ROLE,process_id=os.getpid(),targets=targets,latest_attempted=attempted,last_active=active,events=events,proof=proof,closed=closed,exact_bindings=bindings,exact_binding_required=os.environ.get('KEENPROXY_EXACT_BINDING')=='1',
                 limitation='last_active is separate historical evidence, never substituted for latest_attempted; incomplete identities remain unadmitted')
             text=json.dumps(value)
             if len(text.encode())>16*1024**2:raise RuntimeError('selected receipt cap')

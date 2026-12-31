@@ -307,9 +307,10 @@ def prepare_fixture(fixture, selected=False):
     if selected:
         import hashlib
         shutil.copyfile(Path(__file__).with_name('selected_adapter.py'),fixture/'selected_adapter.py')
+        shutil.copyfile(Path(__file__).with_name('active_binding.py'),fixture/'active_binding.py')
         wrapper="import time\n_began=time.thread_time_ns()\nimport observer_base as _base\nfrom selected_adapter import install\ninstall(_base)\nimport sys\nsys.modules[__name__]=_base\n_base.CPU.add_setup(_began)\n"
         (fixture/'ci_observer.py').write_text(wrapper)
-        names=['observer_base.py','selected_adapter.py','ci_observer.py','observer_cpu.py','namespace_collector.py','terminal_cpu.py','write_frontier.py']
+        names=['active_binding.py','observer_base.py','selected_adapter.py','ci_observer.py','observer_cpu.py','namespace_collector.py','terminal_cpu.py','write_frontier.py']
         save(fixture/'selected-manifest.json',dict(variant='selected-own-fresh-resource-v1',sha=subprocess.check_output(['git','rev-parse','HEAD'],text=True).strip(),files={n:hashlib.sha256((fixture/n).read_bytes()).hexdigest()for n in names}))
 
 
