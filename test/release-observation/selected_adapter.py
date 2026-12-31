@@ -106,6 +106,10 @@ def install(o,producer=None):
                 registration_stage='open-'+name
                 opened.append(os.open(f'/proc/{pid}/task/{tid}/{name}',os.O_RDONLY))
                 emit('fd',dict(operation='held-open',owner_pid=os.getpid(),pid=pid,tid=tid,purpose=name,fd=opened[-1],path=f'/proc/{pid}/task/{tid}/{name}',producer_registration_id=generation))
+            registration_stage='held-owner'
+            for fd,name in zip(opened,('schedstat','stat')):
+                if os.readlink(f'/proc/self/fd/{fd}')!=f'/proc/{pid}/task/{tid}/{name}':
+                    raise RuntimeError('selected registration FD owner mismatch')
             registration_stage='fresh-after'
             if start(pid,tid)!=before:raise RuntimeError('selected task changed during registration')
         except BaseException as exc:
@@ -199,7 +203,17 @@ def install(o,producer=None):
         with lock:
             key=(int(pid),int(tid))
             if key not in files:
-                emit('held-read',dict(pid=pid,tid=tid,result=None,reason='not-registered'));return None
+                # A task can be born after the preparation scan. Register it
+                # at this collection point, before reading its held schedstat.
+                try:
+                    if key[0]!=os.getpid():
+                        labels=[label for label,value in o.PROCESSES.items()if value==key[0]]
+                        if not labels or any(start(key[0],key[0])!=targets[label]['starttime']for label in labels):
+                            raise RuntimeError('selected unowned collection target')
+                    register(*key)
+                except (OSError,ValueError,RuntimeError)as exc:
+                    emit('held-read',dict(pid=pid,tid=tid,result=None,reason='collection-registration-failed',type=type(exc).__name__))
+                    return None
             if key in threads and not threads[key].is_alive():
                 emit('held-read',dict(pid=pid,tid=tid,result=None,reason='own-thread-not-alive'));return None
             try:

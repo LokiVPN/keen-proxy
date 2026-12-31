@@ -17,6 +17,30 @@ def load_selected(bank):
     return result
 
 
+def frame_identity_coverage(value):
+    """The existing per-frame subgate, usable independently of global quality."""
+    try:
+        if not value['proof'] or any(c['errno']!=9 for c in value['closed']):return False
+        proofs={q['sample_at_ns']:q for q in value['proof']}
+        samples={f['at_ns']:f for f in value['sample_frames']}
+        if set(proofs)!=set(samples):return False
+        for stamp,frame in samples.items():
+            expected=Counter((value['process_id'],r['tid'])for r in frame['rows'])
+            expected.update((value['targets'][r['role']]['pid'],r['tid'])for r in frame.get('tasks',[]))
+            q=proofs[stamp]
+            if Counter((i['pid'],i['tid'])for i in q['identities'])!=expected or q['sample_end_ns']!=frame['finished_ns']:return False
+        for q in value['proof']:
+            if not q['at_ns']<=q['sample_at_ns']<=q['sample_end_ns']<=q['fresh_started_ns']<=q['fresh_finished_ns']:return False
+            for i in q['identities']:
+                r=i['fresh_read']
+                if not i['complete'] or i['registered']!=i['fresh'] or i['schedstat_before_validation']is None:return False
+                if (r.get('error')or r.get('close_error')or r['close_result']!=0 or r['starttime']!=i['registered']or
+                    (r['pid'],r['tid'],r['path'])!=(i['pid'],i['tid'],f"/proc/{i['pid']}/task/{i['tid']}/stat")or
+                    not q['fresh_started_ns']<=r['at_ns']<=r['finished_ns']<=q['fresh_finished_ns']):return False
+        return True
+    except (KeyError,TypeError,ValueError):return False
+
+
 def selected_coverage(values):
     """Missing identities and older active operations never repair final coverage."""
     try:
@@ -24,23 +48,7 @@ def selected_coverage(values):
         variant=values['echo']['variant']
         for role,value in values.items():
             if value['variant']!=variant or value['loaded']['base_sha256']!=variant['files']['observer_base.py'] or value['loaded']['adapter_sha256']!=variant['files']['selected_adapter.py']:return False
-            if not value['proof'] or any(c['errno']!=9 for c in value['closed']):return False
-            proofs={q['sample_at_ns']:q for q in value['proof']}
-            samples={f['at_ns']:f for f in value['sample_frames']}
-            if set(proofs)!=set(samples):return False
-            for stamp,frame in samples.items():
-                expected=Counter((value['process_id'],r['tid'])for r in frame['rows'])
-                expected.update((value['targets'][r['role']]['pid'],r['tid'])for r in frame.get('tasks',[]))
-                q=proofs[stamp]
-                if Counter((i['pid'],i['tid'])for i in q['identities'])!=expected or q['sample_end_ns']!=frame['finished_ns']:return False
-            for q in value['proof']:
-                if not q['at_ns']<=q['sample_at_ns']<=q['sample_end_ns']<=q['fresh_started_ns']<=q['fresh_finished_ns']:return False
-                for i in q['identities']:
-                    r=i['fresh_read']
-                    if not i['complete'] or i['registered']!=i['fresh'] or i['schedstat_before_validation']is None:return False
-                    if (r.get('error')or r.get('close_error')or r['close_result']!=0 or r['starttime']!=i['registered']or
-                        (r['pid'],r['tid'],r['path'])!=(i['pid'],i['tid'],f"/proc/{i['pid']}/task/{i['tid']}/stat")or
-                        not q['fresh_started_ns']<=r['at_ns']<=r['finished_ns']<=q['fresh_finished_ns']):return False
+            if not frame_identity_coverage(value):return False
         echo=values['echo']
         if len(echo['latest_attempted'])!=32 or set(echo['latest_attempted'])!=set(echo['last_active']):return False
         for key,attempt in echo['latest_attempted'].items():
