@@ -18,7 +18,7 @@ jobs:
       github.repository_id == '1467580052' &&
       github.ref == 'refs/heads/chore/awg-amd64-observation' &&
       github.event_name == 'push' && github.event.deleted == false &&
-      github.event.before == '40627f49319921d76367f5dd4a77036f94ac0a6c' &&
+      github.event.before == '33bf3b4d1851e52ead671f597b4274cfa9c8a445' &&
       github.event.created == false && github.event.forced == false && github.run_attempt == 1
     runs-on: ubuntu-24.04
     timeout-minutes: 10
@@ -34,6 +34,68 @@ jobs:
           python3 -B -m py_compile test/release-observation/*.py
           python3 -B -m py_compile test/openwrt/crash.py test/openwrt/qemu.py
           make check-language
+
+  luci-environment:
+    name: Pinned OpenWrt dependency transport (no application or AWG)
+    needs: validate
+    if: >-
+      github.event.before == '33bf3b4d1851e52ead671f597b4274cfa9c8a445' &&
+      github.event.created == false && github.event.forced == false && github.run_attempt == 1
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Record original pinned userspace opkg transport without installing packages
+        shell: bash
+        run: |
+          set -eu
+          evidence="$RUNNER_TEMP/luci-openwrt-fetch"
+          mkdir -p "$evidence"
+          git show de56664399e030650afabb9a75e995e790bf5459:test/luci/run.sh > "$evidence/original-run.sh"
+          read -r version archive digest < <(awk '$1 == "24.10.5" { print $0 }' "$evidence/original-run.sh")
+          test -n "$digest"
+          date -u > "$evidence/time.txt"
+          url="https://downloads.openwrt.org/releases/$version/targets/armsr/armv8/$archive"
+          printf '%s\n' "$url" > "$evidence/rootfs-url.txt"
+          curl -fSL --retry 0 --max-time 120 --max-filesize 134217728 \
+            -D "$evidence/rootfs-headers.txt" -o "$RUNNER_TEMP/luci-rootfs.tar.gz" "$url"
+          printf '%s  %s\n' "$digest" "$RUNNER_TEMP/luci-rootfs.tar.gz" | sha256sum -c - > "$evidence/rootfs-integrity.txt"
+          image=$(docker import --platform linux/arm64 "$RUNNER_TEMP/luci-rootfs.tar.gz")
+          trap 'docker image rm -f "$image" >/dev/null 2>&1 || true' EXIT
+          status=0
+          docker run --rm --init -w /tmp "$image" /bin/sh -c '
+            set +e
+            uname -a
+            cat /etc/openwrt_release /etc/resolv.conf /etc/opkg/distfeeds.conf
+            command -v wget
+            ls -l /bin/wget /bin/uclient-fetch
+            wget --help
+            opkg print-architecture
+            opkg -V4 update
+            echo "opkg_update_exit=$?"
+            opkg -V4 download libcurl4
+            result=$?
+            echo "opkg_download_exit=$result"
+            for package in ./libcurl4*.ipk; do
+              [ -f "$package" ] || continue
+              wc -c "$package"
+              sha256sum "$package"
+            done
+            exit "$result"
+          ' > "$evidence/container.log" 2>&1 || status=$?
+          echo "$status" > "$evidence/container-exit.txt"
+          exit "$status"
+      - name: Preserve pinned userspace transport evidence
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: luci-openwrt-fetch-${{ github.run_id }}-${{ github.run_attempt }}
+          retention-days: 14
+          if-no-files-found: warn
+          path: ${{ runner.temp }}/luci-openwrt-fetch/
 
   awg:
     name: One AMD64 AWG observation (not acceptance)

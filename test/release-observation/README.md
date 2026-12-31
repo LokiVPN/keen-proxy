@@ -4,10 +4,18 @@ This branch adds a single GitHub-hosted synthetic observation of master
 `de56664399e030650afabb9a75e995e790bf5459`, following failed run 52585514264.
 The original observations were runs 52703019848 and 52707092399. The next
 authorized experiment reuses persistent namespace collectors. Only an ordinary push
-whose previous head is `40627f49319921d76367f5dd4a77036f94ac0a6c` can start
+whose previous head is `33bf3b4d1851e52ead671f597b4274cfa9c8a445` can start
 it. The new head must be a direct child of that commit. Later pushes, forced
 pushes, dispatch and repeated attempts cannot start another workload.
 Attempt 1 and the exact fork are required.
+
+The next successor after 33bf3b4d is a prerequisite-only OpenWrt transport
+probe. Its AWG job stays excluded by the prior-head guard: it does not repeat
+the non-reproducing workload. Validation remains mandatory. The ARM64 job
+uses the original source's pinned 24.10.5 rootfs/checksum, records effective
+wget/opkg/resolver/feed details and runs verbose opkg update/download without
+installing packages or building/running the application. Current transport
+success does not establish the historical failure cause or LuCI relay acceptance.
 
 Run 52814668767 passed transfer but exceeded the observer budget at
 5.7102251%. Its successor removes duplicate kernel-record decoding: the
