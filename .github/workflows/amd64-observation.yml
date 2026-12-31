@@ -18,7 +18,7 @@ jobs:
       github.repository_id == '1467580052' &&
       github.ref == 'refs/heads/chore/awg-amd64-observation' &&
       github.event_name == 'push' && github.event.deleted == false &&
-      github.event.before == '33bf3b4d1851e52ead671f597b4274cfa9c8a445' &&
+      github.event.before == '728d68daf0456d09eba8dd04c38c0b96a0448c13' &&
       github.event.created == false && github.event.forced == false && github.run_attempt == 1
     runs-on: ubuntu-24.04
     timeout-minutes: 10
@@ -39,7 +39,7 @@ jobs:
     name: Pinned OpenWrt dependency transport (no application or AWG)
     needs: validate
     if: >-
-      github.event.before == '33bf3b4d1851e52ead671f597b4274cfa9c8a445' &&
+      github.event.before == '728d68daf0456d09eba8dd04c38c0b96a0448c13' &&
       github.event.created == false && github.event.forced == false && github.run_attempt == 1
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 10
@@ -68,10 +68,11 @@ jobs:
           status=0
           docker run --rm --init -w /tmp "$image" /bin/sh -c '
             set +e
+            mkdir -p /var/lock /var/run /tmp/run || exit 1
             uname -a
             cat /etc/openwrt_release /etc/resolv.conf /etc/opkg/distfeeds.conf
             command -v wget
-            ls -l /bin/wget /bin/uclient-fetch
+            ls -l "$(command -v wget)" /bin/uclient-fetch
             wget --help
             opkg print-architecture
             opkg -V4 update
