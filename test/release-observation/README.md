@@ -227,3 +227,27 @@ event stops resume with signal zero; actual delivery signals remain intact.
 Only after this prerequisite and all existing contracts pass can the one
 successor AWG job run. It retains the first-timeout pre-close capture and
 original load/verdict. LuCI and standalone collector repeats stay disabled.
+
+The loaded run 52879445299 passed transmission and recorded full-exit CPU
+4.55716%, but never exercised its first-timeout branch. The next isolated
+contract runs four synthetic cases: draining, paused reader without the
+pre-close hook, the same pause with the hook, and bounded slow reads. Each
+uses 32 loopback sockets and one 65536-byte echo write per socket; only stream
+zero is delayed. Small explicit TCP buffers/MSS are identical across controls
+and are synthetic stimuli, not changes to the original AWG fixture.
+
+The unchanged five-second write deadline must fail under a six-second read
+pause. Slow reads must still reach that deadline while showing ACK advance
+inside the same pending operation. Exact samples require stable cid/op/tuple,
+open socket and TCP snapshot entirely within the operation interval. Paused
+late ACKs must plateau with queued bytes/zero window; slow-reader late ACKs
+must advance. Falsification or missing data fails the contract. Both endpoints
+must occur in both raw pre-close namespace dumps before handler close.
+
+The hook-off pause preserves the original failed-write exit for comparison;
+post-timeout capture must not turn it green or cause a different client reset.
+Extra failure collectors are counted through actual exit, all terminal and
+controller receipts retained. Synthetic expected-failure contract success is
+not AWG acceptance or historical cause reproduction. CPU fractions are shown
+against the unchanged 5% formula without changing the real AWG gate; the
+synthetic fixture has no Go daemon and does not certify 320MiB memory behavior.

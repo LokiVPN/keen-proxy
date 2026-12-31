@@ -18,7 +18,7 @@ jobs:
       github.repository_id == '1467580052' &&
       github.ref == 'refs/heads/chore/awg-amd64-observation' &&
       github.event_name == 'push' && github.event.deleted == false &&
-      github.event.before == '16ef01654ae385c49840579019f586c4d8a86c9e' &&
+      github.event.before == 'a2b3ad3aaca28e9b9acd25d19f9aef29a0573561' &&
       github.event.created == false && github.event.forced == false && github.run_attempt == 1
     runs-on: ubuntu-24.04
     timeout-minutes: 10
@@ -34,16 +34,16 @@ jobs:
           python3 -B -m py_compile test/release-observation/*.py
           python3 -B -m py_compile test/openwrt/crash.py test/openwrt/qemu.py
           make check-language
-      - name: Verify the actual three-role registration and finalization before AWG
-        run: python3 -B test/release-observation/managed_contract.py "$RUNNER_TEMP/managed-contract"
-      - name: Preserve managed role and controller lifetime receipts
+      - name: Verify controlled backpressure and the real pre-close timeout collector
+        run: python3 -B test/release-observation/backpressure_contract.py "$RUNNER_TEMP/backpressure-contract"
+      - name: Preserve original failed-write verdicts, raw pre-close data and full CPU
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: managed-contract-${{ github.run_id }}-${{ github.run_attempt }}
+          name: backpressure-contract-${{ github.run_id }}-${{ github.run_attempt }}
           retention-days: 14
           if-no-files-found: error
-          path: ${{ runner.temp }}/managed-contract/
+          path: ${{ runner.temp }}/backpressure-contract/
       - name: Preserve mixed-worker terminal boundary receipts
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
