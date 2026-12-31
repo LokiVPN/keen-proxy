@@ -11,6 +11,7 @@ import socket
 import sys
 import signal
 from terminal_cpu import reconcile, usage_ns
+from observation_quality import observation_quality,load_selected
 
 from common import SOURCE, DAEMON, SERVER, admission, require, save, snapshot_source
 
@@ -228,7 +229,7 @@ def cpu_evidence(summaries, duration):
             'terminal_boundary': 'final observer counter read; terminal receipt serialization follows it'}
 
 
-def summarize(output, evidence, status, elapsed, supervision=None):
+def summarize(output, evidence, status, elapsed, supervision=None, collector="original"):
     runs = list((output/'.agents-work/memory-regression').glob('run.*'))
     require(len(runs) == 1, 'exactly one observation was permitted')
     run = runs[0]
@@ -273,33 +274,10 @@ def summarize(output, evidence, status, elapsed, supervision=None):
             shutil.copyfile(path,evidence/('supervision-'+path.name))
     save(evidence/'cpu-accounting.json', accounting)
     cpu = accounting['exclusive_cpu_seconds']
-    echo = summaries['echo']['connections']
-    mapped = [x['stream'] for x in echo if x.get('pattern_matched')]
-    daemon_tuples = set()
-    server_tuples = set()
-    for frame in frames:
-        for boundary, target in [('daemon',daemon_tuples),('server',server_tuples)]:
-            for line in frame.get('tcp',{}).get(boundary,{}).get('output','').splitlines():
-                target.update(line.split()[3:5])
-    tuple_coverage = (all(':'.join(map(str,row['local'])) in daemon_tuples
-                          for row in summaries['client']['connections']) and
-                      all(':'.join(map(str,row['peer'])) in server_tuples for row in echo))
-    persistent = any('sockets' in value for frame in frames for value in frame.get('tcp',{}).values())
-    frontier_coverage = len(echo)==32 and all(
-        row.get('write_anchor',{}).get('frontier',{}).get('complete') is True and
-        row.get('write_frontier',{}).get('complete') is True and
-        (row.get('timeout_action')!='write' or row.get('write_attribution',{}).get('kind') in
-            ('no-progress','old-queue-only','current-write-acked')) for row in echo)
-    quality = (len(mapped) == 32 and set(mapped) == set(range(32)) and frontier_coverage and
-               len(summaries['client']['connections']) == 32 and
-               not any(x['cap'] or x['errors'] for x in summaries.values()) and
-               accounting['complete'] and accounting['exclusive_fraction_two_cores'] <= .05 and
-               persistent and tuple_coverage and
-               all(v is not None for frame in frames for v in frame['cgroup'].values()) and
-               any(frame['tasks'] for frame in frames) and
-               all(task['schedstat'] is not None for frame in frames for task in frame['tasks']) and
-               sum(set(frame.get('tcp', {})) == {'daemon', 'server'} for frame in frames) >= 2 and
-               any(task['schedstat'] and task['schedstat'][0] > 0 for frame in frames for task in frame['tasks']))
+    checks=observation_quality(summaries,frames,accounting,collector,
+        load_selected(bank)if collector=='selected'else None)
+    quality=checks['quality'];mapped=checks['mapped'];tuple_coverage=checks['tuple_coverage']
+    persistent=checks['persistent'];frontier_coverage=checks['frontier_coverage']
     save(evidence/'observation.json', {'source': SOURCE, 'daemon_sha256': DAEMON, 'server_sha256': SERVER,
          'original_exit': status, 'original_success': result['success'], 'observer_cpu_seconds': cpu,
          'resource_observation_seconds': duration,
@@ -338,14 +316,39 @@ def prepare_fixture(fixture, selected=False):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--work', type=Path, required=True)
+    parser.add_argument('--collector',choices=('original','selected'),default='original')
+    parser.add_argument('--prepare-only',action='store_true')
     args = parser.parse_args()
     admission()
+    if os.environ.get('KEENPROXY_NO_LOAD')=='1':
+        require(args.prepare_only,'isolated preparation requires an explicit stop')
     evidence = args.work/'evidence'
     evidence.mkdir(parents=True)
     source = args.work/'source'
     snapshot_source(source)
     fixture = source/'test/memory'
-    prepare_fixture(fixture)
+    prepare_fixture(fixture,selected=args.collector=='selected')
+    if args.collector=='selected':
+        manifest=json.loads((fixture/'selected-manifest.json').read_text())
+        script="import json,ci_observer as o; print(json.dumps(dict(variant=o.SELECTED_VARIANT,loaded=o.SELECTED_LOADED)))"
+        environment=dict(os.environ);environment.pop('KEENPROXY_OBSERVER_CONTROL',None)
+        with (evidence/'prepared-import.log').open('w')as log:
+            process=subprocess.Popen([sys.executable,'-B','-c',script],cwd=fixture,env=environment,
+                                     stdout=log,stderr=subprocess.STDOUT)
+            imported,status,usage=os.wait4(process.pid,0)
+            process.returncode=os.waitstatus_to_exitcode(status)
+        save(evidence/'prepared-import-wait4.json',dict(pid=imported,status=status,
+            user_seconds=usage.ru_utime,system_seconds=usage.ru_stime))
+        require(process.returncode==0,'prepared collector import failed; no fallback')
+        loaded=json.loads((evidence/'prepared-import.log').read_text())
+        require(loaded['variant']==manifest and loaded['loaded']['base_sha256']==manifest['files']['observer_base.py'] and
+                loaded['loaded']['adapter_sha256']==manifest['files']['selected_adapter.py'],'prepared collector runtime mismatch')
+        save(evidence/'prepared-runtime.json',loaded)
+    save(evidence/'preparation.json',dict(collector=args.collector,prepare_only=args.prepare_only,
+        workload_started=False,fixture=str(fixture)))
+    if args.prepare_only:
+        return 0
+    require(os.environ.get('KEENPROXY_NO_LOAD')!='1','load forbidden in preparation verification')
     script=fixture/'run.sh'
     script.write_text(replace_once(script.read_text(),
         '        -v "$OUT/results/$MODE:/results" "$IMAGE" \\\n',
@@ -385,7 +388,7 @@ def main():
         if (control/'manager.log').stat().st_size<=2*1024**2:
             shutil.copyfile(control/'manager.log',evidence/'supervision-manager.log')
     try:
-        quality = summarize(source, evidence, status, time.monotonic()-began,(control,external))
+        quality = summarize(source, evidence, status, time.monotonic()-began,(control,external),collector=args.collector)
     except Exception as exc:
         save(evidence/'capture-failure.json', {'error': type(exc).__name__,
                                              'reason': str(exc) if isinstance(exc, RuntimeError) else 'capture unavailable',

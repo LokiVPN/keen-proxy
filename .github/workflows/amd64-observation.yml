@@ -13,7 +13,7 @@ concurrency:
 
 jobs:
   validate:
-    name: Host-prefix Python site launch comparison (no AWG)
+    name: Explicit prepared collector integration (no load)
     permissions:
       contents: read
       actions: read
@@ -21,7 +21,7 @@ jobs:
       github.repository_id == '1467580052' &&
       github.ref == 'refs/heads/chore/awg-amd64-observation' &&
       github.event_name == 'push' && github.event.deleted == false &&
-      github.event.before == 'aa86e5411c84e9f8d823fdc08ba46ab06d3e9132' &&
+      github.event.before == '80ed225885b87dfd84a82e742f1f49673dd6037f' &&
       github.event.created == false && github.event.forced == false && github.run_attempt == 1
     runs-on: ubuntu-24.04
     timeout-minutes: 10
@@ -37,16 +37,19 @@ jobs:
           python3 -B -m py_compile test/release-observation/*.py
           python3 -B -m py_compile test/openwrt/crash.py test/openwrt/qemu.py
           make check-language
-      - name: Compare normal and no-site host-prefix launches in reverse drain pairs
+      - name: Verify real preparation selection and shared quality with load forbidden
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          KEENPROXY_NO_LOAD: "1"
         run: |
           mkdir -p "$RUNNER_TEMP/phase-audit"
           /usr/bin/time -v -o "$RUNNER_TEMP/phase-audit/launcher-time.txt" \
-            python3 -B test/release-observation/host_prefix_nosite_probe.py "$RUNNER_TEMP/phase-audit/host-prefix-nosite"
+            python3 -B test/release-observation/prepare_selection_probe.py "$RUNNER_TEMP/phase-audit/prepare-selection"
       - name: Preserve owned synthetic counters and full process receipts
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: host-prefix-nosite-${{ github.run_id }}-${{ github.run_attempt }}
+          name: prepare-selection-${{ github.run_id }}-${{ github.run_attempt }}
           retention-days: 14
           if-no-files-found: error
           path: ${{ runner.temp }}/phase-audit/

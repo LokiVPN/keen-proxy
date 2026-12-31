@@ -45,6 +45,7 @@ def install(o):
     loaded=dict(base_file=o.__file__,base_sha256=hashlib.sha256(Path(o.__file__).read_bytes()).hexdigest(),adapter_file=__file__,adapter_sha256=hashlib.sha256(Path(__file__).read_bytes()).hexdigest())
     for name,digest in manifest['files'].items():
         if hashlib.sha256(Path(__file__).with_name(name).read_bytes()).hexdigest()!=digest:raise RuntimeError('prepared diagnostic version mismatch')
+    o.SELECTED_VARIANT=manifest;o.SELECTED_LOADED=loaded
     files={};threads={};owners={};proof=[];closed=[];attempted={};active={};events=[];targets={};lock=threading.RLock()
     original={k:getattr(o,k)for k in ('observe','sample','sched','track','finish')}
     start=task_start
