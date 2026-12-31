@@ -462,3 +462,20 @@ for own thread objects only. Foreign task discovery and reads are unchanged,
 and the foreign cache remains experimental pending dynamic membership and
 identity evidence. Neither this experiment nor a passing budget projection
 certifies AWG, reproduces a timeout, or replaces standard CI.
+
+### Dynamic owned-child membership admission
+
+`dynamic_sched.py` exercises only its directly forked child: 32 live worker
+threads, 16 retired, 16 added, then another half retirement and replacement.
+The main task is included. Each epoch has five normal 0.1-second waits.
+Kernel task discovery, starttime before/after, fresh-path brackets and raw
+FD syscall outcomes are retained; closed, retired and exited handles cannot
+be admitted. All discovery/validation/open/close/serialization costs remain
+in full parent wait4, including the child's CPU as a subset. Missing or
+unstable live data fails; process-exit completeness is explicitly false.
+
+Membership changes are barrier-controlled. This does not force numeric ID
+reuse or exit during pread and is not a cheap refresh implementation: full
+identity checks are intentional and charged. No dynamic cache is installed
+in the working observer. It closes a membership evidence gap before any
+performance comparison or AWG attempt; it is not a savings/budget claim.
