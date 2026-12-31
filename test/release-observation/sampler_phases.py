@@ -16,7 +16,8 @@ import time
 
 from sampler_checks import save, waited
 
-FRAMES=200
+SCALE=os.environ.get('KEENPROXY_SCHED_SCALE')=='1'
+FRAMES=279 if SCALE else 200
 
 
 class Phases:
@@ -269,18 +270,27 @@ def controller(directory):
     directory.mkdir(parents=True);pairs=[];children=[]
     here=str(Path(__file__).resolve())
     proof=os.environ.get('KEENPROXY_SCHED_PROOF')=='1'
-    orders=(('off','cached'),) if proof else (('off','on','cached'),('cached','on','off'),('on','off','cached'))
+    orders=(('off','cached'),('cached','off'),('off','cached')) if SCALE else (('off','cached'),) if proof else (('off','on','cached'),('cached','on','off'),('on','off','cached'))
     for index,order in enumerate(orders):
         results={};usage={}
         for mode in order:
-            root=directory/f'{index}-{mode}'
-            r=waited([sys.executable,'-B',here,'worker',str(root),mode],directory/f'{index}-{mode}-wait4.json')
-            children.append(r)
-            if r['exit']!=0:raise RuntimeError('phase worker failed; preserve partial data')
-            results[mode]=json.loads((root/'result.json').read_text());usage[mode]=r['cpu_ns']
+            replicas=[];usage[mode]=0
+            for replica in range(2 if SCALE else 1):
+                name=f'{index}-{mode}-{replica}' if SCALE else f'{index}-{mode}'
+                root=directory/name
+                r=waited([sys.executable,'-B',here,'worker',str(root),mode],directory/f'{name}-wait4.json')
+                children.append(r)
+                if r['exit']!=0:raise RuntimeError('phase worker failed; preserve partial data')
+                replicas.append(json.loads((root/'result.json').read_text()));usage[mode]+=r['cpu_ns']
+            results[mode]=dict(replicas[0])
+            if SCALE:
+                for key in ('frames','active_rows','shape','metadata_shape','semantic_sha256','period_wait_seconds','closed_rows','closed_admitted'):
+                    if replicas[0][key]!=replicas[1][key]:raise RuntimeError('replica completeness changed')
+                for key in ('bytes','sampler_thread_cpu_ns'):
+                    results[mode][key]=sum(x[key]for x in replicas)
         for key in ('frames','active_rows','shape','metadata_shape','semantic_sha256','period_wait_seconds','closed_rows','closed_admitted'):
             if any(results['off'][key]!=results[mode][key]for mode in order):raise RuntimeError('profiling changed data completeness or admission')
-        if proof:
+        if proof or SCALE:
             pairs.append(dict(pair=index,order=order,full_off_ns=usage['off'],cached_full_ns=usage['cached'],
                 full_cached_saving_ns=usage['off']-usage['cached'],
                 cached_sampler_saving_ns=results['off']['sampler_thread_cpu_ns']-results['cached']['sampler_thread_cpu_ns'],
@@ -294,11 +304,12 @@ def controller(directory):
             on_phases=results['on']['phases'],unattributed_including_meter_ns=results['on']['unattributed_including_meter_ns'],
             bytes_off=results['off']['bytes'],bytes_on=results['on']['bytes'],
             interval_off=results['off']['interval_median_ns'],interval_on=results['on']['interval_median_ns']))
-    if len({x['pid']for x in children})!=(2 if proof else 9):raise RuntimeError('duplicate child receipt')
+    if len({x['pid']for x in children})!=(12 if SCALE else 2 if proof else 9):raise RuntimeError('duplicate child receipt')
     save(directory/'comparison.json',dict(pairs=pairs,children=children,child_cpu_ns=sum(x['cpu_ns']for x in children),
-        median_full_meter_delta_ns=None if proof else statistics.median(p['full_meter_delta_ns']for p in pairs),
+        median_full_meter_delta_ns=None if proof or SCALE else statistics.median(p['full_meter_delta_ns']for p in pairs),
         median_full_cached_saving_ns=statistics.median(p['full_cached_saving_ns']for p in pairs),
-        limitation='200 fixed 0.1s frames and 32 own sockets per arm; never an AWG denominator or a 0.408284 saving proof'))
+        frames_per_process=FRAMES, processes_per_arm=2 if SCALE else 1, own_sched_calls=FRAMES*32*(2 if SCALE else 1),
+        limitation='fixed 0.1s frames and 32 own sockets per arm; no foreign cache or AWG admission; byte values and scheduling can differ'))
 
 
 if __name__=='__main__':

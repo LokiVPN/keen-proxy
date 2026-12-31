@@ -442,3 +442,23 @@ a live observer deployment, standard CI or AWG. Joint savings are measured
 in one setup rather than summed from prior stand forecasts. Even a target
 met here would need integration/quality evidence before loaded acceptance.
 No encoder candidate or original sampler/gate is changed.
+
+### Source-scale own-thread sampler follow-up
+
+`KEENPROXY_SCHED_SCALE=1` selects three alternating off/cached pairs in the
+existing real sampler fixture: two separate processes with 279 frames and 32 live socket handlers each, 17,856
+own sched reads, normal 0.1-second waits and unchanged data admission. This
+is 25 more reads than the historical 17,831; it is not an exact replay or a
+new AWG denominator. Phase wrappers remain disabled in both arms. Full
+wait4 includes setup, validation, descriptor closure and final serialization.
+Each process keeps its original synthetic peer deadline and join bound.
+Original AWG I/O deadlines are untouched. The 16 MiB trace cap remains
+per process; one 558-frame trace would exceed it, so it is not selected.
+Both process lifetimes, preparation and closure are included in each arm.
+
+The combined fixed-cohort test showed a useful adapter saving but bypassed
+the real sampling loop. This follow-up tests that missing integration cost
+for own thread objects only. Foreign task discovery and reads are unchanged,
+and the foreign cache remains experimental pending dynamic membership and
+identity evidence. Neither this experiment nor a passing budget projection
+certifies AWG, reproduces a timeout, or replaces standard CI.
