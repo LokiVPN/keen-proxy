@@ -11,7 +11,9 @@ import sys
 import threading
 import time
 
-PAYLOAD=32*1024**2
+from native_live_preflight import stimulus,admissible,refusal,verified_early,exit_rss
+
+PAYLOAD=75662592
 ROOT=Path('/results')
 
 
@@ -86,13 +88,11 @@ def resources():
     for target in scenario.TARGETS:subprocess.run(['ip','addr','add',target+'/32','dev','lo'],check=True)
     wm=[int(x)for x in Path('/proc/sys/net/ipv4/tcp_wmem').read_text().split()]
     rm=[int(x)for x in Path('/proc/sys/net/ipv4/tcp_rmem').read_text().split()]
-    # Conservative preparation screen, not a guarantee of a timeout or ACK progress.
-    bound=2*(wm[2]+rm[2])+2*65536+8192+5*5120
-    write(ROOT/'stimulus.json',dict(payload=PAYLOAD,other_payload=65536,connections=32,
-        client_rcvbuf_requested=4096,client_slow_read_bytes=512,client_slow_interval=.1,
-        tcp_wmem=wm,tcp_rmem=rm,preparation_queue_screen=bound,
-        no_server_buffer_changes=True,no_timeout_or_progress_guarantee=True))
-    if PAYLOAD<=bound:raise RuntimeError('fixed client payload does not exceed conservative queue screen; no traffic admitted')
+    value=stimulus(PAYLOAD,wm,rm)
+    write(ROOT/'stimulus.json',value)
+    if not admissible(value):
+        rejected=refusal(value);write(ROOT/'preflight-refusal.json',rejected)
+        raise RuntimeError(rejected['reason'])
     o.start('resources');server=None;peer=None
     try:
         server=subprocess.Popen([sys.executable,'-B',__file__,'echo'])
@@ -189,12 +189,13 @@ def controller(root):
     receipt=waited([sys.executable,'-B',entry,'--work',str(root/'preparation'),'--collector','selected','--prepare-only'],root/'prepare-wait4.json')
     require(receipt['exit']==0,'real selected preparation failed')
     fixture=root/'preparation/source/test/memory';shutil=__import__('shutil');shutil.copyfile(__file__,fixture/'native_live_probe.py')
-    manifest=json.loads((fixture/'selected-manifest.json').read_text());manifest['files']['native_live_probe.py']=hashlib.sha256((fixture/'native_live_probe.py').read_bytes()).hexdigest();write(fixture/'selected-manifest.json',manifest)
+    shutil.copyfile(Path(__file__).with_name('native_live_preflight.py'),fixture/'native_live_preflight.py')
+    manifest=json.loads((fixture/'selected-manifest.json').read_text());manifest['files']['native_live_probe.py']=hashlib.sha256((fixture/'native_live_probe.py').read_bytes()).hexdigest();manifest['files']['native_live_preflight.py']=hashlib.sha256((fixture/'native_live_preflight.py').read_bytes()).hexdigest();write(fixture/'selected-manifest.json',manifest)
     image='native-selected-'+os.environ['GITHUB_RUN_ID'];results=root/'results';results.mkdir();results.chmod(0o777)
     with(root/'build.log').open('w')as log:subprocess.run(['docker','build','-t',image,'-f','test/memory/Dockerfile','test/memory'],stdout=log,stderr=subprocess.STDOUT,check=True)
     control=root/'control';manager=start_control(control);cid=None
     try:
-        cid=subprocess.check_output(['docker','create','--network','none','--privileged','--memory','2g','--memory-swap','2g','--cpus','2','--cpuset-cpus','0-1',
+        cid=subprocess.check_output(['docker','create','--label','keenproxy.memory.owner=native-selected-'+os.environ['GITHUB_RUN_ID'],'--network','none','--privileged','--memory','2g','--memory-swap','2g','--cpus','2','--cpuset-cpus','0-1',
             '--entrypoint','python3','-e','GOMEMLIMIT=320MiB','-e','KEENPROXY_OBSERVER_CONTROL=/observer-control','-e','KEENPROXY_EXACT_BINDING=1','-e','KEENPROXY_TIMEOUT_BINDING=1',
             '-v',str(fixture.resolve())+':/observer:ro','-v',str(results.resolve())+':/results','-v',str(control.resolve())+':/observer-control',image,'-B','/observer/native_live_probe.py','resources'],text=True).strip()
         with(root/'workload.log').open('w')as log:status=subprocess.run(['docker','start','-a',cid],stdout=log,stderr=subprocess.STDOUT).returncode
@@ -204,6 +205,15 @@ def controller(root):
         external=finish_control(control,manager)
         if cid:subprocess.run(['docker','rm','-f',cid],check=True)
         subprocess.run(['docker','image','rm','-f',image],check=True)
+    write(root/'exit-rss.json',exit_rss(control))
+    manager_state=json.loads((control/'manager.json').read_text())
+    early=verified_early(root,status,manager_state)
+    if early is not None:
+        write(root/'early-refusal.json',dict(original=early,workload_exit=status,
+            unexecuted=['resource sampler','native server','client','timeout','gather','ACK analysis'],
+            resource_window_seconds=None,full_cpu_seconds=None,peak_workload_rss=None,
+            general_admission=False))
+        return status
     bank=results/'observer';summaries={r:json.loads((bank/(r+'-summary.json')).read_text())for r in ('echo','client','resources')}
     frames=[json.loads(l)for l in(bank/'resources.jsonl').read_text().splitlines()]
     span=(frames[-1]['finished_ns']-frames[0]['at_ns'])/1e9 if len(frames)>=2 else 0
@@ -222,7 +232,7 @@ if __name__=='__main__':
         scenario.echo_server(ROOT/'server-active.json')
     elif role=='client':raise SystemExit(client())
     elif role=='resources':resources()
-    elif role=='controller':controller(Path(sys.argv[2]))
+    elif role=='controller':raise SystemExit(controller(Path(sys.argv[2])))
     else:
         from common import admission
         from sampler_checks import waited
@@ -239,12 +249,20 @@ if __name__=='__main__':
         write(exp/'accounting.json',accounting)
         decisions=json.loads((exp/'independent.json').read_text())if(exp/'independent.json').exists()else {}
         general=decisions.get('full-original-quality',{}).get('value',{}).get('quality',False) and accounting.get('complete',False) and accounting.get('exclusive_fraction_two_cores',1)<=.05
-        memory=json.loads((exp/'results/peak-memory.json').read_text())if(exp/'results/peak-memory.json').exists()else {}
-        general=general and bool(memory) and max(memory['children_peak_kib'],memory['self_peak_kib'])*1024<=384*1024**2
+        memory=json.loads((exp/'exit-rss.json').read_text())if(exp/'exit-rss.json').exists()else dict(complete=False)
+        general=general and memory['complete']
         joins=decisions.get('gather-native-reference',{}).get('value',{}).get('reference_coverage',False)
         ack=decisions.get('pre-error-current-ack',{}).get('value',{}).get('positive',False)
-        write(root/'result.json',dict(general_admission=general,native_join=joins,positive_current_ack=ack,narrow_live_example=joins and ack,
-            controller_exit=receipt['exit'],not_awg_acceptance=True,gnu_launcher_separate=True,
+        ack_result=decisions.get('pre-error-current-ack',{}).get('value')
+        if ack_result is None:ack_state='unavailable'
+        elif ack_result.get('missing_timeout'):ack_state='no-write-timeout'
+        elif any(t.get('target_client_match')and t.get('callback_pair_ok')and t.get('pre_error_samples')for t in ack_result['timeouts']):
+            ack_state='current-byte-ACK-observed'if ack else 'eligible-samples-without-current-byte-ACK'
+        else:ack_state='no-eligible-pre-error-proof'
+        write(root/'result.json',dict(ack_measurement_state=ack_state,general_admission=general,native_join=joins,positive_current_ack=ack,narrow_live_example=joins and ack,
+            controller_exit=receipt['exit'],peak_workload_rss=memory,
+            early_refusal=json.loads((exp/'early-refusal.json').read_text())if(exp/'early-refusal.json').exists()else None,
+            not_awg_acceptance=True,gnu_launcher_separate=True,
             budget_cpu_seconds=.1*accounting['duration_seconds']if accounting.get('complete')else None,
             margin_cpu_seconds=.1*accounting['duration_seconds']-accounting['exclusive_cpu_seconds']if accounting.get('complete')else None))
         if receipt['exit'] or not(general and joins and ack):raise SystemExit('native control not admitted; independent results and original failures retained')

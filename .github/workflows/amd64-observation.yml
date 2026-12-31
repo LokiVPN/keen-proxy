@@ -21,7 +21,7 @@ jobs:
       github.repository_id == '1467580052' &&
       github.ref == 'refs/heads/chore/awg-amd64-observation' &&
       github.event_name == 'push' && github.event.deleted == false &&
-      github.event.before == '6a801cc7da91480ea4e3ecee51ae6917852623ee' &&
+      github.event.before == '364f94adf6e8521ea8fc74c0f69ed8a00fff265f' &&
       github.event.created == false && github.event.forced == false && github.run_attempt == 1
     runs-on: ubuntu-24.04
     timeout-minutes: 10
@@ -39,6 +39,7 @@ jobs:
           python3 -B -m unittest discover -s test/release-observation -p 'test_active_binding.py' -v
           python3 -B -m unittest discover -s test/release-observation -p 'test_timeout_binding.py' -v
           python3 -B -m unittest discover -s test/release-observation -p 'test_native_timeout_link.py' -v
+          python3 -B -m unittest discover -s test/release-observation -p 'test_native_live_preflight.py' -v
           python3 -B -m unittest discover -s test/release-observation -p 'test_selected_identity.py' -v
           python3 -B -m unittest discover -s test/release-observation -p 'test_observation_quality.py' -v
           python3 -B -m py_compile test/release-observation/*.py
