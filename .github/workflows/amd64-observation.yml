@@ -13,7 +13,7 @@ concurrency:
 
 jobs:
   validate:
-    name: Exact active callback identity on local sockets (no AWG)
+    name: Same-operation begin and timeout binding (no AWG)
     permissions:
       contents: read
       actions: read
@@ -21,7 +21,7 @@ jobs:
       github.repository_id == '1467580052' &&
       github.ref == 'refs/heads/chore/awg-amd64-observation' &&
       github.event_name == 'push' && github.event.deleted == false &&
-      github.event.before == 'ca63257c17f5bbdad04c5d1914fc826ff96a14da' &&
+      github.event.before == 'df208af9c3eff2cc8a0ac8727dc821e2b98186ed' &&
       github.event.created == false && github.event.forced == false && github.run_attempt == 1
     runs-on: ubuntu-24.04
     timeout-minutes: 10
@@ -37,21 +37,26 @@ jobs:
           python3 -B -m py_compile test/release-observation/*.py
           python3 -B -m py_compile test/openwrt/crash.py test/openwrt/qemu.py
           make check-language
-      - name: Verify exact callback identity with new owned local sockets
+      - name: Verify sequential writes and exact timeout identity before close
         env:
           GITHUB_TOKEN: ${{ github.token }}
           KEENPROXY_NO_LOAD: "1"
         run: |
           mkdir -p "$RUNNER_TEMP/phase-audit"
+          probe_status=0
           /usr/bin/time -v -o "$RUNNER_TEMP/phase-audit/launcher-time.txt" \
-            python3 -B test/release-observation/active_binding_probe.py "$RUNNER_TEMP/phase-audit/active-binding"
+            python3 -B test/release-observation/timeout_binding_probe.py "$RUNNER_TEMP/phase-audit/timeout-binding" || probe_status=$?
+          regression_status=0
           /usr/bin/time -v -o "$RUNNER_TEMP/phase-audit/regression-time.txt" \
-            python3 -B test/release-observation/prepare_selection_probe.py "$RUNNER_TEMP/phase-audit/retained-regressions"
+            python3 -B test/release-observation/prepare_selection_probe.py "$RUNNER_TEMP/phase-audit/retained-regressions" || regression_status=$?
+          printf '{"new_probe_exit":%s,"saved_regression_exit":%s}\n' "$probe_status" "$regression_status" > "$RUNNER_TEMP/phase-audit/step-status.json"
+          test "$probe_status" -eq 0
+          test "$regression_status" -eq 0
       - name: Preserve owned synthetic counters and full process receipts
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: active-binding-${{ github.run_id }}-${{ github.run_attempt }}
+          name: timeout-binding-${{ github.run_id }}-${{ github.run_attempt }}
           retention-days: 14
           if-no-files-found: error
           path: ${{ runner.temp }}/phase-audit/

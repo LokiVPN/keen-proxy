@@ -692,3 +692,40 @@ per trial. The historical 0.052047923 CPU-second replacement allowance applies
 only with its historical remainder; a cheap prefix proves no joint-runtime
 feasibility. The only positive decision this prefix can support is refutation
 of its fixed implementation under the explicitly reported remainder condition.
+
+
+## Isolated multiwrite timeout binding
+
+The successor to `df208af9` runs only the existing `pause-nohook` owned-socket
+case. Its I/O body, 32 connections, completed 8192-byte prefix, later 57344-byte
+write, five-second timeout, peer delay and immediate close sequence are unchanged.
+Only the selected adapter receives explicit exact/timeout-binding opt-ins.
+Each write begin and timeout retains a distinct TCP bracket and a fresh task-path
+read after that capture. Held descriptors retain their producer identity and
+retirement receipts; temporary fresh-read descriptors have a separate lifetime.
+The original single-write exactly-32 binding gate is unchanged. This separate
+case requires 33 begins and one timeout, not one operation per connection.
+
+The probe saves raw receipts before derived previous/foreign/closed/unstable/
+missing/stale controls. Narrow binding, original-case, coverage and full quality
+results remain separate. A CPU or identity failure does not discard other
+measurements. The same selected quality gate runs with its original final
+coverage requirement; the saved 18/32 and historical failures are replayed
+separately even when the new experiment fails. No old workload is repeated.
+
+Runtime role CPU includes callback binding, fresh reads, sampler, collector
+children, shutdown and terminal serialization through external wait4. The full
+experimental controller is then externally waited through exit; its inclusive
+CPU replaces its nested host-controller usage before the two disjoint amounts
+are added. This additionally charges preparation, Docker CLI and verification
+work. The outer CI launcher and final offline report have separate GNU time
+records and are not substituted for observer CPU. Missing resource-frame span
+or exit receipts leaves admission unavailable or false. The original two-core
+actual resource-frame denominator and 5% limit remain unchanged.
+
+This is a bounded attribution experiment, not an AWG acceptance claim. The real
+workload contains many write operations on each connection. Retaining a full
+current-format binding per write at that scale can exceed the unchanged 16 MiB
+cap; no clipping, eviction or replacement by an earlier operation is admitted.
+A bounded passing case would not establish a safe full-workload retention design
+or remove independent task-exit races and sequential-capture limitations.

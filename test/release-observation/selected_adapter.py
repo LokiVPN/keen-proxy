@@ -46,7 +46,9 @@ def install(o):
     for name,digest in manifest['files'].items():
         if hashlib.sha256(Path(__file__).with_name(name).read_bytes()).hexdigest()!=digest:raise RuntimeError('prepared diagnostic version mismatch')
     o.SELECTED_VARIANT=manifest;o.SELECTED_LOADED=loaded
-    registrations={};bindings=[]
+    registrations={};bindings=[];bound_callbacks=[]
+    timeout_binding=os.environ.get('KEENPROXY_TIMEOUT_BINDING')=='1'
+    if timeout_binding and os.environ.get('KEENPROXY_EXACT_BINDING')!='1':raise RuntimeError('timeout binding requires exact binding')
     files={};threads={};owners={};proof=[];closed=[];attempted={};active={};events=[];targets={};lock=threading.RLock()
     original={k:getattr(o,k)for k in ('observe','sample','sched','track','finish')}
     start=task_start
@@ -103,7 +105,10 @@ def install(o):
                         receipt={k:copy.deepcopy(row.get(k))for k in ('cid','tid','stream','op','action','pending','local','peer','begin_ns','request_bytes','written_total','write_frontier','write_attribution')}
                         receipt['task_identity']=dict(pid=os.getpid(),tid=row['tid'],starttime=owners.get((os.getpid(),row['tid'])),fds=list(files.get((os.getpid(),row['tid']),[])))
                         receipt.update(event=kind,at_ns=time.monotonic_ns(),tcp=copy.deepcopy(tcp),eligible=bool(kind!='close' and not row.get('closed')and row.get('action')=='write' and row.get('write_frontier',{}).get('op')==row['op']and row.get('write_frontier',{}).get('complete')and tcp and valid(tcp)))
-                        if kind=='begin'and receipt['eligible']and os.environ.get('KEENPROXY_EXACT_BINDING')=='1':
+                        if timeout_binding:
+                            receipt['timeout_ns']=row.get('timeout_ns')
+                            receipt['last_completed_write']=copy.deepcopy(row.get('last_completed_write'))
+                        if (kind=='begin' or (timeout_binding and kind=='timeout'))and receipt['eligible']and os.environ.get('KEENPROXY_EXACT_BINDING')=='1':
                             from active_binding import capture
                             key=(os.getpid(),row['tid'])
                             try:
@@ -111,10 +116,12 @@ def install(o):
                                 bindings.append(binding);receipt['binding_id']=binding['id']
                                 receipt['task_identity']['binding_id']=binding['id']
                                 receipt['at_ns']=time.monotonic_ns()
-                                if not binding['complete']:receipt['eligible']=False
+                                if not binding['complete']:
+                                    receipt['eligible']=False;o.error('exact callback identity incomplete')
                             except Exception as exc:
                                 receipt['eligible']=False;receipt['binding_error']=type(exc).__name__
                                 o.error('exact callback identity incomplete')
+                        if timeout_binding and kind in ('begin','timeout')and row.get('action')=='write':bound_callbacks.append(copy.deepcopy(receipt))
                         if kind=='begin':
                             attempted[result]=receipt
                             if receipt['eligible']:active[result]=copy.deepcopy(receipt)
@@ -173,6 +180,7 @@ def install(o):
             for key in list(files):retire(key)
             value=dict(variant=manifest,loaded=loaded,role=o.ROLE,process_id=os.getpid(),targets=targets,latest_attempted=attempted,last_active=active,events=events,proof=proof,closed=closed,exact_bindings=bindings,exact_binding_required=os.environ.get('KEENPROXY_EXACT_BINDING')=='1',
                 limitation='last_active is separate historical evidence, never substituted for latest_attempted; incomplete identities remain unadmitted')
+            if timeout_binding:value.update(timeout_binding_required=True,bound_callbacks=bound_callbacks)
             text=json.dumps(value)
             if len(text.encode())>16*1024**2:raise RuntimeError('selected receipt cap')
             (o.OUT/(o.ROLE+'-selected.json')).write_text(text)
