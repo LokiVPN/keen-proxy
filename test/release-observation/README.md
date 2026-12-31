@@ -527,3 +527,24 @@ occurs after restoring wrappers, inside external wait4, as unassigned tail.
 All worker, fixture, collector and controller receipts remain nested subsets;
 GNU time overlaps. Phase cost cannot be treated as achievable savings or
 added to prior experiments, and empty namespace TCP is not loaded AWG.
+
+### Held stat-FD acquisition comparison
+
+`statfd_cost.py` compares two reverse-order trios: original resource reads,
+sched-FD cache with path-based starttime validation, and the same cache
+with held stat-FD pread for the first identity check. Counters stay disabled
+in all arms. Every frame STILL independently reads fresh starttimes by path
+after collection and checks them against registration and the held values.
+Discovery, missing-task rejection, process identity check, 11,784 periodic
+and 33 final task reads, lifecycle barriers and trace cap remain unchanged.
+No stat-FD cache is installed in the working observer.
+
+New stat descriptors are bound with a fresh path value at registration and
+validated before admission. Raw outcomes on retirement and process exit
+remain unadmitted regardless of returned bytes; every stat close retains
+an immediate EBADF probe. Empty/truncated/unparseable stat reads fail.
+All 65 stat opens/closes, independent validation, richer proof serialization
+and worker/controller/child lifetimes remain in full external wait4.
+The experiment tests measured starttime acquisition overhead; phase cost
+is not presumed savings, and no historical gains are added. Numeric ID
+reuse/read-exit races and loaded TCP remain unproven; this is not AWG.

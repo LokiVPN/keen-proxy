@@ -32,7 +32,7 @@ class Stop:
         return v
 
 
-def resource_worker(root,cached,profile=False):
+def resource_worker(root,cached,profile=False,stat_handles=False):
     import observer
     root.mkdir(parents=True);observer.OUT=root/'data';observer.OUT.mkdir();observer.STOP=Stop()
     cr,cw=os.pipe();rr,rw=os.pipe();pid=os.fork()
@@ -43,6 +43,7 @@ def resource_worker(root,cached,profile=False):
         os._exit(0)
     os.close(cr);os.close(rw);handles={};starts={};reaped=False;finished=False;proof=[];retired=[];closures=[]
     ready=None;owner=None;index=0;original_sample=observer.sample;original_sched=observer.sched
+    stat_files={};stat_registered=[];stat_closed=[];stat_exited=[];refreshed={}
     observer.PROCESSES['owned']=pid
     from resource_profile import Meter
     meter=Meter() if profile else None
@@ -51,14 +52,37 @@ def resource_worker(root,cached,profile=False):
         if process!=pid or tid not in handles:return None
         result=read(handles[tid],True)
         return result['value']if result['admitted']else None
+    def held_start(fd):
+        try:
+            raw=os.pread(fd,4096,0)
+            if not raw or len(raw)==4096:raise ValueError('incomplete stat record')
+            return dict(value=int(raw.rsplit(b')',1)[1].split()[19]),error=None)
+        except (OSError,ValueError,IndexError)as exc:
+            return dict(value=None,error=dict(type=type(exc).__name__,errno=getattr(exc,'errno',None)))
+    def close_stat(tid):
+        fd=stat_files.pop(tid);before=held_start(fd);os.close(fd);after=held_start(fd)
+        stat_closed.append(dict(tid=tid,fd=fd,raw_before_close=before,raw_after_close=after,admitted=False))
+        if after['value']is not None or after['error']['errno']!=9:raise RuntimeError('stat descriptor close incomplete')
     def refresh(expected):
+        refreshed.clear()
         for tid in set(handles)-expected:
             retired.append(dict(tid=tid,starttime=starts[tid],raw=read(handles[tid],False)))
             fd=handles.pop(tid);os.close(fd);closures.append(dict(tid=tid,fd=fd,after_close=read(fd,False)));starts.pop(tid)
+            if stat_handles:close_stat(tid)
         for tid in expected:
-            before=stat(pid,tid)
+            if stat_handles and tid in stat_files:
+                value=held_start(stat_files[tid])
+                if value['error']is not None:raise RuntimeError('held stat identity unavailable')
+                before=value['value']
+            else:before=stat(pid,tid)
+            if stat_handles:refreshed[tid]=before
             if tid not in handles:
                 handles[tid]=os.open(f'/proc/{pid}/task/{tid}/schedstat',os.O_RDONLY);starts[tid]=before
+                if stat_handles:
+                    stat_files[tid]=os.open(f'/proc/{pid}/task/{tid}/stat',os.O_RDONLY)
+                    value=held_start(stat_files[tid])
+                    if value['value']!=before or value['error']is not None:raise RuntimeError('stat identity changed at registration')
+                    stat_registered.append(dict(pid=pid,tid=tid,fd=stat_files[tid],starttime=before,opened_value=value))
             if starts[tid]!=before:raise RuntimeError('stale task identity')
     def sampled():
         nonlocal index,ready
@@ -76,7 +100,9 @@ def resource_worker(root,cached,profile=False):
         # This validation remains in both arms, and is charged rather than hidden.
         identities={tid:stat(pid,tid)for tid in expected}
         if cached and any(identities[tid]!=starts[tid]for tid in expected):raise RuntimeError('task changed during capture')
-        proof.append(dict(index=index,expected=sorted(expected),starttimes=identities,fd=dict(handles),at_ns=row['at_ns']))
+        if stat_handles and refreshed!=identities:raise RuntimeError('held stat differs from fresh path identity')
+        proof.append(dict(index=index,expected=sorted(expected),starttimes=identities,fd=dict(handles),at_ns=row['at_ns'],
+            stat_fd=dict(stat_files),held_starttimes=dict(refreshed)))
         index+=1
         return row
     observer.sample=sampled
@@ -99,6 +125,7 @@ def resource_worker(root,cached,profile=False):
         child_receipt=dict(pid=cp,status=status,cpu_ns=round((u.ru_utime+u.ru_stime)*1e9),user_seconds=u.ru_utime,system_seconds=u.ru_stime)
         if status!=0:raise RuntimeError('owned child failed')
         after=[dict(tid=t,raw=read(fd,False))for t,fd in handles.items()]
+        stat_exited.extend(dict(tid=t,raw=held_start(fd),admitted=False)for t,fd in stat_files.items())
         save(root/'result.json',dict(cached=cached,frames=FRAMES,sampling_reads=11784,proof=proof,retired=retired,after_exit=after,child_wait4=child_receipt,exclusive_cpu=receipt,bytes=(observer.OUT/'resources.jsonl').stat().st_size,limitation='barrier changes; no forced reuse or race during pread; empty own namespace TCP'))
     finally:
         observer.STOP.set();observer.sample=original_sample;observer.sched=original_sched
@@ -110,6 +137,8 @@ def resource_worker(root,cached,profile=False):
             except ProcessLookupError:pass
             cp,status,u=os.wait4(pid,0);save(root/'incomplete-child.json',dict(pid=cp,status=status,cpu_ns=round((u.ru_utime+u.ru_stime)*1e9)))
         for tid,fd in handles.items():os.close(fd);closures.append(dict(tid=tid,fd=fd,after_close=read(fd,False)))
+        for tid in list(stat_files):close_stat(tid)
+        save(root/'stat-lifetime.json',dict(enabled=stat_handles,registered=stat_registered,closed=stat_closed,after_exit=stat_exited))
         save(root/'closed-fds.json',closures);os.close(cw);os.close(rr)
         if meter:meter.close()
         save(root/'phases.json',dict(enabled=profile,rows=meter.rows if meter else {},boundary='exclusive thread CPU phases are subsets; final receipt serialization tail stays in external wait4'))
@@ -136,7 +165,7 @@ def controller(root):
 
 
 if __name__=='__main__':
-    if sys.argv[1]=='resource':resource_worker(Path(sys.argv[2]),sys.argv[3]=='cached',len(sys.argv)>4 and sys.argv[4]=='meter')
+    if sys.argv[1]=='resource':resource_worker(Path(sys.argv[2]),sys.argv[3]=='cached',len(sys.argv)>4 and sys.argv[4]=='meter',len(sys.argv)>5 and sys.argv[5]=='statfd')
     elif sys.argv[1]=='controller':controller(Path(sys.argv[2]))
     else:
         if os.environ.get('GITHUB_ACTIONS')!='true'or os.environ.get('GITHUB_REPOSITORY_ID')!='1467580052':raise SystemExit('isolated CI only')
