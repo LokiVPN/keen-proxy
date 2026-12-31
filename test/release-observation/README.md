@@ -548,3 +548,20 @@ and worker/controller/child lifetimes remain in full external wait4.
 The experiment tests measured starttime acquisition overhead; phase cost
 is not presumed savings, and no historical gains are added. Numeric ID
 reuse/read-exit races and loaded TCP remain unproven; this is not AWG.
+
+### Joint stat-FD integration cost and identity order
+
+`KEENPROXY_JOINT_STATFD=1` selects the held stat-FD resource variant only
+in the cached arm of the existing joint AB/BA cost experiment. Each arm
+contains two real own-socket samplers (17,856 own reads) and one real
+dynamic resource sampler (11,784 periodic plus 33 final reads). Full
+controller/worker/child lifetimes are compared directly; no historic
+own/resource gains are summed. This remains an isolated synthetic test,
+with empty resource TCP namespace, not an AWG acceptance run.
+
+Resource proof now retains refresh start/end and independent fresh-path
+identity read start/end. CI checks refresh ends before the original sample
+starts and fresh-path validation begins after that sample finishes, for
+every periodic and final checkpoint. Held and fresh starttimes must agree.
+New markers and all richer proof serialization stay in full measured CPU.
+The working observer, original I/O, frequency and 16 MiB limits are unchanged.

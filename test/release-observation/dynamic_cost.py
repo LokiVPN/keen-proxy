@@ -93,16 +93,22 @@ def resource_worker(root,cached,profile=False,stat_handles=False):
             if time.monotonic()>deadline:raise RuntimeError('incomplete owned task transition')
             time.sleep(.01)
         if stat(pid,pid)!=owner:raise RuntimeError('owned process identity changed')
+        refresh_started_ns=time.monotonic_ns()
         if cached:refresh(expected)
+        refresh_finished_ns=time.monotonic_ns()
         row=original_sample()
         tasks=row['tasks']
         if {x['tid']for x in tasks}!=expected or any(x['schedstat']is None for x in tasks):raise RuntimeError('missing task data')
         # This validation remains in both arms, and is charged rather than hidden.
+        fresh_started_ns=time.monotonic_ns()
         identities={tid:stat(pid,tid)for tid in expected}
+        fresh_finished_ns=time.monotonic_ns()
         if cached and any(identities[tid]!=starts[tid]for tid in expected):raise RuntimeError('task changed during capture')
         if stat_handles and refreshed!=identities:raise RuntimeError('held stat differs from fresh path identity')
         proof.append(dict(index=index,expected=sorted(expected),starttimes=identities,fd=dict(handles),at_ns=row['at_ns'],
-            stat_fd=dict(stat_files),held_starttimes=dict(refreshed)))
+            stat_fd=dict(stat_files),held_starttimes=dict(refreshed),
+            refresh_started_ns=refresh_started_ns,refresh_finished_ns=refresh_finished_ns,
+            fresh_started_ns=fresh_started_ns,fresh_finished_ns=fresh_finished_ns))
         index+=1
         return row
     observer.sample=sampled
@@ -153,11 +159,23 @@ def controller(root):
             for role in ('own0','own1','resources'):
                 name=f'{pair}-{mode}-{role}';directory=root/name
                 argv=[sys.executable,'-B',here,'resource',str(directory),mode]if role=='resources'else[sys.executable,'-B',sampler,'worker',str(directory),mode]
+                if role=='resources' and mode=='cached' and os.environ.get('KEENPROXY_JOINT_STATFD')=='1':argv+=['plain','statfd']
                 r=waited(argv,root/(name+'-wait4.json'));receipts.append(r);costs[mode]+=r['cpu_ns']
                 if r['exit']!=0:raise RuntimeError('joint worker failed; preserve incomplete data')
                 e=json.loads((directory/'result.json').read_text())
                 if role!='resources':signatures.append({k:e[k]for k in('frames','active_rows','shape','metadata_shape','semantic_sha256','closed_rows','closed_admitted')})
-                else:signatures.append(dict(frames=e['frames'],reads=e['sampling_reads'],membership=[len(x['expected'])for x in e['proof']]))
+                else:
+                    frames=[json.loads(x)for x in(directory/'data/resources.jsonl').read_text().splitlines()]
+                    final=json.loads((directory/'data/resources-final.json').read_text())
+                    if len(e['proof'])!=425:raise RuntimeError('resource identity proof incomplete')
+                    for q,f in zip(e['proof'],frames+[final]):
+                        if not(q['refresh_started_ns']<=q['refresh_finished_ns']<=f['at_ns']<=f['finished_ns']<=q['fresh_started_ns']<=q['fresh_finished_ns']):raise RuntimeError('identity check chronology invalid')
+                    if mode=='cached' and os.environ.get('KEENPROXY_JOINT_STATFD')=='1':
+                        life=json.loads((directory/'stat-lifetime.json').read_text())
+                        if len(life['registered'])!=65 or len(life['closed'])!=65 or len(life['after_exit'])!=33:raise RuntimeError('stat-FD lifetime incomplete')
+                        if any(q['held_starttimes']!=q['starttimes']for q in e['proof']):raise RuntimeError('held identity differs from independent fresh path')
+                        if any(x['admitted']or x['raw_after_close']['error']['errno']!=9 for x in life['closed']):raise RuntimeError('stat close proof invalid')
+                    signatures.append(dict(frames=e['frames'],reads=e['sampling_reads'],membership=[len(x['expected'])for x in e['proof']]))
             semantics[mode]=signatures
         if semantics['off']!=semantics['cached']:raise RuntimeError('joint completeness or semantics changed')
         pairs.append(dict(pair=pair,order=order,off_full_ns=costs['off'],cached_full_ns=costs['cached'],saving_ns=costs['off']-costs['cached'],target_ns=408284000))
