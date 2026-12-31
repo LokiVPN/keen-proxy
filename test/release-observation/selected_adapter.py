@@ -39,41 +39,71 @@ def task_start(pid,tid,receipt=None):
             if receipt is not None:receipt.update(finished_ns=time.monotonic_ns())
 
 
-def install(o):
+def install(o,producer=None):
     manifest=json.loads(Path(__file__).with_name('selected-manifest.json').read_text())
     if Path(o.__file__).resolve()!=Path(__file__).with_name('observer_base.py').resolve():raise RuntimeError('unexpected loaded base observer')
     loaded=dict(base_file=o.__file__,base_sha256=hashlib.sha256(Path(o.__file__).read_bytes()).hexdigest(),adapter_file=__file__,adapter_sha256=hashlib.sha256(Path(__file__).read_bytes()).hexdigest())
     for name,digest in manifest['files'].items():
         if hashlib.sha256(Path(__file__).with_name(name).read_bytes()).hexdigest()!=digest:raise RuntimeError('prepared diagnostic version mismatch')
     o.SELECTED_VARIANT=manifest;o.SELECTED_LOADED=loaded
-    registrations={};bindings=[];bound_callbacks=[]
+    registrations={};bindings=producer.sequence("exact_bindings")if producer else [];bound_callbacks=producer.sequence("bound_callbacks")if producer else []
     timeout_binding=os.environ.get('KEENPROXY_TIMEOUT_BINDING')=='1'
     if timeout_binding and os.environ.get('KEENPROXY_EXACT_BINDING')!='1':raise RuntimeError('timeout binding requires exact binding')
-    files={};threads={};owners={};proof=[];closed=[];attempted={};active={};events=[];targets={};lock=threading.RLock()
+    files={};threads={};owners={};proof=producer.sequence("proof")if producer else [];closed=producer.sequence("closed")if producer else [];attempted={};active={};events=producer.sequence("events")if producer else [];targets={};lock=threading.RLock()
     original={k:getattr(o,k)for k in ('observe','sample','sched','track','finish')}
-    start=task_start
+    def emit(event,value):
+        if producer:
+            if event=="held-read":producer.scheduled(value)
+            else:producer.record(event,value)
+    def start(pid,tid,receipt=None):
+        if not producer:return task_start(pid,tid)if receipt is None else task_start(pid,tid,receipt=receipt)
+        retained=receipt if receipt is not None else {}
+        producer.fresh_start(retained)
+        try:return task_start(pid,tid,receipt=retained)
+        finally:emit('fresh',dict(owner_pid=os.getpid(),receipt=retained))
     def retire(key):
         for fd in files.pop(key):
-            os.close(fd)
+            emit('fd',dict(operation='held-close-begin',owner_pid=os.getpid(),pid=key[0],tid=key[1],fd=fd,**(dict(producer_registration_id=registrations[key]['producer_registration_id'])if producer else {})))
+            try:os.close(fd)
+            except OSError as exc:
+                emit('fd',dict(operation='held-close-error',owner_pid=os.getpid(),pid=key[0],tid=key[1],fd=fd,errno=exc.errno));raise
+            emit('fd',dict(operation='held-close',owner_pid=os.getpid(),pid=key[0],tid=key[1],starttime=owners[key],fd=fd,**(dict(producer_registration_id=registrations[key]['producer_registration_id'])if producer else {})))
             try:os.pread(fd,4096,0)
             except OSError as exc:
                 if exc.errno!=9:raise
-                closed.append(dict(pid=key[0],tid=key[1],starttime=owners[key],fd=fd,errno=exc.errno,at_ns=time.monotonic_ns()))
+                closed.append(dict(pid=key[0],tid=key[1],starttime=owners[key],fd=fd,errno=exc.errno,at_ns=time.monotonic_ns(),**(dict(producer_registration_id=registrations[key]['producer_registration_id'])if producer else {})))
             else:raise RuntimeError('selected FD close failed')
         owners.pop(key);threads.pop(key,None)
     def register(pid,tid,thread=None):
         key=(pid,tid)
         if key in files:
-            raw=os.pread(files[key][1],4096,0)
-            if not raw or len(raw)==4096 or int(raw.rsplit(b')',1)[1].split()[19])!=owners[key]:raise RuntimeError('selected held identity changed')
+            stage='held-stat-read';raw=None
+            try:
+                raw=os.pread(files[key][1],4096,0);stage='held-stat-parse'
+                if not raw or len(raw)==4096 or int(raw.rsplit(b')',1)[1].split()[19])!=owners[key]:raise RuntimeError('selected held identity changed')
+            except BaseException as exc:
+                emit('registration-error',dict(pid=pid,tid=tid,stage=stage,fd=files[key][1],type=type(exc).__name__,errno=getattr(exc,'errno',None),read_bytes=len(raw)if raw is not None else None));raise
+            emit('registration-check',dict(pid=pid,tid=tid,starttime=owners[key],held_stat_fd=files[key][1],read_bytes=len(raw)))
             return
         registration_began=time.monotonic_ns()
-        before=start(pid,tid);opened=[]
+        generation=producer.registration_start()if producer else None
+        emit('registration-attempt',dict(pid=pid,tid=tid,owner_pid=os.getpid(),started_ns=registration_began,producer_registration_id=generation))
+        opened=[];registration_stage='fresh-before'
         try:
-            for name in ('schedstat','stat'):opened.append(os.open(f'/proc/{pid}/task/{tid}/{name}',os.O_RDONLY))
+            before=start(pid,tid)
+            for name in ('schedstat','stat'):
+                registration_stage='open-'+name
+                opened.append(os.open(f'/proc/{pid}/task/{tid}/{name}',os.O_RDONLY))
+                emit('fd',dict(operation='held-open',owner_pid=os.getpid(),pid=pid,tid=tid,purpose=name,fd=opened[-1],path=f'/proc/{pid}/task/{tid}/{name}',producer_registration_id=generation))
+            registration_stage='fresh-after'
             if start(pid,tid)!=before:raise RuntimeError('selected task changed during registration')
-        except BaseException:
-            for fd in opened:os.close(fd)
+        except BaseException as exc:
+            emit('registration-error',dict(pid=pid,tid=tid,producer_registration_id=generation,stage=registration_stage,type=type(exc).__name__,errno=getattr(exc,'errno',None)))
+            for fd in opened:
+                try:os.close(fd)
+                except OSError as close_error:
+                    emit('fd',dict(operation='partial-registration-close-error',owner_pid=os.getpid(),pid=pid,tid=tid,fd=fd,producer_registration_id=generation,errno=close_error.errno));raise
+                emit('fd',dict(operation='partial-registration-close',owner_pid=os.getpid(),pid=pid,tid=tid,fd=fd,producer_registration_id=generation))
             raise
         files[key]=opened;owners[key]=before
         if os.environ.get('KEENPROXY_EXACT_BINDING')=='1':
@@ -81,8 +111,12 @@ def install(o):
                 finished_ns=time.monotonic_ns(),pidns=os.readlink('/proc/self/ns/pid'),netns=os.readlink('/proc/self/ns/net'),
                 held=[dict(owner_pid=os.getpid(),fd=fd,purpose=kind,path=os.readlink(f'/proc/self/fd/{fd}'),
                     device=os.fstat(fd).st_dev,inode=os.fstat(fd).st_ino)for kind,fd in zip(('schedstat','stat'),opened)])
-        if key in registrations:registrations[key]['finished_ns']=time.monotonic_ns()
+        if key in registrations:
+            registrations[key]['finished_ns']=time.monotonic_ns()
+            if producer:registrations[key]['producer_registration_id']=generation
         if thread is not None:threads[key]=thread
+        emit("registration",dict(pid=pid,tid=tid,starttime=before,own_thread=thread is not None,record=registrations.get(key)))
+        if producer:producer.local.registration_id=None
     @o.CPU.measure('selected_track')
     def track(daemon,server):
         with lock:
@@ -91,6 +125,7 @@ def install(o):
                 stat=Path(f'/proc/{pid}/stat').read_text();fields=stat.rsplit(')',1)[1].split()
                 if int(fields[1])!=os.getpid():raise RuntimeError('selected target is not a fixture child')
                 targets[label]=dict(pid=pid,starttime=start(pid,pid),stat=stat,pidns=os.readlink(f'/proc/{pid}/ns/pid'),netns=os.readlink(f'/proc/{pid}/ns/net'))
+                emit('target',dict(label=label,record=targets[label]))
     def recorded_observe(kind,cid=None,_receipt_state=None,**kwargs):
         with lock:
             if kind=='open'or kind.startswith('client'):
@@ -104,6 +139,7 @@ def install(o):
                         tcp=row.get('timeout_tcp')if kind=='timeout'else row.get('final_tcp')if kind=='close'else row.get('begin_tcp')
                         receipt={k:copy.deepcopy(row.get(k))for k in ('cid','tid','stream','op','action','pending','local','peer','begin_ns','request_bytes','written_total','write_frontier','write_attribution')}
                         receipt['task_identity']=dict(pid=os.getpid(),tid=row['tid'],starttime=owners.get((os.getpid(),row['tid'])),fds=list(files.get((os.getpid(),row['tid']),[])))
+                        if producer:receipt['task_identity']['producer_registration_id']=registrations.get((os.getpid(),row['tid']),{}).get('producer_registration_id')
                         receipt.update(event=kind,at_ns=time.monotonic_ns(),tcp=copy.deepcopy(tcp),eligible=bool(kind!='close' and not row.get('closed')and row.get('action')=='write' and row.get('write_frontier',{}).get('op')==row['op']and row.get('write_frontier',{}).get('complete')and tcp and valid(tcp)))
                         if timeout_binding:
                             receipt['timeout_ns']=row.get('timeout_ns')
@@ -130,21 +166,43 @@ def install(o):
     @o.CPU.measure('selected_observe')
     def observe(kind,cid=None,**kwargs):
         state={}
+        if producer:
+            argument=dict(kind=kind,cid=cid,tid=threading.get_native_id(),owner_pid=os.getpid(),callback_id=producer.callback_start())
+            for key,item in kwargs.items():
+                argument[key]=len(item)if key=='data'and item is not None else item.fileno()if key=='sock'else copy.deepcopy(item)
+            emit('callback-input',argument)
         try:return recorded_observe(kind,cid,_receipt_state=state,**kwargs)
         except Exception as exc:
             o.error('selected callback '+type(exc).__name__)
-            return state['result']if state.get('called')else original['observe'](kind,cid,**kwargs)
+            if state.get('called'):return state['result']
+            result=original['observe'](kind,cid,**kwargs);state.update(called=True,result=result);return result
+        finally:
+            if producer:
+                with o.LOCK:
+                    row=o.ROWS.get(state.get('result'))
+                    retained={k:v for k,v in row.items()if k!='socket'}if row is not None else None
+                    emit('callback-result',dict(kind=kind,callback_id=argument['callback_id'],called=state.get('called',False),result=state.get('result'),row=retained))
+                producer.local.callback_id=None
     def sched(pid,tid):
         with lock:
             key=(int(pid),int(tid))
-            if key not in files:return None
-            if key in threads and not threads[key].is_alive():return None
+            if key not in files:
+                emit('held-read',dict(pid=pid,tid=tid,result=None,reason='not-registered'));return None
+            if key in threads and not threads[key].is_alive():
+                emit('held-read',dict(pid=pid,tid=tid,result=None,reason='own-thread-not-alive'));return None
             try:
                 value=[int(x)for x in os.pread(files[key][0],4096,0).split()]
+                emit('held-read',dict(pid=pid,tid=tid,owner_pid=os.getpid(),fd=files[key][0],starttime=owners[key],value=value,result=value if len(value)==3 and min(value)>=0 else None))
                 return value if len(value)==3 and min(value)>=0 else None
-            except (OSError,ValueError):return None
+            except (OSError,ValueError)as exc:
+                emit('held-read',dict(pid=pid,tid=tid,result=None,type=type(exc).__name__,errno=getattr(exc,'errno',None)));return None
     @o.CPU.measure('selected_sample')
     def sample():
+        if producer:producer.sample_start()
+        try:return recorded_sample()
+        finally:
+            if producer:producer.sample_end()
+    def recorded_sample():
         with lock:
             began=time.monotonic_ns();desired=set()
             for label,pid in o.PROCESSES.items():
@@ -157,10 +215,13 @@ def install(o):
             for key in list(files):
                 if key[0]!=os.getpid()and key not in desired:retire(key)
             row=original['sample']();fresh_begin=time.monotonic_ns();identities=[]
+            if producer:
+                row['producer_sample_id']=producer.local.sample_id;producer.local.phase='post-sample'
             observations=[(os.getpid(),r['tid'],r)for r in row['rows']]+[(o.PROCESSES[r['role']],r['tid'],r)for r in row.get('tasks',[])]
             for pid,tid,item in observations:
                 key=(pid,int(tid));good=False;value=None;fresh_read={}
                 before_validation=copy.deepcopy(item.get('schedstat'))
+                if producer:producer.local.collection_id=item.get('tcp',{}).get('producer_collection_id')
                 try:value=start(*key,receipt=fresh_read);good=key in owners and value==owners[key]and item.get('schedstat')is not None
                 except (OSError,ValueError):pass
                 item['selected_identity_complete']=good
@@ -171,9 +232,12 @@ def install(o):
                         item['unadmitted_write_attribution']=item['write_attribution']
                         item['write_attribution']=dict(kind='insufficient-data',accepted_exact=None)
                 identities.append(dict(pid=pid,tid=tid,registered=owners.get(key),fresh=value,complete=good,fd=files.get(key),
-                    fresh_read=fresh_read,schedstat_before_validation=before_validation))
-            proof.append(dict(at_ns=began,sample_at_ns=row['at_ns'],sample_end_ns=row['finished_ns'],fresh_started_ns=fresh_begin,fresh_finished_ns=time.monotonic_ns(),identities=identities))
-            return row
+                    fresh_read=fresh_read,schedstat_before_validation=before_validation,
+                    **(dict(producer_sample_id=producer.local.sample_id,producer_sched_id=producer.local.sched.get(key))if producer else {})))
+            proof.append(dict(at_ns=began,sample_at_ns=row['at_ns'],sample_end_ns=row['finished_ns'],fresh_started_ns=fresh_begin,fresh_finished_ns=time.monotonic_ns(),identities=identities,**(dict(producer_sample_id=producer.local.sample_id)if producer else {})))
+            emit('sample',dict(at_ns=row['at_ns'],finished_ns=row['finished_ns'],row_membership=[r['cid']for r in row['rows']],task_membership=[dict(role=r['role'],tid=r['tid'])for r in row.get('tasks',[])]))
+        if producer:producer.drain()
+        return row
     def finish_selected():
         original['finish']()
         with lock:
@@ -181,9 +245,11 @@ def install(o):
             value=dict(variant=manifest,loaded=loaded,role=o.ROLE,process_id=os.getpid(),targets=targets,latest_attempted=attempted,last_active=active,events=events,proof=proof,closed=closed,exact_bindings=bindings,exact_binding_required=os.environ.get('KEENPROXY_EXACT_BINDING')=='1',
                 limitation='last_active is separate historical evidence, never substituted for latest_attempted; incomplete identities remain unadmitted')
             if timeout_binding:value.update(timeout_binding_required=True,bound_callbacks=bound_callbacks)
-            text=json.dumps(value)
-            if len(text.encode())>16*1024**2:raise RuntimeError('selected receipt cap')
-            (o.OUT/(o.ROLE+'-selected.json')).write_text(text)
+            if producer:producer.finish(value)
+            else:
+                text=json.dumps(value)
+                if len(text.encode())>16*1024**2:raise RuntimeError('selected receipt cap')
+                (o.OUT/(o.ROLE+'-selected.json')).write_text(text)
     @o.CPU.measure('selected_finish')
     def finish():
         try:finish_selected()
@@ -193,4 +259,6 @@ def install(o):
                 try:retire(key)
                 except Exception as close_error:o.error('selected close '+type(close_error).__name__)
             o.metadata()
+        finally:
+            if producer and not producer.closed:producer.incomplete_finish()
     o.observe=observe;o.sched=sched;o.sample=sample;o.track=track;o.finish=finish

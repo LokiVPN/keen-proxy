@@ -54,7 +54,7 @@ def observe(pid, ready, output):
     Path(output).write_text(json.dumps(dict(pid=pid,status=status,started_ns=began,
         finished_ns=time.monotonic_ns(),identity_before=identity,stops=stops,
         inclusive_cpu_ns=round((usage.ru_utime+usage.ru_stime)*1e9),
-        user_seconds=usage.ru_utime,system_seconds=usage.ru_stime,
+        user_seconds=usage.ru_utime,system_seconds=usage.ru_stime,maximum_rss_kib=usage.ru_maxrss,
         supervisor_pid=os.getpid(),
         supervisor_reaped_children_ns=round((children.ru_utime+children.ru_stime)*1e9))))
 

@@ -13,7 +13,7 @@ concurrency:
 
 jobs:
   validate:
-    name: Immutable journal on verified saved data (no workload)
+    name: Live direct journal A B B A (own multiwrite, no AWG)
     permissions:
       contents: read
       actions: read
@@ -21,7 +21,7 @@ jobs:
       github.repository_id == '1467580052' &&
       github.ref == 'refs/heads/chore/awg-amd64-observation' &&
       github.event_name == 'push' && github.event.deleted == false &&
-      github.event.before == '0da38b63349b18c6fbdaed2311126eb9ac920d95' &&
+      github.event.before == '81ae6ac158d03a30840c853bafcf11f0f8441859' &&
       github.event.created == false && github.event.forced == false && github.run_attempt == 1
     runs-on: ubuntu-24.04
     timeout-minutes: 10
@@ -35,22 +35,27 @@ jobs:
           python3 -B -c 'import sys; sys.path.insert(0,"test/release-observation"); from common import admission; admission()'
           python3 -B -m unittest discover -s test/release-observation -p 'test_immutable_journal.py' -v
           python3 -B -m unittest discover -s test/release-observation -p 'test_terminal.py' -v
+          python3 -B -m unittest discover -s test/release-observation -p 'test_direct_journal.py' -v
+          python3 -B -m unittest discover -s test/release-observation -p 'test_active_binding.py' -v
+          python3 -B -m unittest discover -s test/release-observation -p 'test_timeout_binding.py' -v
+          python3 -B -m unittest discover -s test/release-observation -p 'test_selected_identity.py' -v
+          python3 -B -m unittest discover -s test/release-observation -p 'test_observation_quality.py' -v
           python3 -B -m py_compile test/release-observation/*.py
           python3 -B -m py_compile test/openwrt/crash.py test/openwrt/qemu.py
           make check-language
-      - name: Verify lossless immutable journal and mandatory replay cost
+      - name: Verify complete live A B B A producer and all independent refusals
         env:
           GITHUB_TOKEN: ${{ github.token }}
           KEENPROXY_NO_LOAD: "1"
         run: |
           mkdir -p "$RUNNER_TEMP/phase-audit"
           /usr/bin/time -v -o "$RUNNER_TEMP/phase-audit/launcher-time.txt" \
-            python3 -B test/release-observation/journal_probe.py "$RUNNER_TEMP/phase-audit/immutable-journal"
-      - name: Preserve original archives, journal references and external CPU receipts
+            python3 -B test/release-observation/live_journal_probe.py "$RUNNER_TEMP/phase-audit/direct-journal-live"
+      - name: Preserve complete live streams, original regressions and external CPU receipts
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: immutable-journal-${{ github.run_id }}-${{ github.run_attempt }}
+          name: direct-journal-live-${{ github.run_id }}-${{ github.run_attempt }}
           retention-days: 14
           if-no-files-found: error
           path: ${{ runner.temp }}/phase-audit/
