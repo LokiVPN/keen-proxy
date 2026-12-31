@@ -42,7 +42,7 @@ def observed_fixture(source, name):
         source = replace_once(source, '                    self.request.sendall(data)\n',
             '                    _observer.observe("begin", _cid, action="write", data=data)\n                    self.request.sendall(data)\n                    _observer.observe("end", _cid, action="write", data=data)\n')
         source = replace_once(source, '                timed_out(self.client_address, operation)\n',
-            '                _observer.observe("timeout", _cid, action=operation)\n                _observer.checkpoint("first-timeout")\n                timed_out(self.client_address, operation)\n')
+            '                _observer.observe("timeout", _cid, action=operation)\n                _observer.checkpoint("first-timeout", _cid)\n                timed_out(self.client_address, operation)\n')
         source = replace_once(source, '                update(-1)\n    class UDP',
             '                update(-1)\n                _observer.observe("close", _cid)\n    class UDP')
         source = replace_once(source, '            thread.join(timeout=3)\n\n\ndef traffic_worker',

@@ -4,7 +4,7 @@ This branch adds a single GitHub-hosted synthetic observation of master
 `de56664399e030650afabb9a75e995e790bf5459`, following failed run 52585514264.
 The original observations were runs 52703019848 and 52707092399. The next
 authorized experiment reuses persistent namespace collectors. Only an ordinary push
-whose previous head is `07f656148ec2b84441786391c27aaf95f3bdeac6` can start
+whose previous head is `40627f49319921d76367f5dd4a77036f94ac0a6c` can start
 it. The new head must be a direct child of that commit. Later pushes, forced
 pushes, dispatch and repeated attempts cannot start another workload.
 Attempt 1 and the exact fork are required.
@@ -36,6 +36,22 @@ cover send/recv calls. These are diagnostic subsets already included in
 lifetime wait4 usage, never extra numerator terms or subtractions. All added
 instrumentation CPU remains charged, including startup and stopping. No
 cadence, ABI/state coverage, cap, workload or acceptance threshold changes.
+
+After standard master CI 52864148395 reproduced an unobserved echo write
+timeout, its successor targets the missing pre-close boundary. The first
+timed-out echo handler additionally snapshots both tracked namespaces before
+closing its socket, retaining its original operation/ACK/partial-write data
+and actual capture brackets. Only that failed handler performs the extra
+capture, after the unchanged I/O timeout. Successful I/O, periodic sampling
+and original verdicts are unchanged. Its extra collector PIDs are measured
+through wait4 exit at echo shutdown; missing targets/capture remains a quality
+failure. Captures are sequential and non-atomic, not exact simultaneous state.
+
+The same diagnostic CI separately preserves DNS, curl/TLS/HTTP results and
+bodies for the failed LuCI libcurl4 URL and its package index, without package
+installation or retries. These are current hosted-runner transport observations,
+not a rerun of the failed OpenWrt opkg environment or proof of past availability.
+They run outside the measured AWG span and are never used to waive LuCI gates.
 
 The private source snapshot retains all original gate decisions and socket
 calls. An AST comparison removes observer calls and proves the executable

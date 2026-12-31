@@ -14,6 +14,22 @@ from common import DAEMON, SERVER, SOURCE
 
 
 class ObservationContracts(unittest.TestCase):
+    def test_first_timeout_retains_both_namespaces_only_for_failed_owner(self):
+        import observer
+        with tempfile.TemporaryDirectory() as directory:
+            root=Path(directory)
+            (root/'namespace-targets.json').write_text(json.dumps({'daemon':10,'server':20}))
+            with patch.multiple(observer,OUT=root,ROLE='echo',FIRST_FAILURE={'cid':7,'at_ns':123,'action':'write'}), \
+                    patch.object(observer,'sample',return_value={'rows':[],'at_ns':124}), \
+                    patch.object(observer,'namespace_tcp',side_effect=lambda pid:{'pid':pid,'at_ns':125,'finished_ns':126}):
+                observer.checkpoint('first-timeout',8)
+                self.assertFalse((root/'echo-first-timeout.json').exists())
+                observer.checkpoint('first-timeout',7)
+                result=json.loads((root/'echo-first-timeout.json').read_text())
+                self.assertEqual(result['trigger']['cid'],7)
+                self.assertEqual(result['pre_close_tcp']['daemon']['pid'],10)
+                self.assertEqual(result['pre_close_tcp']['server']['pid'],20)
+
     def test_existing_patterns_map_all_streams_without_publishing_bytes(self):
         for stream in range(32):
             data = bytes((stream*17+i*31+9)&255 for i in range(1024))

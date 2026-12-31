@@ -153,6 +153,11 @@ def observe(kind, cid=None, sock=None, action=None, data=None, state=None, count
 @CPU.measure('setup')
 def track(daemon, server):
     PROCESSES.update(daemon=daemon, server=server)
+    OUT.mkdir(exist_ok=True, parents=True)
+    target = OUT/'namespace-targets.json'
+    temporary = target.with_suffix('.tmp')
+    temporary.write_text(json.dumps(PROCESSES))
+    temporary.replace(target)
 
 
 def accepted_write(before, after):
@@ -283,11 +288,21 @@ def start(role):
 
 
 @CPU.measure('checkpoint')
-def checkpoint(name):
+def checkpoint(name, cid=None):
     """Preserve first failure and final live state before fixture shutdown."""
     cpu = time.thread_time_ns()
     try:
+        if name == 'first-timeout' and (FIRST_FAILURE is None or FIRST_FAILURE.get('cid') != cid):
+            return
         value = sample()
+        if name == 'first-timeout' and ROLE == 'echo':
+            # Only the first failed handler waits here, after its unchanged
+            # I/O already timed out and before its socket is closed.
+            targets = json.loads((OUT/'namespace-targets.json').read_text())
+            if set(targets) != {'daemon','server'} or not all(type(pid) is int and pid>0 for pid in targets.values()):
+                raise RuntimeError('timeout namespace targets unavailable')
+            value['trigger'] = dict(FIRST_FAILURE)
+            value['pre_close_tcp'] = {role:namespace_tcp(pid) for role,pid in targets.items()}
         encoded = json.dumps(value)
         if len(encoded.encode()) > 2*1024**2:
             raise RuntimeError('checkpoint cap reached')
