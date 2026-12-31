@@ -588,3 +588,21 @@ The tiny fresh-check extraction is common to controls; wrappers and phase
 receipt serialization remain charged in full wait4. On/off differences
 measure perturbation and variability, not a deduction to declare a gain.
 Empty namespace and barrier membership do not prove loaded AWG behavior.
+
+### Equivalent fresh path acquisition comparison
+
+`KEENPROXY_FRESH_RAW_COMPARE=1` selects two reverse-order unmetered trios:
+baseline, held-stat resource candidate, and that candidate with fresh path
+identity acquired via open/pread/close instead of Path.read_text. Each
+post-capture check STILL opens the owned child's current stat path anew.
+Its FD must differ from all held sched/stat FDs. The existing validated
+byte parser reads the same starttime field; empty/truncated/error data fails.
+
+Every result must equal registration and the before-sample held identity.
+All 11,784 periodic plus 33 final fresh opens/reads/closes are counted per
+proof and through exit, with original chronology and descriptor cleanup.
+No path check is skipped, sampled less often, moved before capture or
+replaced by the cached FD. Extra proof serialization stays in whole wait4.
+The comparison measures whether a profiled acquisition cost is removable;
+no phase cost or historical gain is counted as demonstrated saving.
+No AWG, joint or application workload runs in this resource-only test.

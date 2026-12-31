@@ -32,7 +32,7 @@ class Stop:
         return v
 
 
-def resource_worker(root,cached,profile=False,stat_handles=False):
+def resource_worker(root,cached,profile=False,stat_handles=False,fresh_raw=False):
     import observer
     root.mkdir(parents=True);observer.OUT=root/'data';observer.OUT.mkdir();observer.STOP=Stop()
     cr,cw=os.pipe();rr,rw=os.pipe();pid=os.fork()
@@ -44,6 +44,7 @@ def resource_worker(root,cached,profile=False,stat_handles=False):
     os.close(cr);os.close(rw);handles={};starts={};reaped=False;finished=False;proof=[];retired=[];closures=[]
     ready=None;owner=None;index=0;original_sample=observer.sample;original_sched=observer.sched
     stat_files={};stat_registered=[];stat_closed=[];stat_exited=[];refreshed={}
+    fresh_io=dict(enabled=fresh_raw,opened=0,read=0,closed=0)
     observer.PROCESSES['owned']=pid
     from resource_profile import Meter
     meter=Meter() if profile else None
@@ -84,8 +85,18 @@ def resource_worker(root,cached,profile=False,stat_handles=False):
                     if value['value']!=before or value['error']is not None:raise RuntimeError('stat identity changed at registration')
                     stat_registered.append(dict(pid=pid,tid=tid,fd=stat_files[tid],starttime=before,opened_value=value))
             if starts[tid]!=before:raise RuntimeError('stale task identity')
+    def fresh_start(tid):
+        # Always open the path AFTER collection; never reuse a registered stat FD.
+        fd=os.open(f'/proc/{pid}/task/{tid}/stat',os.O_RDONLY);fresh_io['opened']+=1
+        try:
+            if fd in handles.values()or fd in stat_files.values():raise RuntimeError('fresh path reused a held descriptor')
+            value=held_start(fd);fresh_io['read']+=1
+            if value['error']is not None or value['value']is None:raise RuntimeError('fresh path identity unavailable')
+            return value['value']
+        finally:
+            os.close(fd);fresh_io['closed']+=1
     def fresh_identities(expected):
-        return {tid:stat(pid,tid)for tid in expected}
+        return {tid:(fresh_start(tid)if fresh_raw else stat(pid,tid))for tid in expected}
     def sampled():
         nonlocal index,ready
         if index in CHANGES:
@@ -103,6 +114,7 @@ def resource_worker(root,cached,profile=False,stat_handles=False):
         if {x['tid']for x in tasks}!=expected or any(x['schedstat']is None for x in tasks):raise RuntimeError('missing task data')
         # This validation remains in both arms, and is charged rather than hidden.
         fresh_started_ns=time.monotonic_ns()
+        fresh_io_before=dict(fresh_io)
         identities=fresh_identities(expected)
         fresh_finished_ns=time.monotonic_ns()
         if cached and any(identities[tid]!=starts[tid]for tid in expected):raise RuntimeError('task changed during capture')
@@ -110,7 +122,8 @@ def resource_worker(root,cached,profile=False,stat_handles=False):
         proof.append(dict(index=index,expected=sorted(expected),starttimes=identities,fd=dict(handles),at_ns=row['at_ns'],
             stat_fd=dict(stat_files),held_starttimes=dict(refreshed),
             refresh_started_ns=refresh_started_ns,refresh_finished_ns=refresh_finished_ns,
-            fresh_started_ns=fresh_started_ns,fresh_finished_ns=fresh_finished_ns))
+            fresh_started_ns=fresh_started_ns,fresh_finished_ns=fresh_finished_ns,
+            fresh_io_before=fresh_io_before,fresh_io_after=dict(fresh_io)))
         index+=1
         return row
     observer.sample=sampled
@@ -136,7 +149,7 @@ def resource_worker(root,cached,profile=False,stat_handles=False):
         if status!=0:raise RuntimeError('owned child failed')
         after=[dict(tid=t,raw=read(fd,False))for t,fd in handles.items()]
         stat_exited.extend(dict(tid=t,raw=held_start(fd),admitted=False)for t,fd in stat_files.items())
-        save(root/'result.json',dict(cached=cached,frames=FRAMES,sampling_reads=11784,proof=proof,retired=retired,after_exit=after,child_wait4=child_receipt,exclusive_cpu=receipt,bytes=(observer.OUT/'resources.jsonl').stat().st_size,limitation='barrier changes; no forced reuse or race during pread; empty own namespace TCP'))
+        save(root/'result.json',dict(cached=cached,frames=FRAMES,sampling_reads=11784,proof=proof,retired=retired,after_exit=after,child_wait4=child_receipt,exclusive_cpu=receipt,fresh_path_io=dict(fresh_io),bytes=(observer.OUT/'resources.jsonl').stat().st_size,limitation='barrier changes; no forced reuse or race during pread; empty own namespace TCP'))
     finally:
         observer.STOP.set();observer.sample=original_sample;observer.sched=original_sched
         if not finished:
@@ -187,7 +200,7 @@ def controller(root):
 
 
 if __name__=='__main__':
-    if sys.argv[1]=='resource':resource_worker(Path(sys.argv[2]),sys.argv[3]=='cached',len(sys.argv)>4 and sys.argv[4]=='meter',len(sys.argv)>5 and sys.argv[5]=='statfd')
+    if sys.argv[1]=='resource':resource_worker(Path(sys.argv[2]),sys.argv[3]=='cached',len(sys.argv)>4 and sys.argv[4]=='meter',len(sys.argv)>5 and sys.argv[5]=='statfd',len(sys.argv)>6 and sys.argv[6]=='freshraw')
     elif sys.argv[1]=='controller':controller(Path(sys.argv[2]))
     else:
         if os.environ.get('GITHUB_ACTIONS')!='true'or os.environ.get('GITHUB_REPOSITORY_ID')!='1467580052':raise SystemExit('isolated CI only')
