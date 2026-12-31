@@ -742,3 +742,31 @@ the collector. Exact 34-binding/seven-refusal and full CPU-failure decisions,
 18/32 coverage refusal and the four saved historical cases remain required.
 A green format experiment is not admission of the source diagnostics or AWG;
 full-scale size and whole live replacement cost remain explicitly unmeasured.
+
+## Prepared container entry, without traffic
+
+The selected diagnostic container explicitly receives
+`KEENPROXY_EXACT_BINDING=1` and `KEENPROXY_TIMEOUT_BINDING=1` alongside the
+existing control mount. Original/default explicitly receives zero for both;
+parent environment values cannot opt it into selected. The prepared stress
+entry validates these settings before workload execution and rejects missing
+or wrong values without fallback. The working observer and master fixture are
+unchanged; the overlay still proves the original executable AST after removal
+of diagnostic calls.
+
+`run_awg.py --prepare-only --container-entry-only` stages an entry-only contract
+without running the container or workload. The CI-only `container_entry_probe.py`
+then executes the actual staged `run_candidate_only` shell function through
+Docker creation, its original limit verification, and Docker start. It stops
+before workload-result interpretation. The in-container entry contract exits
+before stress execution even for missing flags. Its bounded test barrier only
+allows the owned external exit waiter to attach; it is not an observer window.
+The probe never contains a second Docker create command that sets the flags.
+
+Entry receipts retain only the three relevant settings, exact imports/hashes,
+PID/namespace ownership, isolation and external wait4 records. Baseline omission,
+individual missing/wrong flags and a damaged selected import stay refused.
+The separate reference-format fixture calls the prepared producer and real
+gather/reader, and is explicitly derived data, not a live timeout or ACK proof.
+This check supplies no resource-frame denominator or 5% admission. Historical
+ENOENT, frontier, CPU and master-timeout failures remain unchanged.

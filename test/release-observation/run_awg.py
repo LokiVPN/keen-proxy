@@ -25,10 +25,10 @@ def replace_once(text, old, new):
 class StripObserver(ast.NodeTransformer):
     """Prove observer insertion did not change the original executable AST."""
     def visit_Import(self, node):
-        return None if any(x.name == 'ci_observer' for x in node.names) else node
+        return None if any(x.name in ('ci_observer', 'container_entry') for x in node.names) else node
 
     def observer_call(self, node):
-        return isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute) and isinstance(node.func.value, ast.Name) and node.func.value.id == '_observer'
+        return isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute) and isinstance(node.func.value, ast.Name) and node.func.value.id in ('_observer', '_entry_contract')
 
     def visit_Expr(self, node):
         return None if self.observer_call(node.value) else self.generic_visit(node)
@@ -293,7 +293,19 @@ def summarize(output, evidence, status, elapsed, supervision=None, collector="or
     return quality
 
 
-def prepare_fixture(fixture, selected=False):
+def configure_container_script(text, selected=False):
+    """Use literal settings, never opt into selected from the parent's env."""
+    value = '1' if selected else '0'
+    return replace_once(text,
+        '        -v "$OUT/results/$MODE:/results" "$IMAGE" \\\n',
+        '        -v "$ROOT/.agents-work/observer-control:/observer-control" \\\n'
+        '        -e KEENPROXY_OBSERVER_CONTROL=/observer-control \\\n'
+        f'        -e KEENPROXY_EXACT_BINDING={value} \\\n'
+        f'        -e KEENPROXY_TIMEOUT_BINDING={value} \\\n'
+        '        -v "$OUT/results/$MODE:/results" "$IMAGE" \\\n')
+
+
+def prepare_fixture(fixture, selected=False, entry_only=False):
     """Stage the unchanged-I/O overlay and every import it needs in the fixture mount."""
     for name in ['scenario.py', 'stress.py']:
         (fixture/name).write_text(observed_fixture((fixture/name).read_text(), name))
@@ -301,6 +313,14 @@ def prepare_fixture(fixture, selected=False):
                             ('namespace_collector.py','namespace_collector.py'),
                             ('terminal_cpu.py','terminal_cpu.py'),('write_frontier.py','write_frontier.py')]:
         shutil.copyfile(Path(__file__).with_name(original), fixture/('observer_base.py' if selected and original=='observer.py' else target))
+
+    shutil.copyfile(Path(__file__).with_name('container_entry.py'),fixture/'container_entry.py')
+    save(fixture/'container-entry-contract.json',dict(selected=selected,entry_only=entry_only))
+    stress=fixture/'stress.py'
+    stress.write_text('import container_entry as _entry_contract\n_entry_contract.enter(__file__, __name__)\n'+stress.read_text())
+    original=subprocess.check_output(['git','show',SOURCE+':test/memory/stress.py'],text=True)
+    require(ast.dump(StripObserver().visit(ast.parse(stress.read_text())))==ast.dump(ast.parse(original)),
+            'container entry changed original stress logic')
 
     if selected:
         import hashlib
@@ -319,7 +339,7 @@ def prepare_fixture(fixture, selected=False):
         shutil.copyfile(Path(__file__).with_name('active_binding.py'),fixture/'active_binding.py')
         wrapper="import time\n_began=time.thread_time_ns()\nimport observer_base as _base\nfrom selected_adapter import install\ninstall(_base)\nimport sys\nsys.modules[__name__]=_base\n_base.CPU.add_setup(_began)\n"
         (fixture/'ci_observer.py').write_text(wrapper)
-        names=['scenario.py','stress.py','native_timeout_link.py','active_binding.py','observer_base.py','selected_adapter.py','ci_observer.py','observer_cpu.py','namespace_collector.py','terminal_cpu.py','write_frontier.py']
+        names=['scenario.py','stress.py','container_entry.py','container-entry-contract.json','native_timeout_link.py','active_binding.py','observer_base.py','selected_adapter.py','ci_observer.py','observer_cpu.py','namespace_collector.py','terminal_cpu.py','write_frontier.py']
         save(fixture/'selected-manifest.json',dict(variant='selected-own-fresh-resource-v1',sha=subprocess.check_output(['git','rev-parse','HEAD'],text=True).strip(),files={n:hashlib.sha256((fixture/n).read_bytes()).hexdigest()for n in names}))
 
 
@@ -328,6 +348,7 @@ def main():
     parser.add_argument('--work', type=Path, required=True)
     parser.add_argument('--collector',choices=('original','selected'),default='original')
     parser.add_argument('--prepare-only',action='store_true')
+    parser.add_argument('--container-entry-only',action='store_true')
     args = parser.parse_args()
     admission()
     if os.environ.get('KEENPROXY_NO_LOAD')=='1':
@@ -337,11 +358,16 @@ def main():
     source = args.work/'source'
     snapshot_source(source)
     fixture = source/'test/memory'
-    prepare_fixture(fixture,selected=args.collector=='selected')
+    require(not args.container_entry_only or args.prepare_only,'entry-only requires preparation without load')
+    prepare_fixture(fixture,selected=args.collector=='selected',entry_only=args.container_entry_only)
+    script=fixture/'run.sh'
+    script.write_text(configure_container_script(script.read_text(),args.collector=='selected'))
     if args.collector=='selected':
         manifest=json.loads((fixture/'selected-manifest.json').read_text())
         script="import json,ci_observer as o; print(json.dumps(dict(variant=o.SELECTED_VARIANT,loaded=o.SELECTED_LOADED)))"
         environment=dict(os.environ);environment.pop('KEENPROXY_OBSERVER_CONTROL',None)
+        for key in ('KEENPROXY_EXACT_BINDING','KEENPROXY_TIMEOUT_BINDING'):
+            environment.pop(key,None)
         with (evidence/'prepared-import.log').open('w')as log:
             process=subprocess.Popen([sys.executable,'-B','-c',script],cwd=fixture,env=environment,
                                      stdout=log,stderr=subprocess.STDOUT)
@@ -355,16 +381,10 @@ def main():
                 loaded['loaded']['adapter_sha256']==manifest['files']['selected_adapter.py'],'prepared collector runtime mismatch')
         save(evidence/'prepared-runtime.json',loaded)
     save(evidence/'preparation.json',dict(collector=args.collector,prepare_only=args.prepare_only,
-        workload_started=False,fixture=str(fixture)))
+        workload_started=False,container_entry_only=args.container_entry_only,fixture=str(fixture)))
     if args.prepare_only:
         return 0
     require(os.environ.get('KEENPROXY_NO_LOAD')!='1','load forbidden in preparation verification')
-    script=fixture/'run.sh'
-    script.write_text(replace_once(script.read_text(),
-        '        -v "$OUT/results/$MODE:/results" "$IMAGE" \\\n',
-        '        -v "$ROOT/.agents-work/observer-control:/observer-control" \\\n'
-        '        -e KEENPROXY_OBSERVER_CONTROL=/observer-control \\\n'
-        '        -v "$OUT/results/$MODE:/results" "$IMAGE" \\\n'))
     control=source/'.agents-work/observer-control'
     save(evidence/'plan.json', {'source': SOURCE, 'streams': 32, 'mtu': 1280, 's4': 12,
          'phase_seconds': [5, 30, 20], 'fresh_seconds': 2, 'go_limit_mib': 320,

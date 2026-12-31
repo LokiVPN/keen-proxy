@@ -13,7 +13,7 @@ concurrency:
 
 jobs:
   validate:
-    name: Selected task birth during collection (no traffic)
+    name: Selected actual container entry (no traffic)
     permissions:
       contents: read
       actions: read
@@ -21,7 +21,7 @@ jobs:
       github.repository_id == '1467580052' &&
       github.ref == 'refs/heads/chore/awg-amd64-observation' &&
       github.event_name == 'push' && github.event.deleted == false &&
-      github.event.before == '1d7c981641788a988fbc8bc7f5b5b041f2de7acc' &&
+      github.event.before == '8485f08e77a3de0c6d82b48568077ab7f2ebc9b2' &&
       github.event.created == false && github.event.forced == false && github.run_attempt == 1
     runs-on: ubuntu-24.04
     timeout-minutes: 10
@@ -39,25 +39,27 @@ jobs:
           python3 -B -m unittest discover -s test/release-observation -p 'test_active_binding.py' -v
           python3 -B -m unittest discover -s test/release-observation -p 'test_timeout_binding.py' -v
           python3 -B -m unittest discover -s test/release-observation -p 'test_native_timeout_link.py' -v
+          python3 -B -m unittest discover -s test/release-observation -p 'test_container_entry.py' -v
+          PYTHONPATH=test/release-observation python3 -B -m unittest test_observation.ObservationContracts.test_staged_real_fixture_imports_observer_with_its_frontier_dependency -v
           python3 -B -m unittest discover -s test/release-observation -p 'test_native_live_preflight.py' -v
           python3 -B -m unittest discover -s test/release-observation -p 'test_selected_identity.py' -v
           python3 -B -m unittest discover -s test/release-observation -p 'test_observation_quality.py' -v
           python3 -B -m py_compile test/release-observation/*.py
           python3 -B -m py_compile test/openwrt/crash.py test/openwrt/qemu.py
           make check-language
-      - name: Verify real task birth race, strict frame identity and historical refusal
+      - name: Verify actual prepared container entry and strict binding opt-ins without load
         env:
           GITHUB_TOKEN: ${{ github.token }}
           KEENPROXY_NO_LOAD: "1"
         run: |
           mkdir -p "$RUNNER_TEMP/phase-audit"
           /usr/bin/time -v -o "$RUNNER_TEMP/phase-audit/launcher-time.txt" \
-            python3 -B test/release-observation/registration_race_probe.py "$RUNNER_TEMP/phase-audit/registration-race"
-      - name: Preserve real task timelines, derived faults and complete exit receipts
+            python3 -B test/release-observation/container_entry_probe.py "$RUNNER_TEMP/phase-audit/container-entry"
+      - name: Preserve actual entry settings, imports, refusals and complete exit receipts
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: registration-race-${{ github.run_id }}-${{ github.run_attempt }}
+          name: container-entry-${{ github.run_id }}-${{ github.run_attempt }}
           retention-days: 14
           if-no-files-found: error
           path: ${{ runner.temp }}/phase-audit/
