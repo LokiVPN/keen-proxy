@@ -104,9 +104,10 @@ def saved_initial_problem(root):
     """Read the already verified original input; never synthesize role identity."""
     from launcher_boundary import reconcile
     from sampler_checks import SafeRedirect
+    from common import REPO
     from urllib.request import Request,build_opener
     root.mkdir()
-    endpoint='https://api.github.com/repos/LokiVPN/keen-proxy/actions/artifacts/18349950103'
+    endpoint=f'https://api.github.com/repos/{REPO}/actions/artifacts/18349950103'
     headers={'Authorization':'Bearer '+os.environ['GITHUB_TOKEN'],'Accept':'application/vnd.github+json',
              'User-Agent':'normalization-identity-control'}
     opener=build_opener(SafeRedirect)
