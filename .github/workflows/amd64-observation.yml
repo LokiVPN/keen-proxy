@@ -18,7 +18,7 @@ jobs:
       github.repository_id == '1467580052' &&
       github.ref == 'refs/heads/chore/awg-amd64-observation' &&
       github.event_name == 'push' && github.event.deleted == false &&
-      github.event.before == '8ac1cde0a4a2b22c907e8c8af34d2b5da6ae78e4' &&
+      github.event.before == 'e0c7185e91a736f3e4ee368f5a2c7c331a85a176' &&
       github.event.created == false && github.event.forced == false && github.run_attempt == 1
     runs-on: ubuntu-24.04
     timeout-minutes: 10
@@ -34,16 +34,6 @@ jobs:
           python3 -B -m py_compile test/release-observation/*.py
           python3 -B -m py_compile test/openwrt/crash.py test/openwrt/qemu.py
           make check-language
-      - name: Verify socket byte frontiers and pre-close backpressure evidence
-        run: python3 -B test/release-observation/backpressure_contract.py "$RUNNER_TEMP/backpressure-contract"
-      - name: Preserve original failed-write verdicts, raw pre-close data and full CPU
-        if: always()
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: backpressure-contract-${{ github.run_id }}-${{ github.run_attempt }}
-          retention-days: 14
-          if-no-files-found: error
-          path: ${{ runner.temp }}/backpressure-contract/
       - name: Preserve mixed-worker terminal boundary receipts
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -144,7 +134,7 @@ jobs:
     name: One AMD64 AWG observation (not acceptance)
     needs: validate
     if: >-
-      github.event.before == '16ef01654ae385c49840579019f586c4d8a86c9e' &&
+      github.event.before == 'e0c7185e91a736f3e4ee368f5a2c7c331a85a176' &&
       github.event.created == false && github.event.forced == false && github.run_attempt == 1
     runs-on: ubuntu-24.04
     timeout-minutes: 60

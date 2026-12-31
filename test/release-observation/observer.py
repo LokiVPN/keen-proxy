@@ -268,11 +268,18 @@ def sample():
                 row['stable'] = all(current.get(key) == row.get(key) for key in keys)
             if row.get('action') == 'write' and row.get('pending'):
                 row['write_attribution'] = write_attribution(row, row['tcp'], row['stable'])
+            if 'write_frontier' in row:
+                # The full beginning counters already survive as begin_tcp.
+                # Keep one raw copy per frame, never spend the cap twice.
+                row['write_frontier'] = {k:v for k,v in row['write_frontier'].items()
+                                         if k not in ('tcp','cid','local','peer')}
         except (OSError, ValueError):
             row['closed_during_sample'] = True
         except RuntimeError:
             error('TCP_INFO unavailable')
-    result = {'at_ns': began, 'wall_ns': time.time_ns(), 'rows': rows}
+    result = {'at_ns': began, 'wall_ns': time.time_ns(), 'rows': rows,
+              'write_frontier_counter_source': 'begin_tcp',
+              'write_frontier_identity_from_row': ['cid','local','peer']}
     if ROLE == 'resources':
         result.update(resources())
     result['finished_ns'] = time.monotonic_ns()

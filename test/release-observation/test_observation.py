@@ -3,17 +3,31 @@ import copy
 import json
 from pathlib import Path
 import socket
+import shutil
+import subprocess
+import os
 import sys
 import tempfile
 import unittest
 from unittest.mock import patch
 
 from observer import accepted_write, identify, tcp_info
-from run_awg import observed_fixture, summarize
+from run_awg import observed_fixture, summarize, prepare_fixture
 from common import DAEMON, SERVER, SOURCE
 
 
 class ObservationContracts(unittest.TestCase):
+    def test_staged_real_fixture_imports_observer_with_its_frontier_dependency(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root=Path(directory)
+            for name in ('scenario.py','stress.py'):
+                shutil.copyfile(Path('test/memory')/name,root/name)
+            prepare_fixture(root)
+            environment=dict(os.environ)
+            environment.pop('KEENPROXY_OBSERVER_CONTROL',None)
+            subprocess.run([sys.executable,'-B','-c','import ci_observer; import scenario; import stress'],
+                           cwd=root,env=environment,check=True)
+
     def test_long_pause_cannot_turn_full_16_mib_trace_into_complete_data(self):
         import io
         import observer
@@ -108,6 +122,7 @@ class ObservationContracts(unittest.TestCase):
                                'threads': [{'tid': 1, 'cpu_ns': 0, 'categories': {'sampler': 0}}]}}
                 if role == 'echo':
                     summary['connections'] = [{'stream': n, 'pattern_matched': True,
+                        'write_frontier': {'complete':True},'write_anchor':{'frontier':{'complete':True}},
                         'peer': ['127.0.0.1',10000+n]} for n in range(32)]
                 if role == 'client':
                     summary['connections'] = [{'stream': n, 'local': ['127.0.0.1',10000+n]} for n in range(32)]
@@ -116,6 +131,14 @@ class ObservationContracts(unittest.TestCase):
             self.assertTrue(summarize(root, evidence, 0, 1))
             self.assertEqual(json.loads((evidence/'client-final.json').read_text()), {'original_publication': True})
             self.assertEqual(json.loads((evidence/'checkpoint-client-final.json').read_text()), {'sampler_checkpoint': True})
+            echo_path=bank/'echo-summary.json'
+            echo=json.loads(echo_path.read_text())
+            echo['connections'][0]['write_frontier']['complete']=False
+            echo_path.write_text(json.dumps(echo))
+            self.assertFalse(summarize(root,evidence,0,1))
+            self.assertFalse(json.loads((evidence/'observation.json').read_text())['write_frontier_coverage'])
+            echo['connections'][0]['write_frontier']['complete']=True
+            echo_path.write_text(json.dumps(echo))
             summary_path = bank/'client-summary.json'
             summary = json.loads(summary_path.read_text())
             del summary['exclusive_cpu']

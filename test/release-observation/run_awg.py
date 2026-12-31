@@ -283,7 +283,12 @@ def summarize(output, evidence, status, elapsed, supervision=None):
                           for row in summaries['client']['connections']) and
                       all(':'.join(map(str,row['peer'])) in server_tuples for row in echo))
     persistent = any('sockets' in value for frame in frames for value in frame.get('tcp',{}).values())
-    quality = (len(mapped) == 32 and set(mapped) == set(range(32)) and
+    frontier_coverage = len(echo)==32 and all(
+        row.get('write_anchor',{}).get('frontier',{}).get('complete') is True and
+        row.get('write_frontier',{}).get('complete') is True and
+        (row.get('timeout_action')!='write' or row.get('write_attribution',{}).get('kind') in
+            ('no-progress','old-queue-only','current-write-acked')) for row in echo)
+    quality = (len(mapped) == 32 and set(mapped) == set(range(32)) and frontier_coverage and
                len(summaries['client']['connections']) == 32 and
                not any(x['cap'] or x['errors'] for x in summaries.values()) and
                accounting['complete'] and accounting['exclusive_fraction_two_cores'] <= .05 and
@@ -302,11 +307,22 @@ def summarize(output, evidence, status, elapsed, supervision=None):
          'legacy_observer_cpu_fraction_two_cores': accounting['legacy_fraction_two_cores'],
          'observer_quality': quality, 'mapped_echo_streams': sorted(mapped), 'workload_runs': 1,
          'namespace_tuple_coverage': tuple_coverage, 'persistent_namespace_collectors': persistent,
+         'write_frontier_coverage': frontier_coverage,
          'clock': 'same Linux guest monotonic; wall pairs are audit only',
          'kernel': subprocess.check_output(['uname', '-a'], text=True).strip(),
          'overhead_limit': .05, 'causal_no_observer_overhead_comparison': False,
          'release_acceptance': False, 'host_elapsed_seconds': elapsed})
     return quality
+
+
+def prepare_fixture(fixture):
+    """Stage the unchanged-I/O overlay and every import it needs in the fixture mount."""
+    for name in ['scenario.py', 'stress.py']:
+        (fixture/name).write_text(observed_fixture((fixture/name).read_text(), name))
+    for original,target in [('observer.py','ci_observer.py'),('observer_cpu.py','observer_cpu.py'),
+                            ('namespace_collector.py','namespace_collector.py'),
+                            ('terminal_cpu.py','terminal_cpu.py'),('write_frontier.py','write_frontier.py')]:
+        shutil.copyfile(Path(__file__).with_name(original), fixture/target)
 
 
 def main():
@@ -319,12 +335,7 @@ def main():
     source = args.work/'source'
     snapshot_source(source)
     fixture = source/'test/memory'
-    for name in ['scenario.py', 'stress.py']:
-        (fixture/name).write_text(observed_fixture((fixture/name).read_text(), name))
-    shutil.copyfile(Path(__file__).with_name('observer.py'), fixture/'ci_observer.py')
-    shutil.copyfile(Path(__file__).with_name('observer_cpu.py'), fixture/'observer_cpu.py')
-    shutil.copyfile(Path(__file__).with_name('namespace_collector.py'), fixture/'namespace_collector.py')
-    shutil.copyfile(Path(__file__).with_name('terminal_cpu.py'), fixture/'terminal_cpu.py')
+    prepare_fixture(fixture)
     script=fixture/'run.sh'
     script.write_text(replace_once(script.read_text(),
         '        -v "$OUT/results/$MODE:/results" "$IMAGE" \\\n',
@@ -337,7 +348,7 @@ def main():
          'rss_ceiling_mib': 384, 'cpu_quota': 2, 'cpuset': '0-1', 'memory_gib': 2,
          'observer_period_seconds': .1, 'per_file_cap_mib': 16, 'observer_cpu_budget': .05,
          'stop': 'one original verdict, missing mapping/telemetry or excess overhead is inconclusive',
-         'hypothesis': 'a mapped echo sendall deadline despite ACK progress versus delivery or scheduling stall',
+         'hypothesis': 'same-operation ACKs beyond the prior accepted-byte frontier versus old-queue-only advancement or plateau before close; uncertain rows stay inconclusive',
          'control': 'retained successful exact-source CI; no additional workload or acceptance rerun'})
     began = time.monotonic()
     controller=start_control(control)

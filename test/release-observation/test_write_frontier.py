@@ -1,5 +1,7 @@
 """CI regressions for byte ownership, counter races and rejected evidence."""
 import unittest
+import json
+from unittest.mock import patch
 
 from write_frontier import begin_write, classify
 
@@ -11,6 +13,27 @@ def tcp(ack, queue, upper=None, cookie=42, start=10):
 
 
 class WriteFrontierContracts(unittest.TestCase):
+    def test_serialized_sample_retains_raw_beginning_and_byte_attribution(self):
+        import observer
+        first=tcp(400,500);begin=self.begin(first,written=800,origin=100)
+        row=dict(cid=7,op=3,pending=True,action='write',closed=False,tid=1,
+                 local=begin['local'],peer=begin['peer'],socket=object(),
+                 begin_tcp=first,write_frontier=begin)
+        with patch.multiple(observer,ROWS={7:row},ROLE='echo'), \
+                patch.object(observer,'tcp_info',return_value=tcp(700,450,start=20)), \
+                patch.object(observer,'sched',return_value=[0,0,0]):
+            frame=json.loads(json.dumps(observer.sample()))
+        sample=frame['rows'][0]
+        self.assertTrue(sample['stable'])
+        self.assertEqual(sample[frame['write_frontier_counter_source']],first)
+        for key in frame['write_frontier_identity_from_row']:
+            self.assertEqual(sample[key],begin[key])
+        self.assertEqual(sample['write_frontier']['op'],3)
+        self.assertEqual(sample['write_frontier']['cookie'],42)
+        self.assertEqual(sample['write_attribution']['kind'],'old-queue-only')
+        self.assertEqual(sample['write_attribution']['accepted_exact'],250)
+        self.assertEqual(row['write_frontier'],begin)
+
     def begin(self, row=None, written=0, origin=None):
         return begin_write(row or tcp(100, 0), written, origin, 7, 3,
                            ['127.0.0.1', 1], ['127.0.0.1', 2], 1000, True)

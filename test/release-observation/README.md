@@ -276,3 +276,35 @@ prerequisites are validated. The previous short drain's 22.899% is retained
 as a 5% overrun, not padded or admitted. Full process-lifetime accounting,
 trace caps and existing limits are unchanged. Synthetic contract success
 does not establish a historical cause or replace standard AWG acceptance.
+
+Run 52885669967 validated the socket-bound attribution: the trickle target
+had four exact old-queue-only samples, then 41 current-write-acked samples.
+Both pause variants had 49 exact no-progress samples. Natural ACK-read
+races did not occur in admitted target snapshots; interval/ambiguity handling
+passed focused CI regressions. Raw cookies matched all 32 endpoint pairs.
+Full CPU of the pause with capture was 5.006872%, so it is NOT admitted at
+5%; drain was also over budget at 21.888316%. These synthetic expected-outcome
+contracts do not certify real-load cost.
+
+The successor reuses those archived controls and runs one original AWG
+scenario after existing CI tests, language checks and the staged-fixture
+import regression. prepare_fixture now includes the frontier module; its
+copy path previously omitted this new import. No sendall/recv call is split
+or otherwise changed in the actual fixture; the AST preservation check
+remains mandatory. Unknown beginning frontiers or timeout attribution now
+reject diagnostic quality alongside the unchanged CPU and data requirements.
+
+Periodic frames reference the full begin_tcp already present in each row
+instead of repeating those counters inside write_frontier. cid/local/peer
+also come from that same row, explicitly declared in frame metadata; op and
+cookie remain in the frontier. Full anchors and identities survive in
+summaries. This removes duplicate serialization rather than moving work or
+dropping kernel fields. Saved-trace sizing forecasts are not actual volume
+or CPU acceptance; the original 16MiB limit still rejects a long pause.
+
+One new AWG observation seeks late ACKs relative to the CURRENT accepted-byte
+frontier before the first handler closes. Old-queue-only progress, current
+byte acknowledgement, plateau/queued data and insufficient evidence stay
+distinct. The actual run must measure full-exit CPU against the original
+resource span and 5% threshold. Non-recurrence cannot identify or repair the
+master failure; diagnostic success cannot substitute for standard CI.
