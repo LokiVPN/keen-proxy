@@ -205,3 +205,25 @@ any pending atexit callback and leaves only observer serialization afterwards.
 SIGKILL must retain external status/usage and reject missing terminal data.
 All image logs, mapping/status/events and raw CPU receipts are preserved.
 No Go application is built or run; this is not an AWG transfer acceptance.
+
+The ten PID-1 cases passed. Real fixture modules now import the observer
+after their docstrings/future imports but before other fixture imports;
+stripping observer insertions still reproduces the original executable AST.
+The observer registers its exit callback first, so later fixture exit callbacks
+and cleanup finish before the terminal receipt. Pending threads/children or
+missing ordering attestation invalidate final accounting.
+
+Each real role registers through the mounted local Unix socket before sampling.
+The pure host controller verifies its uniquely owned container, host/guest PID,
+starttime, namespaces and argv before starting the exit waiter. Its full life,
+Docker queries and all waiter children are externally reaped and charged.
+Complete role exit receipts replace the old bounded role totals; overlapping
+components are not added again. The original resource-frame denominator and
+5% gate remain unchanged. Raw bounded/legacy counters remain for comparison.
+
+A prerequisite three-role container uses those exact APIs, including late
+fixture cleanup and STOP/CONT of a non-init child. Kernel-generated ptrace
+event stops resume with signal zero; actual delivery signals remain intact.
+Only after this prerequisite and all existing contracts pass can the one
+successor AWG job run. It retains the first-timeout pre-close capture and
+original load/verdict. LuCI and standalone collector repeats stay disabled.

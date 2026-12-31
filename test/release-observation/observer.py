@@ -7,6 +7,7 @@ import time
 _IMPORT_CPU_BEGAN = time.thread_time_ns()
 
 import array
+import atexit
 import fcntl
 import json
 import os
@@ -15,9 +16,11 @@ import resource
 import socket
 import struct
 import threading
+import sys
 
 from observer_cpu import Accounting
 from namespace_collector import Collector
+from terminal_cpu import terminal_boundary
 
 CPU = Accounting()
 
@@ -30,6 +33,7 @@ STOP = threading.Event()
 THREAD = None
 ROLE = None
 FIRST_FAILURE = None
+EXIT_CALLBACK_FIRST = False
 NEXT_TCP_NS = 0
 LIMIT = 16 * 1024**2
 COUNTS = {'callback_calls': 0, 'callback_cpu_ns': 0, 'callback_wall_ns': 0,
@@ -290,6 +294,16 @@ def start(role):
     global THREAD, ROLE
     ROLE = role
     OUT.mkdir(exist_ok=True, parents=True)
+    if os.environ.get('KEENPROXY_OBSERVER_CONTROL'):
+        registration=dict(role=role,pid=os.getpid(),stat=Path('/proc/self/stat').read_text(),
+            netns=os.readlink('/proc/self/ns/net'),pidns=os.readlink('/proc/self/ns/pid'),argv=sys.argv,
+            exit_callback_first=EXIT_CALLBACK_FIRST)
+        with socket.socket(socket.AF_UNIX,socket.SOCK_STREAM)as channel:
+            channel.settimeout(5)
+            channel.connect(os.environ['KEENPROXY_OBSERVER_CONTROL']+'/socket')
+            channel.sendall(json.dumps(registration).encode()+b'\n')
+            if channel.recv(64)!=b'attached\n':
+                raise RuntimeError('external observer attachment failed')
     THREAD = threading.Thread(target=sampling_loop, name='ci-observer', daemon=True)
     THREAD.start()
 
@@ -352,4 +366,17 @@ def finish():
         metadata()
 
 
+def terminal_finish():
+    """First registered exit callback runs last, after fixture work/cleanup."""
+    if ROLE is None:
+        return
+    terminal_boundary(CPU,OUT/(ROLE+'-terminal.json'),dict(
+        workload_end_ns=time.monotonic_ns(),exit_callback_registered_first=EXIT_CALLBACK_FIRST))
+
+
+if os.environ.get('KEENPROXY_OBSERVER_CONTROL'):
+    if atexit._ncallbacks()!=0:
+        raise RuntimeError('observer must precede all workload exit callbacks')
+    atexit.register(terminal_finish)
+    EXIT_CALLBACK_FIRST = True
 CPU.add_setup(_IMPORT_CPU_BEGAN)

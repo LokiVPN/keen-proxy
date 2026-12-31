@@ -7,7 +7,7 @@ import subprocess
 
 SOURCE = 'de56664399e030650afabb9a75e995e790bf5459'
 BRANCH = 'refs/heads/chore/awg-amd64-observation'
-PREVIOUS = '559b48124ca8aaa24f9d31a4ba4d6e98e0c6082a'
+PREVIOUS = '16ef01654ae385c49840579019f586c4d8a86c9e'
 DAEMON = '3b233e1daf4fe83ec218a3fb63509cc69c93d8fd37230aaab38b1a2f4c22701b'
 SERVER = '5eff1f3b674d7b8fdbc5d73bd1661e3c5abb4626eb1e22cae52e4db69671f066'
 

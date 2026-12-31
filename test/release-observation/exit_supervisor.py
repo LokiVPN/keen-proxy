@@ -23,6 +23,14 @@ def ptrace(request, pid, data=0):
         raise OSError(ctypes.get_errno(), 'owned exit supervision failed')
 
 
+def restart_action(status):
+    """Kernel event stops are not signal delivery and must not inject SIGTRAP."""
+    sig=os.WSTOPSIG(status);event=status>>16
+    if event==128 and sig in (signal.SIGSTOP,signal.SIGTSTP,signal.SIGTTIN,signal.SIGTTOU):
+        return 0x4208,0
+    return 7,0 if event else sig
+
+
 def observe(pid, ready, output):
     began=time.monotonic_ns()
     identity=Path(f'/proc/{pid}/stat').read_text()
@@ -37,12 +45,11 @@ def observe(pid, ready, output):
             break
         if not os.WIFSTOPPED(status) or len(stops)>=4096:
             raise RuntimeError('invalid or excessive tracee stops')
-        sig=os.WSTOPSIG(status);event=status>>16
         stops.append(dict(at_ns=time.monotonic_ns(),status=status))
-        if event==128 and sig in (signal.SIGSTOP,signal.SIGTSTP,signal.SIGTTIN,signal.SIGTTOU):
-            ptrace(0x4208,pid)  # PTRACE_LISTEN preserves the original group stop.
-        else:
-            ptrace(7,pid,sig)  # PTRACE_CONT with the original delivery signal.
+        request,delivery=restart_action(status)
+        if request==0x4208:
+            Path(str(output)+'.listening').write_text(json.dumps(dict(pid=pid,status=status)))
+        ptrace(request,pid,delivery)
     children=resource.getrusage(resource.RUSAGE_CHILDREN)
     Path(output).write_text(json.dumps(dict(pid=pid,status=status,started_ns=began,
         finished_ns=time.monotonic_ns(),identity_before=identity,stops=stops,

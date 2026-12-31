@@ -18,7 +18,7 @@ def usage_ns(usage):
     return round((usage.ru_utime+usage.ru_stime)*1e9)
 
 
-def terminal_boundary(ledger, destination):
+def terminal_boundary(ledger, destination, attestation=None):
     """Record the last workload boundary before pure terminal serialization.
 
 The caller must attest that no further workload/atexit callback executes.
@@ -36,6 +36,7 @@ its future CPU. The final internal counter is not the external exit counter.
     value = dict(pid=os.getpid(), at_ns=time.monotonic_ns(),
         self_before_ns=baseline, all_reaped_children_before_ns=children,
         observer_receipt=receipt, complete=True,
+        attestation=attestation,
         contract='caller guarantees no workload after this boundary')
     Path(destination).write_text(json.dumps(value))
 

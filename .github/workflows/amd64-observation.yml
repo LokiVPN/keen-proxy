@@ -18,7 +18,7 @@ jobs:
       github.repository_id == '1467580052' &&
       github.ref == 'refs/heads/chore/awg-amd64-observation' &&
       github.event_name == 'push' && github.event.deleted == false &&
-      github.event.before == '559b48124ca8aaa24f9d31a4ba4d6e98e0c6082a' &&
+      github.event.before == '16ef01654ae385c49840579019f586c4d8a86c9e' &&
       github.event.created == false && github.event.forced == false && github.run_attempt == 1
     runs-on: ubuntu-24.04
     timeout-minutes: 10
@@ -34,16 +34,16 @@ jobs:
           python3 -B -m py_compile test/release-observation/*.py
           python3 -B -m py_compile test/openwrt/crash.py test/openwrt/qemu.py
           make check-language
-      - name: Verify owned container PID 1 mapping, terminal ordering and signal behavior
-        run: python3 -B test/release-observation/container_contract.py "$RUNNER_TEMP/container-contract"
-      - name: Preserve container identity, signals and external lifetime receipts
+      - name: Verify the actual three-role registration and finalization before AWG
+        run: python3 -B test/release-observation/managed_contract.py "$RUNNER_TEMP/managed-contract"
+      - name: Preserve managed role and controller lifetime receipts
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: container-contract-${{ github.run_id }}-${{ github.run_attempt }}
+          name: managed-contract-${{ github.run_id }}-${{ github.run_attempt }}
           retention-days: 14
           if-no-files-found: error
-          path: ${{ runner.temp }}/container-contract/
+          path: ${{ runner.temp }}/managed-contract/
       - name: Preserve mixed-worker terminal boundary receipts
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -144,7 +144,7 @@ jobs:
     name: One AMD64 AWG observation (not acceptance)
     needs: validate
     if: >-
-      github.event.before == '40627f49319921d76367f5dd4a77036f94ac0a6c' &&
+      github.event.before == '16ef01654ae385c49840579019f586c4d8a86c9e' &&
       github.event.created == false && github.event.forced == false && github.run_attempt == 1
     runs-on: ubuntu-24.04
     timeout-minutes: 60
@@ -159,39 +159,6 @@ jobs:
         with:
           go-version: '1.27.5'
           cache: false
-      - name: Preserve LuCI dependency transport evidence without installing packages
-        shell: bash
-        run: |
-          set +e
-          evidence="$RUNNER_TEMP/luci-fetch"
-          mkdir -p "$evidence"
-          date -u > "$evidence/time.txt"
-          curl --version > "$evidence/curl-version.txt"
-          getent ahosts downloads.openwrt.org > "$evidence/dns.txt" 2>&1
-          echo "$?" > "$evidence/dns-exit.txt"
-          for item in package index; do
-            if [ "$item" = package ]; then
-              url=https://downloads.openwrt.org/releases/24.10.5/packages/aarch64_generic/packages/libcurl4_8.23.0-r1_aarch64_generic.ipk
-            else
-              url=https://downloads.openwrt.org/releases/24.10.5/packages/aarch64_generic/packages/Packages.gz
-            fi
-            printf '%s\n' "$url" > "$evidence/$item-url.txt"
-            curl --location --max-redirs 3 --proto '=https' --proto-redir '=https' \
-              --connect-timeout 10 --max-time 45 --max-filesize 16777216 --retry 0 \
-              --verbose --dump-header "$evidence/$item-headers.txt" \
-              --output "$evidence/$item-body" --write-out '%{json}\n' "$url" \
-              > "$evidence/$item-result.json" 2> "$evidence/$item-transport.log"
-            echo "$?" > "$evidence/$item-exit.txt"
-          done
-          exit 0
-      - name: Preserve bounded LuCI transport diagnostics
-        if: always()
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: luci-fetch-${{ github.run_id }}-${{ github.run_attempt }}
-          retention-days: 14
-          if-no-files-found: warn
-          path: ${{ runner.temp }}/luci-fetch/
       - name: Run the original workload once with external fixture counters
         run: python3 -B test/release-observation/run_awg.py --work "$RUNNER_TEMP/awg-observation"
       - name: Preserve only bounded synthetic measurements

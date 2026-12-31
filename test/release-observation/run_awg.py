@@ -6,6 +6,11 @@ from pathlib import Path
 import shutil
 import subprocess
 import time
+import os
+import socket
+import sys
+import signal
+from terminal_cpu import reconcile, usage_ns
 
 from common import SOURCE, DAEMON, SERVER, admission, require, save, snapshot_source
 
@@ -69,7 +74,109 @@ def observed_fixture(source, name):
             '        _observer.failure(exc)\n        error = exc\n        result["error"] = str(exc)\n')
     require(ast.dump(StripObserver().visit(ast.parse(source))) == ast.dump(ast.parse(original)),
             'original fixture logic or verdict changed')
+    lines=source.splitlines(keepends=True)
+    nodes=ast.parse(source).body
+    insertion=0
+    for node in nodes:
+        if (isinstance(node,ast.Expr) and isinstance(node.value,ast.Constant) and
+                isinstance(node.value.value,str)) or isinstance(node,ast.ImportFrom) and node.module=='__future__':
+            insertion=node.end_lineno
+        else:
+            break
+    lines.insert(insertion,'import ci_observer as _observer\n')
+    source=''.join(lines)
+    require(ast.dump(StripObserver().visit(ast.parse(source))) == ast.dump(ast.parse(original)),
+            'early finalizer import changed fixture AST')
     return source
+
+
+def start_control(control):
+    control.mkdir(parents=True);control.chmod(0o777)
+    with (control/'manager.log').open('w')as log:
+        process=subprocess.Popen(['sudo','-n',sys.executable,'-B',str(Path(__file__).with_name('host_control.py')),str(control)],
+                                 stdout=log,stderr=subprocess.STDOUT)
+    deadline=time.monotonic()+5
+    while not (control/'ready.json').exists():
+        if time.monotonic()>deadline:
+            try:os.kill(process.pid,signal.SIGKILL)
+            except ProcessLookupError:pass
+            pid,status,usage=os.wait4(process.pid,0)
+            process.returncode=os.waitstatus_to_exitcode(status)
+            save(control/'startup-failure.json',dict(pid=pid,status=status,cpu_ns=usage_ns(usage)))
+            (control/'socket').unlink(missing_ok=True)
+            raise RuntimeError('observer controller failed to start')
+        time.sleep(.01)
+    return process
+
+
+def finish_control(control, process):
+    with socket.socket(socket.AF_UNIX,socket.SOCK_STREAM)as channel:
+        channel.settimeout(5);channel.connect(str(control/'socket'))
+        channel.sendall(b'{"command":"finish"}\n')
+        require(channel.recv(64)==b'closing\n','controller finish receipt missing')
+    pid,status,usage=os.wait4(process.pid,0)
+    process.returncode=os.waitstatus_to_exitcode(status)
+    (control/'socket').unlink(missing_ok=True)
+    require(process.returncode==0,'controller failed')
+    result=dict(pid=pid,status=status,inclusive_cpu_ns=usage_ns(usage),finished_ns=time.monotonic_ns())
+    save(control/'external.json',result)
+    return result
+
+
+def final_accounting(accounting, bank, control, external):
+    """Replace bounded role counters with complete exit receipts, never sum both."""
+    try:
+        manager=json.loads((control/'manager.json').read_text())
+        require(manager['complete'],'incomplete controller')
+        ledger=manager['receipt'];children=ledger['children']
+        require(ledger['complete'] and not ledger['errors'] and ledger['process_id']==manager['pid'] and
+                ledger['started_children']==len(children) and
+                len({(c['pid'],c['started_ns'])for c in children})==len(children) and
+                all(c['parent_pid']==manager['pid'] and c['status']==0 and
+                    c['started_ns']<=c['reaped_ns']<=ledger['at_ns'] and
+                    c['user_ns']>=0 and c['system_ns']>=0 for c in children),
+                'missing or duplicate controller child receipt')
+        require(os.WIFEXITED(external['status']) and os.WEXITSTATUS(external['status'])==0 and
+                external['inclusive_cpu_ns']>=sum(c['user_ns']+c['system_ns']for c in children) and
+                external['finished_ns']>=ledger['at_ns'],
+                'controller external receipt does not enclose child lifetimes')
+        require(accounting['complete'],'incomplete earlier observer ledger')
+        roles={};normalization=0;hosts=set();tracers=set()
+        for role in ('echo','client','resources'):
+            mapping=json.loads((control/(role+'-mapping.json')).read_text())
+            trace=json.loads((control/(role+'-trace.json')).read_text())
+            terminal=json.loads((bank/(role+'-terminal.json')).read_text())
+            require(terminal['attestation']['exit_callback_registered_first'] is True and
+                    terminal['attestation']['workload_end_ns']<=terminal['at_ns'],
+                    'unattested workload completion before terminal boundary')
+            guest=terminal['pid'];host=mapping['host_pid']
+            require(host not in hosts,'duplicate host role PID')
+            hosts.add(host)
+            require(guest==mapping['guest_pid'] and trace['pid']==host,'terminal role identity mismatch')
+            terminal['pid']=host;terminal['observer_receipt']['process_id']=host
+            for child in terminal['observer_receipt']['children']:
+                require(child['parent_pid']==guest,'foreign observer child')
+                child['parent_pid']=host
+            roles[role]=reconcile(terminal,trace)
+            require(trace['supervisor_pid']not in tracers,'duplicate role supervisor PID')
+            tracers.add(trace['supervisor_pid'])
+            require(any(c['pid']==trace['supervisor_pid']for c in children),
+                    'unowned role supervisor')
+            normalization+=trace['supervisor_reaped_children_ns']
+        overhead=external['inclusive_cpu_ns']-normalization
+        require(overhead>=0,'controller CPU normalization failed')
+        cpu=(sum(r['observer_cpu_ns']for r in roles.values())+overhead)/1e9
+        accounting.update(complete=True,exclusive_cpu_seconds=cpu,
+            exclusive_fraction_two_cores=cpu/(2*accounting['duration_seconds']),
+            full_role_receipts=roles,controller_cpu_ns=overhead,
+            bounded_role_cpu_ns=accounting['exclusive_role_cpu_ns'],
+            exclusive_role_cpu_ns={role:r['observer_cpu_ns']for role,r in roles.items()},
+            raw_controller_external=external,controller_tracee_normalization_ns=normalization,
+            terminal_boundary='external wait4 through actual role and controller exit')
+    except (OSError,RuntimeError,KeyError,TypeError,ValueError)as exc:
+        accounting.update(complete=False,exclusive_cpu_seconds=None,exclusive_fraction_two_cores=None)
+        accounting['errors'].append('final accounting: '+str(exc))
+    return accounting
 
 
 def receipt_cpu(receipt):
@@ -108,6 +215,7 @@ def cpu_evidence(summaries, duration):
     complete = not errors and duration > 0
     cpu = sum(roles.values()) / 1e9 if complete else None
     return {'complete': complete, 'errors': errors, 'exclusive_cpu_seconds': cpu,
+            'duration_seconds': duration,
             'exclusive_fraction_two_cores': cpu / (2 * duration) if complete else None,
             'exclusive_role_cpu_ns': roles,
             'raw_exclusive': {role: value.get('exclusive_cpu') for role, value in summaries.items()},
@@ -118,7 +226,7 @@ def cpu_evidence(summaries, duration):
             'terminal_boundary': 'final observer counter read; terminal receipt serialization follows it'}
 
 
-def summarize(output, evidence, status, elapsed):
+def summarize(output, evidence, status, elapsed, supervision=None):
     runs = list((output/'.agents-work/memory-regression').glob('run.*'))
     require(len(runs) == 1, 'exactly one observation was permitted')
     run = runs[0]
@@ -152,6 +260,15 @@ def summarize(output, evidence, status, elapsed):
     require(len(frames) >= 2, 'resource observation span unavailable')
     duration = (frames[-1]['finished_ns']-frames[0]['at_ns'])/1e9
     accounting = cpu_evidence(summaries, duration)
+    if supervision is None and any(bank.glob('*-terminal.json')):
+        accounting.update(complete=False,exclusive_cpu_seconds=None,exclusive_fraction_two_cores=None)
+        accounting['errors'].append('external receipts required for terminal evidence')
+    if supervision is not None:
+        control,external=supervision
+        accounting=final_accounting(accounting,bank,control,external)
+        for path in control.glob('*.json'):
+            require(path.stat().st_size<=2*1024**2,'controller evidence over cap')
+            shutil.copyfile(path,evidence/('supervision-'+path.name))
     save(evidence/'cpu-accounting.json', accounting)
     cpu = accounting['exclusive_cpu_seconds']
     echo = summaries['echo']['connections']
@@ -207,6 +324,14 @@ def main():
     shutil.copyfile(Path(__file__).with_name('observer.py'), fixture/'ci_observer.py')
     shutil.copyfile(Path(__file__).with_name('observer_cpu.py'), fixture/'observer_cpu.py')
     shutil.copyfile(Path(__file__).with_name('namespace_collector.py'), fixture/'namespace_collector.py')
+    shutil.copyfile(Path(__file__).with_name('terminal_cpu.py'), fixture/'terminal_cpu.py')
+    script=fixture/'run.sh'
+    script.write_text(replace_once(script.read_text(),
+        '        -v "$OUT/results/$MODE:/results" "$IMAGE" \\\n',
+        '        -v "$ROOT/.agents-work/observer-control:/observer-control" \\\n'
+        '        -e KEENPROXY_OBSERVER_CONTROL=/observer-control \\\n'
+        '        -v "$OUT/results/$MODE:/results" "$IMAGE" \\\n'))
+    control=source/'.agents-work/observer-control'
     save(evidence/'plan.json', {'source': SOURCE, 'streams': 32, 'mtu': 1280, 's4': 12,
          'phase_seconds': [5, 30, 20], 'fresh_seconds': 2, 'go_limit_mib': 320,
          'rss_ceiling_mib': 384, 'cpu_quota': 2, 'cpuset': '0-1', 'memory_gib': 2,
@@ -215,11 +340,31 @@ def main():
          'hypothesis': 'a mapped echo sendall deadline despite ACK progress versus delivery or scheduling stall',
          'control': 'retained successful exact-source CI; no additional workload or acceptance rerun'})
     began = time.monotonic()
+    controller=start_control(control)
     # Raw logs and fixture secrets remain only on this disposable hosted runner.
-    with (args.work/'private-run.log').open('wb') as log:
-        status = subprocess.run(['make', 'memory-stress'], cwd=source, stdout=log, stderr=subprocess.STDOUT).returncode
     try:
-        quality = summarize(source, evidence, status, time.monotonic()-began)
+        with (args.work/'private-run.log').open('wb') as log:
+            status = subprocess.run(['make', 'memory-stress'], cwd=source, stdout=log, stderr=subprocess.STDOUT).returncode
+    finally:
+        try:
+            external=finish_control(control,controller)
+        except Exception as exc:
+            external={'error':str(exc)}
+            save(evidence/'controller-failure.json',external)
+            if controller.returncode is None:
+                try:os.kill(controller.pid,signal.SIGTERM)
+                except ProcessLookupError:pass
+                pid,cleanup_status,cleanup_usage=os.wait4(controller.pid,0)
+                controller.returncode=os.waitstatus_to_exitcode(cleanup_status)
+                save(evidence/'controller-cleanup.json',dict(pid=pid,status=cleanup_status,
+                    inclusive_cpu_ns=usage_ns(cleanup_usage),complete=False))
+        for path in control.glob('*.json'):
+            if path.stat().st_size<=2*1024**2:
+                shutil.copyfile(path,evidence/('supervision-'+path.name))
+        if (control/'manager.log').stat().st_size<=2*1024**2:
+            shutil.copyfile(control/'manager.log',evidence/'supervision-manager.log')
+    try:
+        quality = summarize(source, evidence, status, time.monotonic()-began,(control,external))
     except Exception as exc:
         save(evidence/'capture-failure.json', {'error': type(exc).__name__,
                                              'reason': str(exc) if isinstance(exc, RuntimeError) else 'capture unavailable',
