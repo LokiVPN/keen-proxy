@@ -10,6 +10,7 @@ import json
 import os
 from pathlib import Path
 import socket
+import sys
 import time
 import urllib.parse
 
@@ -74,11 +75,37 @@ class Prefix:
 
     def finish(self):
         # This serialization is in full host wait4, outside the lower bound.
+        began=time.monotonic_ns();cpu=time.process_time_ns()
+        runtime=runtime_environment()
+        diagnostic=dict(started_ns=began,finished_ns=time.monotonic_ns(),cpu_ns=time.process_time_ns()-cpu)
         save(self.control/'prefix.json',dict(pid=os.getpid(),initial_cpu_ns=self.initial_cpu_ns,
             initial_end_ns=self.initial_end_ns,registrations=self.registrations,queries=self.queries,
             backend_file=self.backend_file,backend_sha256=hashlib.sha256(Path(self.backend_file).read_bytes()).hexdigest(),
             lower_bound_ns=self.initial_cpu_ns+sum(r['cpu_ns']for r in self.registrations),
             self_at_finish_ns=time.process_time_ns(),
+            runtime=runtime,runtime_evidence_cost=diagnostic,
             source_hashes={n:hashlib.sha256(Path(__file__).with_name(n).read_bytes()).hexdigest()
                 for n in ['host_prefix.py','host_prefix_core.py','host_registration.py']},
             scope='cold initialization plus actual registration only; legacy backend and tracers remain fully charged, not candidate savings'))
+
+
+def runtime_environment():
+    """Late evidence only; all required imports already ran and remain charged."""
+    modules={}
+    for name,module in sorted(sys.modules.copy().items()):
+        if module is None:continue
+        spec=getattr(module,'__spec__',None);origin=getattr(spec,'origin',None)
+        row=dict(origin=origin)
+        if origin and Path(origin).is_file():row['sha256']=hashlib.sha256(Path(origin).read_bytes()).hexdigest()
+        modules[name]=row
+    executable=Path(sys.executable).resolve()
+    return dict(executable=str(executable),executable_sha256=hashlib.sha256(executable.read_bytes()).hexdigest(),
+        version=sys.version,prefix=sys.prefix,base_prefix=sys.base_prefix,
+        process_stat=Path('/proc/self/stat').read_text(),
+        uid=os.getuid(),gid=os.getgid(),argv=sys.orig_argv,path=sys.path,
+        flags={key:getattr(sys.flags,key)for key in dir(sys.flags)if not key.startswith('_')and
+               isinstance(getattr(sys.flags,key),(int,bool))},modules=modules,
+        environment={key:os.environ.get(key)for key in ('LANG','LC_ALL','PATH','PYTHONPATH','PYTHONHOME',
+            'PYTHONNOUSERSITE','PYTHONSAFEPATH','PYTHONHASHSEED','PYTHONUTF8','PYTHONIOENCODING',
+            'PYTHONWARNINGS','PYTHONOPTIMIZE','PYTHONDONTWRITEBYTECODE','PYTHONUSERBASE','PYTHONPLATLIBDIR',
+            'DOCKER_HOST','KEENPROXY_PREFIX_BACKEND')})
