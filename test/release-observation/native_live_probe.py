@@ -225,18 +225,12 @@ def controller(root):
     except Exception as exc:write(root/'analysis-error.json',dict(type=type(exc).__name__,reason=str(exc)))
 
 
-if __name__=='__main__':
-    role=sys.argv[1]
-    if role=='echo':
-        import scenario
-        scenario.echo_server(ROOT/'server-active.json')
-    elif role=='client':raise SystemExit(client())
-    elif role=='resources':resources()
-    elif role=='controller':raise SystemExit(controller(Path(sys.argv[2])))
-    else:
+def launcher(root):
+        """Retain all post-controller diagnostics inside the externally waited launcher."""
         from common import admission
         from sampler_checks import waited
-        admission();root=Path(role);root.mkdir(parents=True)
+        from launcher_boundary import covered_receipt,set_scope
+        admission();root.mkdir(parents=True)
         receipt=waited([sys.executable,'-B',__file__,'controller',str(root/'experiment')],root/'controller-wait4.json')
         exp=root/'experiment';accounting=json.loads((exp/'runtime-accounting.json').read_text())if(exp/'runtime-accounting.json').exists()else dict(complete=False)
         if accounting['complete']:
@@ -253,16 +247,35 @@ if __name__=='__main__':
         general=general and memory['complete']
         joins=decisions.get('gather-native-reference',{}).get('value',{}).get('reference_coverage',False)
         ack=decisions.get('pre-error-current-ack',{}).get('value',{}).get('positive',False)
+        set_scope(accounting,[covered_receipt(receipt)],non_cpu_admission=general and joins and ack)
         ack_result=decisions.get('pre-error-current-ack',{}).get('value')
         if ack_result is None:ack_state='unavailable'
         elif ack_result.get('missing_timeout'):ack_state='no-write-timeout'
         elif any(t.get('target_client_match')and t.get('callback_pair_ok')and t.get('pre_error_samples')for t in ack_result['timeouts']):
             ack_state='current-byte-ACK-observed'if ack else 'eligible-samples-without-current-byte-ACK'
         else:ack_state='no-eligible-pre-error-proof'
-        write(root/'result.json',dict(ack_measurement_state=ack_state,general_admission=general,native_join=joins,positive_current_ack=ack,narrow_live_example=joins and ack,
+        write(root/'result.json',dict(ack_measurement_state=ack_state,general_admission=False,general_admission_before_launcher=general,
+            launcher_exit_pending=True,native_join=joins,positive_current_ack=ack,narrow_live_example=joins and ack,
             controller_exit=receipt['exit'],peak_workload_rss=memory,
             early_refusal=json.loads((exp/'early-refusal.json').read_text())if(exp/'early-refusal.json').exists()else None,
             not_awg_acceptance=True,gnu_launcher_separate=True,
             budget_cpu_seconds=.1*accounting['duration_seconds']if accounting.get('complete')else None,
             margin_cpu_seconds=.1*accounting['duration_seconds']-accounting['exclusive_cpu_seconds']if accounting.get('complete')else None))
         if receipt['exit'] or not(general and joins and ack):raise SystemExit('native control not admitted; independent results and original failures retained')
+
+
+if __name__=='__main__':
+    if sys.argv[1]=='__diagnostic_launcher_child__':
+        from launcher_boundary import consume_child
+        consume_child()
+    role=sys.argv[1]
+    if role=='echo':
+        import scenario
+        scenario.echo_server(ROOT/'server-active.json')
+    elif role=='client':raise SystemExit(client())
+    elif role=='resources':resources()
+    elif role=='controller':raise SystemExit(controller(Path(sys.argv[2])))
+    else:
+        from launcher_boundary import entry
+        root=Path(role)
+        raise SystemExit(entry(lambda:launcher(root)))

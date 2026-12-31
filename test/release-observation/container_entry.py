@@ -1,11 +1,12 @@
 """Prepared diagnostic entry contract; entry-only mode never starts workload."""
+import time
+_ENTRY_CPU_BEGAN=time.thread_time_ns()
 import hashlib
 import importlib
 import json
 import os
 from pathlib import Path
 import sys
-import time
 
 FLAGS = ('KEENPROXY_EXACT_BINDING', 'KEENPROXY_TIMEOUT_BINDING')
 
@@ -56,6 +57,10 @@ def enter(script, module_name):
                  workload_started=False, selected=selected, fallback=False))
         raise RuntimeError(failure)
     if not entry_only:
+        # The guard precedes the ordinary observer import. Replace its initial
+        # import span with this enclosing setup span, never add both intervals.
+        observer=importlib.import_module('ci_observer')
+        observer.CPU.add_setup(_ENTRY_CPU_BEGAN)
         return
     # These are the actual imports that the unchanged stress entry would use.
     observer = importlib.import_module('ci_observer')

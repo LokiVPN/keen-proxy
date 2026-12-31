@@ -13,6 +13,7 @@ import signal
 from terminal_cpu import reconcile, usage_ns
 from observation_quality import observation_quality,load_selected
 from native_timeout_link import gather_bank, gather_native, read_gathered
+from launcher_boundary import entry as launcher_entry, consume_child, set_scope, wait_child, starttime
 
 from common import SOURCE, DAEMON, SERVER, admission, require, save, snapshot_source
 
@@ -103,8 +104,12 @@ def start_control(control,script='host_control.py',python_flags=()):
     script=Path(script)
     if not script.is_absolute():script=Path(__file__).with_name(str(script))
     with (control/'manager.log').open('w')as log:
+        began=time.monotonic_ns()
         process=subprocess.Popen(['sudo','-n',sys.executable,'-B',*python_flags,str(script),str(control)],
                                  stdout=log,stderr=subprocess.STDOUT)
+        process.launcher_started_ns=began
+        process.launcher_identity=Path(f'/proc/{process.pid}/stat').read_text()
+        process.launcher_starttime=starttime(process.launcher_identity)
     deadline=time.monotonic()+5
     while not (control/'ready.json').exists():
         if time.monotonic()>deadline:
@@ -128,7 +133,9 @@ def finish_control(control, process):
     process.returncode=os.waitstatus_to_exitcode(status)
     (control/'socket').unlink(missing_ok=True)
     require(process.returncode==0,'controller failed')
-    result=dict(pid=pid,status=status,inclusive_cpu_ns=usage_ns(usage),finished_ns=time.monotonic_ns())
+    result=dict(pid=pid,parent_pid=os.getpid(),starttime=process.launcher_starttime,
+        identity_before=process.launcher_identity,started_ns=process.launcher_started_ns,
+        status=status,inclusive_cpu_ns=usage_ns(usage),finished_ns=time.monotonic_ns())
     save(control/'external.json',result)
     return result
 
@@ -284,6 +291,7 @@ def summarize(output, evidence, status, elapsed, supervision=None, collector="or
          'legacy_observer_cpu_seconds': accounting['legacy_cpu_seconds'],
          'legacy_observer_cpu_fraction_two_cores': accounting['legacy_fraction_two_cores'],
          'observer_quality': quality, 'mapped_echo_streams': sorted(mapped), 'workload_runs': 1,
+         'launcher_exit_pending': True,
          'namespace_tuple_coverage': tuple_coverage, 'persistent_namespace_collectors': persistent,
          'write_frontier_coverage': frontier_coverage,
          'clock': 'same Linux guest monotonic; wall pairs are audit only',
@@ -383,6 +391,7 @@ def main():
     save(evidence/'preparation.json',dict(collector=args.collector,prepare_only=args.prepare_only,
         workload_started=False,container_entry_only=args.container_entry_only,fixture=str(fixture)))
     if args.prepare_only:
+        set_scope(dict(complete=True,exclusive_cpu_seconds=0,duration_seconds=None),[],measure_only=True)
         return 0
     require(os.environ.get('KEENPROXY_NO_LOAD')!='1','load forbidden in preparation verification')
     control=source/'.agents-work/observer-control'
@@ -398,7 +407,11 @@ def main():
     # Raw logs and fixture secrets remain only on this disposable hosted runner.
     try:
         with (args.work/'private-run.log').open('wb') as log:
-            status = subprocess.run(['make', 'memory-stress'], cwd=source, stdout=log, stderr=subprocess.STDOUT).returncode
+            workload_started_ns=time.monotonic_ns()
+            workload=subprocess.Popen(['make','memory-stress'],cwd=source,stdout=log,stderr=subprocess.STDOUT)
+            workload_host=wait_child(workload,workload_started_ns)
+            save(evidence/'workload-host-wait4.json',workload_host)
+            status=workload.returncode
     finally:
         try:
             external=finish_control(control,controller)
@@ -419,6 +432,8 @@ def main():
             shutil.copyfile(control/'manager.log',evidence/'supervision-manager.log')
     try:
         quality = summarize(source, evidence, status, time.monotonic()-began,(control,external),collector=args.collector)
+        accounting=json.loads((evidence/'cpu-accounting.json').read_text())
+        set_scope(accounting,[external],[workload_host],non_cpu_admission=quality)
     except Exception as exc:
         save(evidence/'capture-failure.json', {'error': type(exc).__name__,
                                              'reason': str(exc) if isinstance(exc, RuntimeError) else 'capture unavailable',
@@ -428,4 +443,9 @@ def main():
 
 
 if __name__ == '__main__':
-    raise SystemExit(main())
+    measured_child=consume_child()
+    if '--prepare-only'in sys.argv and not measured_child:
+        # Already enclosed when called by a measured diagnostic controller;
+        # no second independent meter is added for this preparation helper.
+        raise SystemExit(main())
+    raise SystemExit(launcher_entry(main))

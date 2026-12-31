@@ -770,3 +770,51 @@ The separate reference-format fixture calls the prepared producer and real
 gather/reader, and is explicitly derived data, not a live timeout or ACK proof.
 This check supplies no resource-frame denominator or 5% admission. Historical
 ENOENT, frontier, CPU and master-timeout failures remain unchanged.
+
+## Complete diagnostic launcher boundary
+
+The no-traffic entry probe's old controller wait4 did not include its outer
+Python launcher's own normalization and report tail. The live native probe
+had the same split. The real AWG launcher also prepared and gathered evidence
+outside the pure host observer controller. Those totals are not reconstructed
+retroactively.
+
+`launcher_boundary` now places one independent exact-PID wait4 outside the
+existing AWG/native diagnostic launcher. Preparation, collection orchestration,
+analysis, old normalization, report writing and shutdown remain inside the
+measured child. A PID/starttime-bound settlement record requires one thread and
+no live children. Missing, conflicting, duplicate or unsettled receipts cannot
+produce complete admission. The independent parent only waits, validates the
+small receipt, resolves the final counter and writes its three measurement
+files; this fixed external measuring overhead remains outside. It does not
+move collection or analysis there or create another meter for itself.
+Its standalone CLI imports only measurement support, then execs the actual
+diagnostic script as its measured child. It does not first import the AWG or
+native diagnostic program into the measuring parent. Direct workload launch
+without that external entry is refused; preparation-only helpers remain direct.
+The excluded AWG job and its command remain unchanged in this no-traffic step;
+updating a future authorized workload caller is a separate publication decision.
+
+If B already includes covered host child H and separately reconciled tracees,
+L is the complete launcher's inclusive wait4, and W is exact host workload
+CPU previously absent from B, the final observer total is B + L - H - W.
+The AWG W is only the unchanged make/build/workload host subtree; role observer
+cost and pure controller cost stay included. Native uses W=0 and its existing
+whole experiment controller as H. Nested preparation uses no additional meter.
+The prepared container entry's own diagnostic setup replaces the initial
+observer import span with an enclosing span, without summing the overlap.
+The working observer source, network I/O, timeouts and closes are unchanged.
+
+`launcher-wait4.json`, `launcher-sealed.json` and `launcher-measurement.json`
+are the final lifetime evidence. Earlier reports explicitly pending launcher
+exit are not the final full-cost gate. Nonzero original exits are preserved;
+an original zero may still be refused for incomplete lifetime evidence or the
+unchanged 5%/(two cores times actual resource-frame interval) criterion.
+GNU time is separate. A preparation or bounded test has no resource window and
+does not establish AWG admission.
+
+The CI-only launcher probe checks actual post-controller CPU/serialization,
+exit0 and exit7, a real live child that remains refused after cleanup, and
+derived missing/conflicting data. It uses two small owned network-none Python
+containers to check separately supervised tracees and ordinary nested host
+children; it never repeats the nine-entry matrix or starts AWG traffic.
