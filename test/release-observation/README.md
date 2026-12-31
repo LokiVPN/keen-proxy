@@ -662,3 +662,11 @@ close, on success and read failure. The selected contract requires all 32
 individual receipts before the corresponding closes and rejects later frames
 that resample those sockets as active. Fresh-identity gaps during resource
 thread exits still fail collection; a close receipt never fills such a gap.
+
+Selected sidecars retain each completed frame's post-sample stat read's PID/TID,
+FD, time bracket, byte count, parsed starttime or failing stage/errno, and
+close outcome. The original schedstat value survives before invalidation.
+These are syscall receipts, not an inference that a task exited or an extra
+poll. An open/pread/parse/close failure never becomes complete observation;
+the existing strict identity gate still fails. Trace fields, frequency and
+the one-open/one-read/one-close identity validation path remain unchanged.

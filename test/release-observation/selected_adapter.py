@@ -9,6 +9,36 @@ import time
 from write_frontier import valid
 
 
+def task_start(pid,tid,receipt=None):
+    """Read one task identity; optional receipts preserve failures without retries."""
+    path=f'/proc/{pid}/task/{tid}/stat';fd=None;stage='open'
+    if receipt is not None:receipt.update(pid=pid,tid=tid,path=path,at_ns=time.monotonic_ns())
+    try:
+        fd=os.open(path,os.O_RDONLY)
+        if receipt is not None:receipt.update(fd=fd,opened_ns=time.monotonic_ns())
+        stage='pread';raw=os.pread(fd,4096,0)
+        if receipt is not None:receipt.update(read_finished_ns=time.monotonic_ns(),read_bytes=len(raw))
+        stage='parse'
+        if not raw or len(raw)==4096:raise RuntimeError('incomplete fresh stat')
+        value=int(raw.rsplit(b')',1)[1].split()[19])
+        if receipt is not None:receipt.update(starttime=value)
+        return value
+    except Exception as exc:
+        if receipt is not None:receipt.update(error=dict(stage=stage,type=type(exc).__name__,errno=getattr(exc,'errno',None)))
+        raise
+    finally:
+        try:
+            if fd is not None:
+                try:
+                    os.close(fd)
+                    if receipt is not None:receipt.update(closed_ns=time.monotonic_ns(),close_result=0)
+                except OSError as exc:
+                    if receipt is not None:receipt.update(close_error=dict(type=type(exc).__name__,errno=exc.errno))
+                    raise
+        finally:
+            if receipt is not None:receipt.update(finished_ns=time.monotonic_ns())
+
+
 def install(o):
     manifest=json.loads(Path(__file__).with_name('selected-manifest.json').read_text())
     if Path(o.__file__).resolve()!=Path(__file__).with_name('observer_base.py').resolve():raise RuntimeError('unexpected loaded base observer')
@@ -17,13 +47,7 @@ def install(o):
         if hashlib.sha256(Path(__file__).with_name(name).read_bytes()).hexdigest()!=digest:raise RuntimeError('prepared diagnostic version mismatch')
     files={};threads={};owners={};proof=[];closed=[];attempted={};active={};events=[];targets={};lock=threading.RLock()
     original={k:getattr(o,k)for k in ('observe','sample','sched','track','finish')}
-    def start(pid,tid):
-        fd=os.open(f'/proc/{pid}/task/{tid}/stat',os.O_RDONLY)
-        try:
-            raw=os.pread(fd,4096,0)
-            if not raw or len(raw)==4096:raise RuntimeError('incomplete fresh stat')
-            return int(raw.rsplit(b')',1)[1].split()[19])
-        finally:os.close(fd)
+    start=task_start
     def retire(key):
         for fd in files.pop(key):
             os.close(fd)
@@ -107,8 +131,9 @@ def install(o):
             row=original['sample']();fresh_begin=time.monotonic_ns();identities=[]
             observations=[(os.getpid(),r['tid'],r)for r in row['rows']]+[(o.PROCESSES[r['role']],r['tid'],r)for r in row.get('tasks',[])]
             for pid,tid,item in observations:
-                key=(pid,int(tid));good=False;value=None
-                try:value=start(*key);good=key in owners and value==owners[key]and item.get('schedstat')is not None
+                key=(pid,int(tid));good=False;value=None;fresh_read={}
+                before_validation=copy.deepcopy(item.get('schedstat'))
+                try:value=start(*key,receipt=fresh_read);good=key in owners and value==owners[key]and item.get('schedstat')is not None
                 except (OSError,ValueError):pass
                 item['selected_identity_complete']=good
                 if not good:
@@ -117,7 +142,8 @@ def install(o):
                     if 'write_attribution'in item:
                         item['unadmitted_write_attribution']=item['write_attribution']
                         item['write_attribution']=dict(kind='insufficient-data',accepted_exact=None)
-                identities.append(dict(pid=pid,tid=tid,registered=owners.get(key),fresh=value,complete=good,fd=files.get(key)))
+                identities.append(dict(pid=pid,tid=tid,registered=owners.get(key),fresh=value,complete=good,fd=files.get(key),
+                    fresh_read=fresh_read,schedstat_before_validation=before_validation))
             proof.append(dict(at_ns=began,sample_at_ns=row['at_ns'],sample_end_ns=row['finished_ns'],fresh_started_ns=fresh_begin,fresh_finished_ns=time.monotonic_ns(),identities=identities))
             return row
     def finish_selected():

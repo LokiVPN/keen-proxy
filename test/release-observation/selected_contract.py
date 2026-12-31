@@ -37,6 +37,13 @@ def controller(root):
             if any(x['errno']!=9 for x in value['closed']):raise RuntimeError('selected FD close incomplete')
             for q in value['proof']:
                 if not(q['at_ns']<=q['sample_at_ns']<=q['sample_end_ns']<=q['fresh_started_ns']<=q['fresh_finished_ns']):raise RuntimeError('selected post-read chronology invalid')
+                for identity in q['identities']:
+                    read=identity['fresh_read']
+                    if (read['pid']!=identity['pid']or read['tid']!=identity['tid']or
+                            read['path']!=f"/proc/{identity['pid']}/task/{identity['tid']}/stat"or
+                            not q['fresh_started_ns']<=read['at_ns']<=read['finished_ns']<=q['fresh_finished_ns']):raise RuntimeError('selected fresh syscall identity or chronology invalid')
+                    if identity['complete']and(read.get('error')or read.get('close_error')or
+                            read.get('starttime')!=identity['fresh']or read.get('close_result')!=0):raise RuntimeError('failed fresh syscall admitted')
                 if any(not x['complete']for x in q['identities']):raise RuntimeError('selected identity measurement incomplete; not admitted')
         if set(resource['targets'])!={'daemon','server'}:raise RuntimeError('real target registration missing')
         client=json.loads((bank/'client-selected.json').read_text())
