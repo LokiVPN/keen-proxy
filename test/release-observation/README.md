@@ -308,3 +308,35 @@ byte acknowledgement, plateau/queued data and insufficient evidence stay
 distinct. The actual run must measure full-exit CPU against the original
 resource span and 5% threshold. Non-recurrence cannot identify or repair the
 master failure; diagnostic success cannot substitute for standard CI.
+
+The sampler/phase experiment following 52887436523 runs NO AWG, LuCI or
+standard CI. It downloads only artifact 18298096234 with fixed size/SHA256
+and extracts three saved JSONL files plus the echo summary into private
+runner storage. Original bytes are never uploaded again. Five predeclared
+alternating pairs compare original json.dumps with one reusable encoder
+without cycle checking; only freshly JSON-decoded, acyclic records enter
+the candidate. Exact encoded byte hashes, field/conclusion counts, timestamps
+and per-role caps must match the original source, not only each other.
+
+Decode, encode and verification CPU are separate; exact per-process wait4
+includes imports, all processing and final serialization. The experimental
+controller is also externally reaped; subtracting child subsets gives its
+self cost without adding children twice. GNU time records the external
+launcher's entire inclusive lifetime independently, at its reported precision.
+This outer total overlaps controller/worker totals and must not be added to
+them. Pure measurement-instrument process overhead is not a loaded AWG cost.
+
+The target 0.408284 CPU-s is checked against every paired encoding AND
+full-worker delta; insufficient or variable savings are reported as such,
+not made into a contract failure or a passing 5% AWG measurement. Replay
+does not reproduce live TCP acquisition, dictionary construction, metadata
+flushes, filesystem write latency or scheduling under AWG. No candidate
+encoder is selected by the live observer on this evidence alone.
+
+The same CI audits all 14 original closing-state omissions without replacing
+a latest operation with an earlier accepted one. Two own loopback socket
+workers retain exit 0 and intentional timeout exit 7, actual pending-window
+snapshots, counter/cookie/peer records, partial verified prefix and subsequent
+CLOSE_WAIT rejection. Forced ACK races, cookie/op mismatches, unstable and
+missing beginnings must remain insufficient data. These are bounded new
+phase checks, not another AWG transfer or historical failure reproduction.
