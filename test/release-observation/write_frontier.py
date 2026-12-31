@@ -36,9 +36,9 @@ def begin_write(tcp, written, origin, cid, op, local, peer, requested, ledger_co
 def classify(begin, tcp, cid, op, local, peer, stable):
     """Only classify facts valid for this still-open operation and bounded reads."""
     result=dict(kind='insufficient-data', accepted_exact=None)
+    identity=dict(cid=cid, op=op, local=local, peer=peer, cookie=tcp.get('cookie'))
     if (not begin.get('complete') or not stable or not valid(tcp) or
-            any(begin.get(k) != value for k,value in
-                (('cid',cid),('op',op),('local',local),('peer',peer),('cookie',tcp.get('cookie')))):
+            any(begin.get(k) != value for k,value in identity.items())):
         return result
     first=begin['tcp'];frontier=begin['frontier'];requested=begin['requested']
     if (tcp['snapshot_begin_ns'] < first['snapshot_end_ns'] or
