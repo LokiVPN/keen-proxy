@@ -1,0 +1,141 @@
+"""Selected diagnostic adapter; never changes the base observer or application I/O."""
+import copy
+import hashlib
+import json
+import os
+from pathlib import Path
+import threading
+import time
+from write_frontier import valid
+
+
+def install(o):
+    manifest=json.loads(Path(__file__).with_name('selected-manifest.json').read_text())
+    if Path(o.__file__).resolve()!=Path(__file__).with_name('observer_base.py').resolve():raise RuntimeError('unexpected loaded base observer')
+    loaded=dict(base_file=o.__file__,base_sha256=hashlib.sha256(Path(o.__file__).read_bytes()).hexdigest(),adapter_file=__file__,adapter_sha256=hashlib.sha256(Path(__file__).read_bytes()).hexdigest())
+    for name,digest in manifest['files'].items():
+        if hashlib.sha256(Path(__file__).with_name(name).read_bytes()).hexdigest()!=digest:raise RuntimeError('prepared diagnostic version mismatch')
+    files={};threads={};owners={};proof=[];closed=[];attempted={};active={};events=[];targets={};lock=threading.RLock()
+    original={k:getattr(o,k)for k in ('observe','sample','sched','track','finish')}
+    def start(pid,tid):
+        fd=os.open(f'/proc/{pid}/task/{tid}/stat',os.O_RDONLY)
+        try:
+            raw=os.pread(fd,4096,0)
+            if not raw or len(raw)==4096:raise RuntimeError('incomplete fresh stat')
+            return int(raw.rsplit(b')',1)[1].split()[19])
+        finally:os.close(fd)
+    def retire(key):
+        for fd in files.pop(key):
+            os.close(fd)
+            try:os.pread(fd,4096,0)
+            except OSError as exc:
+                if exc.errno!=9:raise
+                closed.append(dict(pid=key[0],tid=key[1],starttime=owners[key],fd=fd,errno=exc.errno,at_ns=time.monotonic_ns()))
+            else:raise RuntimeError('selected FD close failed')
+        owners.pop(key);threads.pop(key,None)
+    def register(pid,tid,thread=None):
+        key=(pid,tid)
+        if key in files:
+            raw=os.pread(files[key][1],4096,0)
+            if not raw or len(raw)==4096 or int(raw.rsplit(b')',1)[1].split()[19])!=owners[key]:raise RuntimeError('selected held identity changed')
+            return
+        before=start(pid,tid);opened=[]
+        try:
+            for name in ('schedstat','stat'):opened.append(os.open(f'/proc/{pid}/task/{tid}/{name}',os.O_RDONLY))
+            if start(pid,tid)!=before:raise RuntimeError('selected task changed during registration')
+        except BaseException:
+            for fd in opened:os.close(fd)
+            raise
+        files[key]=opened;owners[key]=before
+        if thread is not None:threads[key]=thread
+    @o.CPU.measure('selected_track')
+    def track(daemon,server):
+        with lock:
+            original['track'](daemon,server)
+            for label,pid in [('daemon',daemon),('server',server)]:
+                stat=Path(f'/proc/{pid}/stat').read_text();fields=stat.rsplit(')',1)[1].split()
+                if int(fields[1])!=os.getpid():raise RuntimeError('selected target is not a fixture child')
+                targets[label]=dict(pid=pid,starttime=start(pid,pid),stat=stat,pidns=os.readlink(f'/proc/{pid}/ns/pid'),netns=os.readlink(f'/proc/{pid}/ns/net'))
+    def recorded_observe(kind,cid=None,_receipt_state=None,**kwargs):
+        with lock:
+            if kind=='open'or kind.startswith('client'):
+                thread=threading.current_thread();register(os.getpid(),thread.native_id,thread)
+            result=original['observe'](kind,cid,**kwargs)
+            _receipt_state.update(called=True,result=result)
+            if kind in ('begin','end','timeout','close'):
+                with o.LOCK:
+                    row=o.ROWS.get(result)
+                    if row:
+                        tcp=row.get('timeout_tcp')if kind=='timeout'else row.get('final_tcp')if kind=='close'else row.get('begin_tcp')
+                        receipt={k:copy.deepcopy(row.get(k))for k in ('cid','tid','stream','op','action','pending','local','peer','begin_ns','request_bytes','written_total','write_frontier','write_attribution')}
+                        receipt['task_identity']=dict(pid=os.getpid(),tid=row['tid'],starttime=owners.get((os.getpid(),row['tid'])),fds=list(files.get((os.getpid(),row['tid']),[])))
+                        receipt.update(event=kind,at_ns=time.monotonic_ns(),tcp=copy.deepcopy(tcp),eligible=bool(kind!='close' and not row.get('closed')and row.get('action')=='write' and row.get('write_frontier',{}).get('op')==row['op']and row.get('write_frontier',{}).get('complete')and tcp and valid(tcp)))
+                        if kind=='begin':
+                            attempted[result]=receipt
+                            if receipt['eligible']:active[result]=copy.deepcopy(receipt)
+                        if kind in ('timeout','close'):events.append(receipt)
+            return result
+    @o.CPU.measure('selected_observe')
+    def observe(kind,cid=None,**kwargs):
+        state={}
+        try:return recorded_observe(kind,cid,_receipt_state=state,**kwargs)
+        except Exception as exc:
+            o.error('selected callback '+type(exc).__name__)
+            return state['result']if state.get('called')else original['observe'](kind,cid,**kwargs)
+    def sched(pid,tid):
+        with lock:
+            key=(int(pid),int(tid))
+            if key not in files:return None
+            if key in threads and not threads[key].is_alive():return None
+            try:
+                value=[int(x)for x in os.pread(files[key][0],4096,0).split()]
+                return value if len(value)==3 and min(value)>=0 else None
+            except (OSError,ValueError):return None
+    @o.CPU.measure('selected_sample')
+    def sample():
+        with lock:
+            began=time.monotonic_ns();desired=set()
+            for label,pid in o.PROCESSES.items():
+                if pid!=targets[label]['pid']:raise RuntimeError('selected target changed')
+                if Path(f'/proc/{pid}').exists()and start(pid,pid)!=targets[label]['starttime']:raise RuntimeError('selected process identity reused')
+                tids=[int(t.name)for t in Path(f'/proc/{pid}/task').glob('[0-9]*')]
+                if len(tids)>64:raise RuntimeError('selected task bound')
+                for tid in tids:
+                    register(pid,tid);desired.add((pid,tid))
+            for key in list(files):
+                if key[0]!=os.getpid()and key not in desired:retire(key)
+            row=original['sample']();fresh_begin=time.monotonic_ns();identities=[]
+            observations=[(os.getpid(),r['tid'],r)for r in row['rows']]+[(o.PROCESSES[r['role']],r['tid'],r)for r in row.get('tasks',[])]
+            for pid,tid,item in observations:
+                key=(pid,int(tid));good=False;value=None
+                try:value=start(*key);good=key in owners and value==owners[key]and item.get('schedstat')is not None
+                except (OSError,ValueError):pass
+                item['selected_identity_complete']=good
+                if not good:
+                    if 'stable'in item:item['stable']=False
+                    item['schedstat']=None
+                    if 'write_attribution'in item:
+                        item['unadmitted_write_attribution']=item['write_attribution']
+                        item['write_attribution']=dict(kind='insufficient-data',accepted_exact=None)
+                identities.append(dict(pid=pid,tid=tid,registered=owners.get(key),fresh=value,complete=good,fd=files.get(key)))
+            proof.append(dict(at_ns=began,sample_at_ns=row['at_ns'],sample_end_ns=row['finished_ns'],fresh_started_ns=fresh_begin,fresh_finished_ns=time.monotonic_ns(),identities=identities))
+            return row
+    def finish_selected():
+        original['finish']()
+        with lock:
+            for key in list(files):retire(key)
+            value=dict(variant=manifest,loaded=loaded,role=o.ROLE,process_id=os.getpid(),targets=targets,latest_attempted=attempted,last_active=active,events=events,proof=proof,closed=closed,
+                limitation='last_active is separate historical evidence, never substituted for latest_attempted; incomplete identities remain unadmitted')
+            text=json.dumps(value)
+            if len(text.encode())>16*1024**2:raise RuntimeError('selected receipt cap')
+            (o.OUT/(o.ROLE+'-selected.json')).write_text(text)
+    @o.CPU.measure('selected_finish')
+    def finish():
+        try:finish_selected()
+        except Exception as exc:
+            o.error('selected finish '+type(exc).__name__)
+            for key in list(files):
+                try:retire(key)
+                except Exception as close_error:o.error('selected close '+type(close_error).__name__)
+            o.metadata()
+    o.observe=observe;o.sched=sched;o.sample=sample;o.track=track;o.finish=finish

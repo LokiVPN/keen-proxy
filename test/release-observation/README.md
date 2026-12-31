@@ -622,3 +622,37 @@ resource savings are never summed. Phase counters are disabled. Working
 observer/application, original I/O, cadence, caps and standard criteria are
 unchanged. Empty resource TCP and controlled membership do not certify
 AWG, numeric ID reuse or a read/exit race. No application workload runs.
+
+### Prepared selected-adapter integration before AWG
+
+`prepare_fixture(..., selected=True)` stages a byte-identical base observer
+under `observer_base.py` and a separate selected `ci_observer` adapter.
+Default fixture preparation and the working observer remain unchanged.
+The selected wrapper verifies a prepared-file manifest and retains loaded
+base/adapter hashes. It installs own-thread-object caches, held sched/stat
+FDs for actual registered daemon/server child PIDs, and fresh per-sample
+path open/pread/close validation after capture. Missing/changed identity
+is unadmitted, never substituted with old data. All adapter setup, callback,
+sampling, cleanup and serialization work belongs to observer CPU scopes
+and the existing external terminal/controller accounting.
+
+`selected_contract.py` exercises the existing drain, pause-nohook, pause
+and trickle 32-stream cases through that prepared path. Only the worker's
+observer import changes; sendall/recv calls, prefix/current byte ledger,
+timeouts and original status remain unchanged. The original fixtures are
+AST-checked by normal prepare_fixture and no original AWG scenario runs.
+Normal completion, pending-write observations and the original artificial
+timeout-before-close retain both namespace socket sides/cookies/queues.
+Echo receipts keep latest_attempted and last_active separately with operation,
+byte frontier, task/FD identity and timestamps. A previous active write
+never replaces a later attempt, and closed events are never eligible.
+
+Derived classifier negative controls explicitly label modified timestamps/
+states; they are not claimed as raw network events. They reject unstable,
+closed, cookie-changed and different-operation inputs, with a non-vacuous
+positive control and an old-queue-only example. Raw backpressure chronology
+and ACK/queue assertions remain the original checks. All descriptor close
+receipts, prepared hashes, statuses and per-case full external CPU remain.
+Any incomplete selected identity causes this contract to fail. The 5%
+result is retained separately; short synthetic controls can exceed it and
+are never AWG acceptance. No gate or denominator is relaxed.

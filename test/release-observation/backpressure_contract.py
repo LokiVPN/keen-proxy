@@ -115,9 +115,9 @@ def check(bank,case,accounting):
         accounting=accounting,not_awg_acceptance=True)
 
 
-def run(directory):
+def run(directory, prepared=None):
     admission();directory=directory.resolve();directory.mkdir(parents=True)
-    here=Path(__file__).resolve().parent;image='keenproxy-backpressure-'+os.environ['GITHUB_RUN_ID']
+    here=Path(prepared) if prepared is not None else Path(__file__).resolve().parent;image='keenproxy-backpressure-'+os.environ['GITHUB_RUN_ID']
     with (directory/'image-build.log').open('w')as log:
         subprocess.run(['docker','build','-t',image,'-f','test/memory/Dockerfile','test/memory'],
                        stdout=log,stderr=subprocess.STDOUT,check=True)
