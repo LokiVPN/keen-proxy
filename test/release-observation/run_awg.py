@@ -12,6 +12,7 @@ import sys
 import signal
 from terminal_cpu import reconcile, usage_ns
 from observation_quality import observation_quality,load_selected
+from native_timeout_link import gather_bank, gather_native, read_gathered
 
 from common import SOURCE, DAEMON, SERVER, admission, require, save, snapshot_source
 
@@ -34,6 +35,12 @@ class StripObserver(ast.NodeTransformer):
 
     def visit_Assign(self, node):
         return None if self.observer_call(node.value) else self.generic_visit(node)
+
+    def visit_Dict(self, node):
+        kept = [(k,v) for k,v in zip(node.keys,node.values)
+                if not (isinstance(k,ast.Constant) and k.value == "selected_ref" and self.observer_call(v))]
+        node.keys = [k for k,v in kept]; node.values = [v for k,v in kept]
+        return self.generic_visit(node)
 
 
 def observed_fixture(source, name):
@@ -241,24 +248,15 @@ def summarize(output, evidence, status, elapsed, supervision=None, collector="or
     result = json.loads((run/'results/stress/stress.json').read_text())
     save(evidence/'original-verdict.json', {k: v for k, v in result.items()
          if k not in ['retained_artifacts', 'diagnostic_error', 'failure_log_error']})
-    for name in ['stress.json', 'server-active.json']:
-        value = json.loads((run/'results/stress/stress.artifacts'/name).read_text())
-        save(evidence/('client-final.json' if name == 'stress.json' else name), value)
+    value = json.loads((run/'results/stress/stress.artifacts/stress.json').read_text())
+    save(evidence/'client-final.json', value)
+    gather_native(run/'results/stress/stress.artifacts/server-active.json', evidence)
     state = json.loads((run/'results/stress/stress.state.json').read_text())
     save(evidence/'container-result.json', {k: state.get(k) for k in ['Status', 'ExitCode', 'OOMKilled', 'Error']})
     bank = run/'results/stress/observer'
-    for path in bank.glob('*.json'):
-        require(path.stat().st_size <= 2*1024**2, 'checkpoint over cap')
-        # A sampler checkpoint must never replace the original client publication.
-        name = path.name if path.name.endswith('-summary.json') else 'checkpoint-'+path.name
-        shutil.copyfile(path, evidence/name)
-    summaries = {}
-    for role in ['echo', 'client', 'resources']:
-        for suffix in ['.jsonl', '-summary.json']:
-            path = bank/(role+suffix)
-            require(path.is_file() and path.stat().st_size <= 16*1024**2, 'observer evidence unavailable or over cap')
-            shutil.copyfile(path, evidence/path.name)
-        summaries[role] = json.loads((bank/(role+'-summary.json')).read_text())
+    summaries = gather_bank(bank, evidence)
+    if collector == "selected":
+        save(evidence/"native-timeout-links.json", read_gathered(evidence))
     frames = [json.loads(row) for row in (bank/'resources.jsonl').read_text().splitlines()]
     require(len(frames) >= 2, 'resource observation span unavailable')
     duration = (frames[-1]['finished_ns']-frames[0]['at_ns'])/1e9
@@ -306,11 +304,22 @@ def prepare_fixture(fixture, selected=False):
 
     if selected:
         import hashlib
+        scenario = fixture/'scenario.py'
+        text = scenario.read_text()
+        text = replace_once(text, '                timed_out(self.client_address, operation)\n',
+            '                _observer.native_timeout_bind(_cid, self.client_address, operation)\n                timed_out(self.client_address, operation)\n')
+        text = replace_once(text, '"operation": operation})',
+            '"operation": operation, "selected_ref": _observer.native_timeout_reference(peer, operation)})')
+        original = subprocess.check_output(['git','show',SOURCE+':test/memory/scenario.py'],text=True)
+        require(ast.dump(StripObserver().visit(ast.parse(text))) == ast.dump(ast.parse(original)),
+                'native link changed original fixture logic')
+        scenario.write_text(text)
+        shutil.copyfile(Path(__file__).with_name('native_timeout_link.py'),fixture/'native_timeout_link.py')
         shutil.copyfile(Path(__file__).with_name('selected_adapter.py'),fixture/'selected_adapter.py')
         shutil.copyfile(Path(__file__).with_name('active_binding.py'),fixture/'active_binding.py')
         wrapper="import time\n_began=time.thread_time_ns()\nimport observer_base as _base\nfrom selected_adapter import install\ninstall(_base)\nimport sys\nsys.modules[__name__]=_base\n_base.CPU.add_setup(_began)\n"
         (fixture/'ci_observer.py').write_text(wrapper)
-        names=['active_binding.py','observer_base.py','selected_adapter.py','ci_observer.py','observer_cpu.py','namespace_collector.py','terminal_cpu.py','write_frontier.py']
+        names=['scenario.py','stress.py','native_timeout_link.py','active_binding.py','observer_base.py','selected_adapter.py','ci_observer.py','observer_cpu.py','namespace_collector.py','terminal_cpu.py','write_frontier.py']
         save(fixture/'selected-manifest.json',dict(variant='selected-own-fresh-resource-v1',sha=subprocess.check_output(['git','rev-parse','HEAD'],text=True).strip(),files={n:hashlib.sha256((fixture/n).read_bytes()).hexdigest()for n in names}))
 
 

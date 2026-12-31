@@ -13,7 +13,7 @@ concurrency:
 
 jobs:
   validate:
-    name: Live direct journal A B B A (own multiwrite, no AWG)
+    name: Native timeout reference (derived fixture, no traffic)
     permissions:
       contents: read
       actions: read
@@ -21,7 +21,7 @@ jobs:
       github.repository_id == '1467580052' &&
       github.ref == 'refs/heads/chore/awg-amd64-observation' &&
       github.event_name == 'push' && github.event.deleted == false &&
-      github.event.before == '3a391dba2df7075091bdc8ee4df5ae1247ad29f9' &&
+      github.event.before == '2d367b72b7973b9bbe5b3d6365eba1c24b1dd69f' &&
       github.event.created == false && github.event.forced == false && github.run_attempt == 1
     runs-on: ubuntu-24.04
     timeout-minutes: 10
@@ -38,24 +38,25 @@ jobs:
           python3 -B -m unittest discover -s test/release-observation -p 'test_direct_journal.py' -v
           python3 -B -m unittest discover -s test/release-observation -p 'test_active_binding.py' -v
           python3 -B -m unittest discover -s test/release-observation -p 'test_timeout_binding.py' -v
+          python3 -B -m unittest discover -s test/release-observation -p 'test_native_timeout_link.py' -v
           python3 -B -m unittest discover -s test/release-observation -p 'test_selected_identity.py' -v
           python3 -B -m unittest discover -s test/release-observation -p 'test_observation_quality.py' -v
           python3 -B -m py_compile test/release-observation/*.py
           python3 -B -m py_compile test/openwrt/crash.py test/openwrt/qemu.py
           make check-language
-      - name: Verify complete live A B B A producer and all independent refusals
+      - name: Verify native timeout publication through gather with scenario sockets forbidden
         env:
           GITHUB_TOKEN: ${{ github.token }}
           KEENPROXY_NO_LOAD: "1"
         run: |
           mkdir -p "$RUNNER_TEMP/phase-audit"
           /usr/bin/time -v -o "$RUNNER_TEMP/phase-audit/launcher-time.txt" \
-            python3 -B test/release-observation/live_journal_probe.py "$RUNNER_TEMP/phase-audit/direct-journal-live"
-      - name: Preserve complete live streams, original regressions and external CPU receipts
+            python3 -B test/release-observation/native_timeout_probe.py "$RUNNER_TEMP/phase-audit/native-timeout-link"
+      - name: Preserve derived link controls, gathered targets and external CPU receipts
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: direct-journal-live-${{ github.run_id }}-${{ github.run_attempt }}
+          name: native-timeout-link-${{ github.run_id }}-${{ github.run_attempt }}
           retention-days: 14
           if-no-files-found: error
           path: ${{ runner.temp }}/phase-audit/

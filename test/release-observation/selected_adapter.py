@@ -7,6 +7,7 @@ from pathlib import Path
 import threading
 import time
 from write_frontier import valid
+from native_timeout_link import NativeTimeoutLink, save_selected
 
 
 def task_start(pid,tid,receipt=None):
@@ -50,6 +51,16 @@ def install(o,producer=None):
     timeout_binding=os.environ.get('KEENPROXY_TIMEOUT_BINDING')=='1'
     if timeout_binding and os.environ.get('KEENPROXY_EXACT_BINDING')!='1':raise RuntimeError('timeout binding requires exact binding')
     files={};threads={};owners={};proof=producer.sequence("proof")if producer else [];closed=producer.sequence("closed")if producer else [];attempted={};active={};events=producer.sequence("events")if producer else [];targets={};lock=threading.RLock()
+    links=NativeTimeoutLink(events,attempted)
+    o.NATIVE_TIMEOUT_LINK=links
+    @o.CPU.measure('selected_native_timeout_bind')
+    def native_bind(cid,peer,operation):
+        try:links.bind(cid,peer,operation)
+        except Exception as exc:o.error('native timeout reference '+str(exc))
+    @o.CPU.measure('selected_native_timeout_reference')
+    def native_reference(peer,operation):
+        return links.reference(peer,operation)
+    o.native_timeout_bind=native_bind;o.native_timeout_reference=native_reference
     original={k:getattr(o,k)for k in ('observe','sample','sched','track','finish')}
     def emit(event,value):
         if producer:
@@ -141,6 +152,7 @@ def install(o,producer=None):
                         receipt['task_identity']=dict(pid=os.getpid(),tid=row['tid'],starttime=owners.get((os.getpid(),row['tid'])),fds=list(files.get((os.getpid(),row['tid']),[])))
                         if producer:receipt['task_identity']['producer_registration_id']=registrations.get((os.getpid(),row['tid']),{}).get('producer_registration_id')
                         receipt.update(event=kind,at_ns=time.monotonic_ns(),tcp=copy.deepcopy(tcp),eligible=bool(kind!='close' and not row.get('closed')and row.get('action')=='write' and row.get('write_frontier',{}).get('op')==row['op']and row.get('write_frontier',{}).get('complete')and tcp and valid(tcp)))
+                        if kind=='timeout':receipt['timeout_ns']=row.get('timeout_ns')
                         if timeout_binding:
                             receipt['timeout_ns']=row.get('timeout_ns')
                             receipt['last_completed_write']=copy.deepcopy(row.get('last_completed_write'))
@@ -247,9 +259,7 @@ def install(o,producer=None):
             if timeout_binding:value.update(timeout_binding_required=True,bound_callbacks=bound_callbacks)
             if producer:producer.finish(value)
             else:
-                text=json.dumps(value)
-                if len(text.encode())>16*1024**2:raise RuntimeError('selected receipt cap')
-                (o.OUT/(o.ROLE+'-selected.json')).write_text(text)
+                save_selected(o.OUT/(o.ROLE+'-selected.json'),value)
     @o.CPU.measure('selected_finish')
     def finish():
         try:finish_selected()
