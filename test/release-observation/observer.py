@@ -21,6 +21,7 @@ import sys
 from observer_cpu import Accounting
 from namespace_collector import Collector
 from terminal_cpu import terminal_boundary
+from write_frontier import begin_write, classify
 
 CPU = Accounting()
 
@@ -68,6 +69,13 @@ def tcp_info(sock):
         number = array.array('i', [0])
         fcntl.ioctl(sock.fileno(), code, number, True)
         result[name] = number[0]
+    # Queue ioctls are not atomic with ACK processing. Preserve both bounds;
+    # never promote their sum to an exact payload frontier during a race.
+    after = sock.getsockopt(socket.IPPROTO_TCP, socket.TCP_INFO, 256)
+    if len(after) < 128:
+        raise RuntimeError('required trailing ACK counter unavailable')
+    result.update(ack_upper=struct.unpack_from('=Q', after, 120)[0], state_after=after[0],
+                  cookie=struct.unpack('=Q', sock.getsockopt(socket.SOL_SOCKET, 57, 8))[0])
     result.update(sndbuf=sock.getsockopt(socket.SOL_SOCKET, socket.SO_SNDBUF),
                   rcvbuf=sock.getsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF),
                   snapshot_begin_ns=began, snapshot_end_ns=time.monotonic_ns())
@@ -123,6 +131,12 @@ def observe(kind, cid=None, sock=None, action=None, data=None, state=None, count
                            request_bytes=len(data) if data is not None else None)
                 if action == 'write':
                     row['begin_tcp'] = tcp_info(row['socket'])
+                    row['write_frontier'] = begin_write(row['begin_tcp'], row['written_total'],
+                        row.get('write_origin'), cid, row['op'], row['local'], row['peer'],
+                        row['request_bytes'], row.get('write_ledger_complete', True))
+                    if 'write_anchor' not in row:
+                        row['write_anchor'] = dict(frontier=row['write_frontier'], tcp=row['begin_tcp'])
+                    row['write_origin'] = row['write_frontier']['origin']
             elif kind == 'end':
                 row.update(pending=False, end_ns=now)
                 if action == 'read':
@@ -132,6 +146,8 @@ def observe(kind, cid=None, sock=None, action=None, data=None, state=None, count
                     row['read_total'] += len(data)
                     row.update(last_read_bytes=len(data), partial_reads=row.get('partial_reads', 0)+int(len(data) < 65536))
                 elif action == 'write':
+                    row['last_completed_write'] = dict(op=row['op'], begin_ns=row['begin_ns'],
+                        end_ns=now, payload_start=row['written_total'], bytes=len(data))
                     row['written_total'] += len(data)
             elif kind == 'timeout':
                 row.update(timeout_ns=now, timeout_action=action)
@@ -140,7 +156,12 @@ def observe(kind, cid=None, sock=None, action=None, data=None, state=None, count
                     FIRST_FAILURE = {'at_ns': now, 'type': 'echo-timeout', 'action': action,
                                      'cid': cid, 'stream': row['stream'], 'tcp': row['timeout_tcp']}
                 if action == 'write':
-                    row['partial_write_accepted'] = accepted_write(row['begin_tcp'], row['timeout_tcp'])
+                    row['write_attribution'] = write_attribution(row, row['timeout_tcp'], True)
+                    row['partial_write_accepted'] = row['write_attribution']['accepted_exact']
+                    row['write_ledger_complete'] = False
+                    if FIRST_FAILURE.get('cid') == cid:
+                        FIRST_FAILURE.update(op=row['op'], write_frontier=row['write_frontier'],
+                                             write_attribution=row['write_attribution'])
             elif kind == 'close':
                 row['final_tcp'] = tcp_info(row['socket'])
                 row.update(closed=True, close_ns=now)
@@ -172,6 +193,12 @@ def accepted_write(before, after):
     concurrently by the peer. The unchanged sendall has no partial return.
     """
     return after['bytes_acked'] + after['send_q'] - before['bytes_acked'] - before['send_q']
+
+
+def write_attribution(row, tcp, stable):
+    """Keep attribution tied to the saved cookie/tuple/operation, never just a cid."""
+    return classify(row.get('write_frontier', {}), tcp, row['cid'], row['op'],
+                    row['local'], row['peer'], stable)
 
 
 @CPU.measure('capture')
@@ -228,6 +255,9 @@ def sample():
         rows = [dict(row) for row in ROWS.values() if not row['closed']]
     for row in rows:
         sock = row.pop('socket')
+        # The immutable origin proof survives in the summary; repeating it
+        # every sample would spend the bounded trace on unchanged setup data.
+        row.pop('write_anchor', None)
         try:
             row['tcp'] = tcp_info(sock)
             row['tcp_at_ns'] = time.monotonic_ns()
@@ -236,6 +266,8 @@ def sample():
                 current = ROWS[row['cid']]
                 keys = ['op', 'pending', 'observed_ns', 'closed']
                 row['stable'] = all(current.get(key) == row.get(key) for key in keys)
+            if row.get('action') == 'write' and row.get('pending'):
+                row['write_attribution'] = write_attribution(row, row['tcp'], row['stable'])
         except (OSError, ValueError):
             row['closed_during_sample'] = True
         except RuntimeError:

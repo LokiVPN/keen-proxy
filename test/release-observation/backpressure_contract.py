@@ -25,18 +25,41 @@ def check(bank,case,accounting):
     summary=json.loads((bank/'echo-summary.json').read_text())
     if sorted(r['stream']for r in summary['connections'])!=list(range(32)):
         raise RuntimeError('ambiguous stream identity')
+    if any(not r.get('write_frontier',{}).get('complete') for r in summary['connections']):
+        raise RuntimeError('missing socket-bound application byte frontier')
+    row=next(r for r in summary['connections']if r['cid']==target['cid'])
+    frontier=row['write_frontier']
+    if frontier['prior_completed_bytes']!=8192 or frontier['requested']!=57344 or frontier['op']!=3:
+        raise RuntimeError('target did not preserve the completed prefix and current request ledger')
+    anchor=row['write_anchor']
+    initial=anchor['tcp']
+    if (anchor['frontier']['op']!=2 or anchor['frontier']['prior_completed_bytes']!=0 or
+            initial['cookie']!=frontier['cookie'] or initial['bytes_acked']!=initial['ack_upper'] or
+            initial['bytes_acked']+initial['send_q']!=frontier['origin']):
+        raise RuntimeError('initial byte-counter origin has no independent raw anchor')
     if case=='drain':
         if summary['first_failure']is not None or any(r['bytes']!=65536 for r in client['results']):
             raise RuntimeError('draining control failed')
         if (bank/'echo-first-timeout.json').exists():raise RuntimeError('control unexpectedly captured timeout')
         return dict(verdict=verdict,mode='completed-write control',accounting=accounting)
-    row=next(r for r in summary['connections']if r['cid']==target['cid'])
     events={e['name']:e['at_ns']for e in target['events']}
-    if (target['outcome']!='timeout' or row['stream']!=0 or row['op']!=2 or
+    completed=row['last_completed_write']
+    if (completed['op']!=2 or completed['bytes']!=8192 or completed['payload_start']!=0 or
+            not completed['begin_ns']<completed['end_ns']<=row['begin_ns']):
+        raise RuntimeError('prior prefix was not completed before this operation')
+    if row['begin_tcp']['send_q']<=0:
+        raise RuntimeError('prior accepted bytes created no pending old queue for this control')
+    if (target['outcome']!='timeout' or row['stream']!=0 or row['op']!=3 or
             row['timeout_action']!='write' or row['timeout_ns']-row['begin_ns']<5_000_000_000):
         raise RuntimeError('not the identified original five-second write timeout')
-    if not 0<row['partial_write_accepted']<65536:
+    attribution=row['write_attribution']
+    accepted=attribution.get('accepted_bounds',[])
+    if (len(accepted)!=2 or not 0<accepted[0]<=accepted[1]<57344 or
+            not accepted[0]<=client['results'][0]['bytes']-8192<=accepted[1]):
         raise RuntimeError('partial write evidence is missing or substituted with requested bytes')
+    expected_kinds=('current-write-acked',) if case=='trickle' else ('no-progress','old-queue-only')
+    if attribution['kind'] not in expected_kinds:
+        raise RuntimeError('current payload ACK attribution hypothesis falsified or incomplete')
     frames=[json.loads(l)for l in(bank/'echo.jsonl').read_text().splitlines()]
     exact=[];excluded=0
     for frame in frames:
@@ -44,7 +67,7 @@ def check(bank,case,accounting):
             if sample['cid']!=target['cid']:continue
             tcp=sample.get('tcp',{})
             if (sample.get('stable')is True and not sample.get('closed_during_sample') and
-                    sample.get('op')==2 and sample.get('action')=='write' and sample.get('pending') and
+                    sample.get('op')==3 and sample.get('action')=='write' and sample.get('pending') and
                     row['begin_ns']<=tcp.get('snapshot_begin_ns',0)<=tcp.get('snapshot_end_ns',0)<=row['timeout_ns']):
                 exact.append(sample)
             else:excluded+=1
@@ -70,10 +93,16 @@ def check(bank,case,accounting):
             if label not in('daemon','server')or not value['finished_ns']<row['close_ns']:
                 raise RuntimeError('namespace dump completed after socket close')
             rows=[decode_record(r)for r in value['sockets']]
+            ready=json.loads((evidence/'client-ready.json').read_text())['tuples'][0]
             for local,peer in ((row['local'],row['peer']),(row['peer'],row['local'])):
                 matches=[r for r in rows if r['local']==local and r['peer']==peer and r['state']==1]
                 if len(matches)!=1 or not matches[0]['tcp']or not matches[0]['skmem']:
                     raise RuntimeError('missing/ambiguous pre-close endpoint or kernel fields')
+                match=matches[0]
+                cookie=match['cookie'][0]+(match['cookie'][1]<<32)
+                expected_cookie=frontier['cookie'] if local==row['local'] else ready['cookie']
+                if cookie!=expected_cookie or ready['local']!=row['peer'] or ready['peer']!=row['local']:
+                    raise RuntimeError('pre-close socket cookie/peer application identity changed')
             if not value['finished_ns']<=events['capture-returned']<events['close-begin']<events['closed']:
                 raise RuntimeError('error/capture/close ordering was lost')
     children=json.loads((bank/'echo-terminal.json').read_text())['observer_receipt']['children']
@@ -81,6 +110,8 @@ def check(bank,case,accounting):
         raise RuntimeError('missing or extra failure-path owned PIDs')
     return dict(verdict=verdict,target=row,exact_same_operation_samples=exact,
         excluded_state_time_or_stability=excluded,late_ack_delta=max(ack)-min(ack),preclose=trace,
+        timeout_attribution=attribution,verified_current_prefix=client['results'][0]['bytes']-8192,
+        hook_delay_ns=events['close-begin']-events['write-timeout'],
         accounting=accounting,not_awg_acceptance=True)
 
 

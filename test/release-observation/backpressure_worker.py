@@ -30,6 +30,16 @@ def pattern(stream):
     return bytes((stream*17+i*31+9)&255 for i in range(SIZE))
 
 
+@_observer.CPU.measure('contract-identities')
+def identities(sockets):
+    """Charge endpoint/cookie collection to observation, including setup."""
+    return [dict(stream=i,local=s.getsockname(),peer=s.getpeername(),
+        cookie=int.from_bytes(s.getsockopt(socket.SOL_SOCKET,57,8),sys.byteorder),
+        sndbuf=s.getsockopt(socket.SOL_SOCKET,socket.SO_SNDBUF),
+        rcvbuf=s.getsockopt(socket.SOL_SOCKET,socket.SO_RCVBUF),
+        mss=s.getsockopt(socket.IPPROTO_TCP,socket.TCP_MAXSEG))for i,s in enumerate(sockets)]
+
+
 def echo(case):
     _observer.start('echo');results=[];lock=threading.Lock()
     def handle(sock,index):
@@ -48,10 +58,18 @@ def echo(case):
             data=bytes(data)
             _observer.observe('end',cid,action='read',data=data)
             if data!=pattern(index):raise RuntimeError('request identity mismatch')
+            if index==0:
+                # One completed prefix deliberately creates prior accepted
+                # bytes on the SAME socket. No extra payload is transmitted.
+                _observer.observe('begin',cid,action='write',data=data[:8192])
+                sock.sendall(data[:8192])
+                _observer.observe('end',cid,action='write',data=data[:8192])
+                data=data[8192:]
             _observer.observe('begin',cid,action='write',data=data)
             event('write-begin')
             if index==0:
-                save('write-begin.json',dict(cid=cid,stream=index,op=2,local=sock.getsockname(),
+                save('write-begin.json',dict(cid=cid,stream=index,op=3,prior_completed_bytes=8192,
+                     request_bytes=len(data),local=sock.getsockname(),
                      peer=sock.getpeername(),at_ns=events[-1]['at_ns']))
             try:
                 sock.sendall(data)
@@ -69,7 +87,8 @@ def echo(case):
         finally:
             _observer.observe('close',cid)
             event('close-begin');sock.close();event('closed')
-            with lock:results.append(dict(stream=index,cid=cid,op=2,outcome=outcome,events=events))
+            with lock:results.append(dict(stream=index,cid=cid,op=3 if index==0 else 2,
+                                         outcome=outcome,events=events))
     with socket.socket()as listener:
         listener.setsockopt(socket.SOL_SOCKET,socket.SO_SNDBUF,4096)
         listener.setsockopt(socket.IPPROTO_TCP,socket.TCP_MAXSEG,1024)
@@ -94,9 +113,7 @@ def client(case):
         sock=socket.socket();sock.setsockopt(socket.SOL_SOCKET,socket.SO_RCVBUF,4096)
         sock.setsockopt(socket.IPPROTO_TCP,socket.TCP_MAXSEG,1024)
         sock.settimeout(10);sock.connect(tuple(address));sock.sendall(pattern(stream));sockets.append(sock)
-    save('client-ready.json',dict(pid=os.getpid(),tuples=[dict(stream=i,local=s.getsockname(),peer=s.getpeername(),
-        sndbuf=s.getsockopt(socket.SOL_SOCKET,socket.SO_SNDBUF),rcvbuf=s.getsockopt(socket.SOL_SOCKET,socket.SO_RCVBUF),
-        mss=s.getsockopt(socket.IPPROTO_TCP,socket.TCP_MAXSEG))for i,s in enumerate(sockets)]))
+    save('client-ready.json',dict(pid=os.getpid(),tuples=identities(sockets)))
     def receive(stream,sock):
         data=bytearray();error=None
         state=dict(index=stream,verified=0,last=time.monotonic())

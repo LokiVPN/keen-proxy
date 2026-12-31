@@ -232,8 +232,10 @@ The loaded run 52879445299 passed transmission and recorded full-exit CPU
 4.55716%, but never exercised its first-timeout branch. The next isolated
 contract runs four synthetic cases: draining, paused reader without the
 pre-close hook, the same pause with the hook, and bounded slow reads. Each
-uses 32 loopback sockets and one 65536-byte echo write per socket; only stream
-zero is delayed. Small explicit TCP buffers/MSS are identical across controls
+uses 32 loopback sockets and 65536 echoed bytes per socket; only stream
+zero is delayed. Its echo is split into a completed 8192-byte prefix and a
+57344-byte sendall, so existing queued bytes must be distinguished from the
+current write without adding payload. Small explicit TCP buffers/MSS are identical across controls
 and are synthetic stimuli, not changes to the original AWG fixture.
 
 The unchanged five-second write deadline must fail under a six-second read
@@ -251,3 +253,26 @@ controller receipts retained. Synthetic expected-failure contract success is
 not AWG acceptance or historical cause reproduction. CPU fractions are shown
 against the unchanged 5% formula without changing the real AWG gate; the
 synthetic fixture has no Go daemon and does not certify 320MiB memory behavior.
+
+The successor frontier contract binds each write to cid/op, both tuples and
+SO_COOKIE. Two TCP_INFO ACK reads bracket the non-consuming queue ioctl;
+races stay intervals. The first exact frontier establishes a byte-counter
+origin. Subsequently the original completed-sendall byte ledger must lie
+inside the kernel bounds before a new operation is attributable. Unknown
+partial writes invalidate subsequent ledgers. Snapshot stability and an
+open matching cookie remain mandatory; no payload is stored.
+
+Attribution explicitly distinguishes no ACK progress, advancement confined
+to the previous accepted queue, ACKs beyond the current write frontier, and
+insufficient data. Partial acceptance is an interval unless both bounds
+agree; the client's verified unchanged pattern prefix independently checks
+that interval after collection. Pre-close raw records must retain both
+endpoint cookies, TCP/skmem and original event ordering. The timeout event
+precedes the hook; the extra delay to close is separately reported.
+
+This successor runs the four existing controls with an old-byte prefix and
+focused attribution regressions. Real AWG remains disabled until these new
+prerequisites are validated. The previous short drain's 22.899% is retained
+as a 5% overrun, not padded or admitted. Full process-lifetime accounting,
+trace caps and existing limits are unchanged. Synthetic contract success
+does not establish a historical cause or replace standard AWG acceptance.

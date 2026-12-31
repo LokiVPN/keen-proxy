@@ -18,7 +18,7 @@ jobs:
       github.repository_id == '1467580052' &&
       github.ref == 'refs/heads/chore/awg-amd64-observation' &&
       github.event_name == 'push' && github.event.deleted == false &&
-      github.event.before == 'a2b3ad3aaca28e9b9acd25d19f9aef29a0573561' &&
+      github.event.before == '22952f4e2d20a20e5e6be15b54865566ef8c8d86' &&
       github.event.created == false && github.event.forced == false && github.run_attempt == 1
     runs-on: ubuntu-24.04
     timeout-minutes: 10
@@ -34,7 +34,7 @@ jobs:
           python3 -B -m py_compile test/release-observation/*.py
           python3 -B -m py_compile test/openwrt/crash.py test/openwrt/qemu.py
           make check-language
-      - name: Verify controlled backpressure and the real pre-close timeout collector
+      - name: Verify socket byte frontiers and pre-close backpressure evidence
         run: python3 -B test/release-observation/backpressure_contract.py "$RUNNER_TEMP/backpressure-contract"
       - name: Preserve original failed-write verdicts, raw pre-close data and full CPU
         if: always()
