@@ -84,6 +84,8 @@ def resource_worker(root,cached,profile=False,stat_handles=False):
                     if value['value']!=before or value['error']is not None:raise RuntimeError('stat identity changed at registration')
                     stat_registered.append(dict(pid=pid,tid=tid,fd=stat_files[tid],starttime=before,opened_value=value))
             if starts[tid]!=before:raise RuntimeError('stale task identity')
+    def fresh_identities(expected):
+        return {tid:stat(pid,tid)for tid in expected}
     def sampled():
         nonlocal index,ready
         if index in CHANGES:
@@ -101,7 +103,7 @@ def resource_worker(root,cached,profile=False,stat_handles=False):
         if {x['tid']for x in tasks}!=expected or any(x['schedstat']is None for x in tasks):raise RuntimeError('missing task data')
         # This validation remains in both arms, and is charged rather than hidden.
         fresh_started_ns=time.monotonic_ns()
-        identities={tid:stat(pid,tid)for tid in expected}
+        identities=fresh_identities(expected)
         fresh_finished_ns=time.monotonic_ns()
         if cached and any(identities[tid]!=starts[tid]for tid in expected):raise RuntimeError('task changed during capture')
         if stat_handles and refreshed!=identities:raise RuntimeError('held stat differs from fresh path identity')
@@ -115,6 +117,8 @@ def resource_worker(root,cached,profile=False,stat_handles=False):
     if cached:observer.sched=cached_read
     if meter:
         refresh=meter.wrap('registration',refresh)
+        held_start=meter.wrap('stat_fd_raw',held_start)
+        fresh_identities=meter.fresh(fresh_identities)
         meter.install(observer,sys.modules[__name__])
     try:
         ready=receive(rr);owner=stat(pid,pid)

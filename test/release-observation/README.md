@@ -565,3 +565,26 @@ starts and fresh-path validation begins after that sample finishes, for
 every periodic and final checkpoint. Held and fresh starttimes must agree.
 New markers and all richer proof serialization stay in full measured CPU.
 The working observer, original I/O, frequency and 16 MiB limits are unchanged.
+
+### Held-stat resource parent profile
+
+`KEENPROXY_PROFILE_STATFD=1` selects held-stat resource workers in the
+cached arm of the existing resource-only profiler. Two reverse-order
+quartets compare baseline/candidate with meters off/on. No joint, own
+socket, AWG or application workload is repeated.
+
+Separate exclusive phases retain held stat-FD raw reads, sched dispatch
+and nested raw reads, refresh/registration, discovery, and the independent
+fresh path check AFTER each original sample. `fresh_path_stat` contains
+its actual path reads; `fresh_path_map` contains only mapping work after
+removing nested read/meter intervals. Other starttime reads (process and
+registration) remain distinct. Periodic, checkpoint and lifetime scopes
+retain serialization/write, metadata/CPU.snapshot, namespace parent,
+closure and residuals. No inclusive scope is summed with its children.
+
+Raw refresh/sample/fresh-read chronology, 11,784 periodic plus 33 final
+reads, all descriptor lifetimes, fields, cadence and caps are unchanged.
+The tiny fresh-check extraction is common to controls; wrappers and phase
+receipt serialization remain charged in full wait4. On/off differences
+measure perturbation and variability, not a deduction to declare a gain.
+Empty namespace and barrier membership do not prove loaded AWG behavior.
