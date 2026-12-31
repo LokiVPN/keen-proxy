@@ -63,8 +63,9 @@ class SafeRedirect(urllib.request.HTTPRedirectHandler):
 
 def download(directory):
     directory.mkdir()
+    repository=os.environ['GITHUB_REPOSITORY']
     request=urllib.request.Request(
-        f'https://api.github.com/repos/LokiVPN/keen-proxy/actions/artifacts/{ARTIFACT}/zip',
+        f'https://api.github.com/repos/{repository}/actions/artifacts/{ARTIFACT}/zip',
         headers={'Authorization':'Bearer '+os.environ['GITHUB_TOKEN'],
                  'Accept':'application/vnd.github+json','User-Agent':'isolated-sampler-contract'})
     with urllib.request.build_opener(SafeRedirect).open(request,timeout=60)as response:
