@@ -13,7 +13,7 @@ concurrency:
 
 jobs:
   validate:
-    name: Native timeout reference (derived fixture, no traffic)
+    name: Live native selected echo (32 own connections, no AWG)
     permissions:
       contents: read
       actions: read
@@ -21,7 +21,7 @@ jobs:
       github.repository_id == '1467580052' &&
       github.ref == 'refs/heads/chore/awg-amd64-observation' &&
       github.event_name == 'push' && github.event.deleted == false &&
-      github.event.before == '2d367b72b7973b9bbe5b3d6365eba1c24b1dd69f' &&
+      github.event.before == '6a801cc7da91480ea4e3ecee51ae6917852623ee' &&
       github.event.created == false && github.event.forced == false && github.run_attempt == 1
     runs-on: ubuntu-24.04
     timeout-minutes: 10
@@ -44,19 +44,19 @@ jobs:
           python3 -B -m py_compile test/release-observation/*.py
           python3 -B -m py_compile test/openwrt/crash.py test/openwrt/qemu.py
           make check-language
-      - name: Verify native timeout publication through gather with scenario sockets forbidden
+      - name: Verify one live native timeout, fresh owner and pre-error ACK
         env:
           GITHUB_TOKEN: ${{ github.token }}
           KEENPROXY_NO_LOAD: "1"
         run: |
           mkdir -p "$RUNNER_TEMP/phase-audit"
           /usr/bin/time -v -o "$RUNNER_TEMP/phase-audit/launcher-time.txt" \
-            python3 -B test/release-observation/native_timeout_probe.py "$RUNNER_TEMP/phase-audit/native-timeout-link"
-      - name: Preserve derived link controls, gathered targets and external CPU receipts
+            python3 -B test/release-observation/native_live_probe.py "$RUNNER_TEMP/phase-audit/native-live-selected"
+      - name: Preserve original live native events and complete exit receipts
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: native-timeout-link-${{ github.run_id }}-${{ github.run_attempt }}
+          name: native-live-selected-${{ github.run_id }}-${{ github.run_attempt }}
           retention-days: 14
           if-no-files-found: error
           path: ${{ runner.temp }}/phase-audit/
