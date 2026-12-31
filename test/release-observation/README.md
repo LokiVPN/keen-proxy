@@ -404,3 +404,19 @@ The old three-pair effect is not silently reused as a new measured saving.
 Same-process Thread ownership remains the scope; cross-process daemon
 threads and loaded AWG integration are not certified. No live cache or new
 AWG run is enabled.
+
+Run 52895886954 retained raw ownership/path brackets successfully. One
+evidence pair saved 0.097935 CPU-s including logging, distinct from the prior
+three-pair median 0.122814; neither reaches 0.408284. Same-process scaling
+alone is insufficient. The remaining resource-role task reads are foreign
+processes, which this Thread-based adapter explicitly does not support.
+
+A minimal isolated kernel contract next holds 32 schedstat descriptors from
+one owned child. It records live fresh-path brackets, half-thread exit while
+the process lives, then full process exit. Dead/closed results are NEVER
+admitted, even if the kernel returns bytes. This establishes raw lifetime
+behavior on the CI kernel before proposing a foreign-cache liveness guard
+or performance experiment. It neither forces PID reuse nor proves all
+kernels or real AWG applicability. Exact wait4 includes the parent worker
+and reaped child; GNU time outside overlaps. No prior profiling, encoder
+replay, AWG or LuCI workload repeats.

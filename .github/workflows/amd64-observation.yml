@@ -13,7 +13,7 @@ concurrency:
 
 jobs:
   validate:
-    name: Owned sched descriptor evidence pair (no AWG)
+    name: Owned foreign sched FD lifetime contract (no AWG)
     permissions:
       contents: read
       actions: read
@@ -21,7 +21,7 @@ jobs:
       github.repository_id == '1467580052' &&
       github.ref == 'refs/heads/chore/awg-amd64-observation' &&
       github.event_name == 'push' && github.event.deleted == false &&
-      github.event.before == 'ffdc34634c3ed06e4252424ece41023ba0bd9979' &&
+      github.event.before == 'be94a890602efa78c88a79cefcf2c3c6d8cbda24' &&
       github.event.created == false && github.event.forced == false && github.run_attempt == 1
     runs-on: ubuntu-24.04
     timeout-minutes: 10
@@ -37,18 +37,16 @@ jobs:
           python3 -B -m py_compile test/release-observation/*.py
           python3 -B -m py_compile test/openwrt/crash.py test/openwrt/qemu.py
           make check-language
-      - name: Retain raw owned sched identity and freshness proof
-        env:
-          KEENPROXY_SCHED_PROOF: '1'
+      - name: Check proc descriptor lifetime of owned foreign threads
         run: |
           mkdir -p "$RUNNER_TEMP/phase-audit"
           /usr/bin/time -v -o "$RUNNER_TEMP/phase-audit/launcher-time.txt" \
-            python3 -B test/release-observation/sampler_phases.py "$RUNNER_TEMP/phase-audit/experiment"
+            python3 -B test/release-observation/foreign_sched_lifetime.py "$RUNNER_TEMP/phase-audit/experiment"
       - name: Preserve owned synthetic counters and full process receipts
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: owned-sched-proof-${{ github.run_id }}-${{ github.run_attempt }}
+          name: foreign-sched-lifetime-${{ github.run_id }}-${{ github.run_attempt }}
           retention-days: 14
           if-no-files-found: error
           path: ${{ runner.temp }}/phase-audit/
