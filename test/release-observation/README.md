@@ -193,3 +193,15 @@ and marks collection incomplete. This stage tests those real APIs and the
 non-parent kernel boundary before enabling any AWG load. Actual PID-namespace
 mapping and proof of no workload after the real terminal hook still require
 integration evidence; the previous numerical AWG projection is not acceptance.
+
+The sibling supervisor contract passed: tracee and original-parent wait4 CPU
+and statuses agreed, and the entire supervisor/sudo life cost was counted.
+The next contract uses only labelled, network-disabled containers built from
+the existing memory fixture Dockerfile. It verifies host PID, guest PID 1,
+starttime and netns before attachment. Controlled exit 0/7, handled SIGTERM,
+STOP/CONT and SIGKILL are compared with and without supervision. The last
+fixture-operation event precedes the terminal receipt; the fixture rejects
+any pending atexit callback and leaves only observer serialization afterwards.
+SIGKILL must retain external status/usage and reject missing terminal data.
+All image logs, mapping/status/events and raw CPU receipts are preserved.
+No Go application is built or run; this is not an AWG transfer acceptance.
