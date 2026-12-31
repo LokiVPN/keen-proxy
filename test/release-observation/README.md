@@ -499,3 +499,31 @@ The candidate's discovery and identity validation are charged; raw retired
 FD probes and closure receipts survive. Membership is barrier-controlled,
 not a forced exit during pread or a numeric-ID reuse proof. No candidate
 is installed in the working observer; no AWG or application run occurs.
+
+### Resource parent phases and final checkpoint
+
+`resource_profile.py` runs two reverse-order quartets of baseline/cached
+resource workers with counters disabled/enabled. Each uses the original
+424-frame schedule, 11,784 periodic task reads and 33 final checkpoint
+reads, dynamic child barriers, real namespace capture and 16 MiB cap.
+No own socket workload, AWG or application is repeated in this profile.
+
+Thread CPU phases distinguish traversal (including lazy iterator consumption),
+starttime paths, registration/refresh, sched dispatch and nested raw reads,
+resource row work, encoding, write/flush, metadata, CPU.snapshot, namespace
+parent and descriptor/collector closing. Entire nested wrapper intervals,
+including their meters, are removed from parent exclusive intervals.
+Inclusive parent/child timings must not be summed. `periodic`, `checkpoint`
+and `lifetime` scopes remain separate; entry/resource-row exclusive work
+and full-process remainder are retained rather than attributed by guess.
+Checkpoint sched dispatch should contain exactly 33 reads; cached raw-read
+calls are nested below it and are not another 33 task observations.
+
+Both arms retain common validation. Registration only moves unchanged
+experimental statements into a callable for profiling. Disabled controls
+quantify meter and traversal-materialization effects in full process CPU;
+negative/noisy differences remain results. Final phase-receipt serialization
+occurs after restoring wrappers, inside external wait4, as unassigned tail.
+All worker, fixture, collector and controller receipts remain nested subsets;
+GNU time overlaps. Phase cost cannot be treated as achievable savings or
+added to prior experiments, and empty namespace TCP is not loaded AWG.

@@ -32,7 +32,7 @@ class Stop:
         return v
 
 
-def resource_worker(root,cached):
+def resource_worker(root,cached,profile=False):
     import observer
     root.mkdir(parents=True);observer.OUT=root/'data';observer.OUT.mkdir();observer.STOP=Stop()
     cr,cw=os.pipe();rr,rw=os.pipe();pid=os.fork()
@@ -44,11 +44,22 @@ def resource_worker(root,cached):
     os.close(cr);os.close(rw);handles={};starts={};reaped=False;finished=False;proof=[];retired=[];closures=[]
     ready=None;owner=None;index=0;original_sample=observer.sample;original_sched=observer.sched
     observer.PROCESSES['owned']=pid
+    from resource_profile import Meter
+    meter=Meter() if profile else None
     def cached_read(process,tid):
         tid=int(tid)
         if process!=pid or tid not in handles:return None
         result=read(handles[tid],True)
         return result['value']if result['admitted']else None
+    def refresh(expected):
+        for tid in set(handles)-expected:
+            retired.append(dict(tid=tid,starttime=starts[tid],raw=read(handles[tid],False)))
+            fd=handles.pop(tid);os.close(fd);closures.append(dict(tid=tid,fd=fd,after_close=read(fd,False)));starts.pop(tid)
+        for tid in expected:
+            before=stat(pid,tid)
+            if tid not in handles:
+                handles[tid]=os.open(f'/proc/{pid}/task/{tid}/schedstat',os.O_RDONLY);starts[tid]=before
+            if starts[tid]!=before:raise RuntimeError('stale task identity')
     def sampled():
         nonlocal index,ready
         if index in CHANGES:
@@ -58,15 +69,7 @@ def resource_worker(root,cached):
             if time.monotonic()>deadline:raise RuntimeError('incomplete owned task transition')
             time.sleep(.01)
         if stat(pid,pid)!=owner:raise RuntimeError('owned process identity changed')
-        if cached:
-            for tid in set(handles)-expected:
-                retired.append(dict(tid=tid,starttime=starts[tid],raw=read(handles[tid],False)))
-                fd=handles.pop(tid);os.close(fd);closures.append(dict(tid=tid,fd=fd,after_close=read(fd,False)));starts.pop(tid)
-            for tid in expected:
-                before=stat(pid,tid)
-                if tid not in handles:
-                    handles[tid]=os.open(f'/proc/{pid}/task/{tid}/schedstat',os.O_RDONLY);starts[tid]=before
-                if starts[tid]!=before:raise RuntimeError('stale task identity')
+        if cached:refresh(expected)
         row=original_sample()
         tasks=row['tasks']
         if {x['tid']for x in tasks}!=expected or any(x['schedstat']is None for x in tasks):raise RuntimeError('missing task data')
@@ -78,6 +81,9 @@ def resource_worker(root,cached):
         return row
     observer.sample=sampled
     if cached:observer.sched=cached_read
+    if meter:
+        refresh=meter.wrap('registration',refresh)
+        meter.install(observer,sys.modules[__name__])
     try:
         ready=receive(rr);owner=stat(pid,pid)
         observer.start('resources');observer.THREAD.join(65)
@@ -105,6 +111,8 @@ def resource_worker(root,cached):
             cp,status,u=os.wait4(pid,0);save(root/'incomplete-child.json',dict(pid=cp,status=status,cpu_ns=round((u.ru_utime+u.ru_stime)*1e9)))
         for tid,fd in handles.items():os.close(fd);closures.append(dict(tid=tid,fd=fd,after_close=read(fd,False)))
         save(root/'closed-fds.json',closures);os.close(cw);os.close(rr)
+        if meter:meter.close()
+        save(root/'phases.json',dict(enabled=profile,rows=meter.rows if meter else {},boundary='exclusive thread CPU phases are subsets; final receipt serialization tail stays in external wait4'))
 
 
 def controller(root):
@@ -128,7 +136,7 @@ def controller(root):
 
 
 if __name__=='__main__':
-    if sys.argv[1]=='resource':resource_worker(Path(sys.argv[2]),sys.argv[3]=='cached')
+    if sys.argv[1]=='resource':resource_worker(Path(sys.argv[2]),sys.argv[3]=='cached',len(sys.argv)>4 and sys.argv[4]=='meter')
     elif sys.argv[1]=='controller':controller(Path(sys.argv[2]))
     else:
         if os.environ.get('GITHUB_ACTIONS')!='true'or os.environ.get('GITHUB_REPOSITORY_ID')!='1467580052':raise SystemExit('isolated CI only')
