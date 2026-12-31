@@ -43,12 +43,28 @@ def split_driver(text):
     reject(prefix.count(begin)==prefix.count(end)==1, 'prefix ownership markers changed')
     prefix=prefix.split(begin)[0]+end+prefix.split(end)[1]
     begin='normalize_evidence() {\n';end='# Register cleanup before creating any Docker resource.\n'
-    reject(prefix.count(begin)==prefix.count(end)==1, 'prefix cleanup markers changed')
+    lines=prefix.splitlines(keepends=True)
+    starts=[i for i,line in enumerate(lines)if line==begin]
+    ends=[i for i,line in enumerate(lines)if line==end]
+    reject(len(starts)==len(ends)==1 and starts[0]<ends[0], 'prefix cleanup markers changed')
     # The original no-dirty return is retained; this mode never permits handoff.
     refusal=('normalize_evidence() {\n'
              '    if [ "$EVIDENCE_DIRTY" != 1 ]; then\n        return 0\n    fi\n'
              '    echo "ERROR: ownership handoff forbidden in selected prefix" >&2\n    return 1\n}\n\n')
-    return prefix.split(begin)[0]+refusal+end+prefix.split(end)[1]
+    return ''.join(lines[:starts[0]])+refusal+''.join(lines[ends[0]:])
+
+
+def verification_exit(code, result):
+    """Preserve the measured failure before checking the expected positive case."""
+    if result['original_launcher_exit']!=0:
+        reject(code==result['original_launcher_exit'],'prefix original exit contradiction')
+        return code
+    # Expected mixed accounting is a negative admission, not a failed control.
+    reject(code==1 and result['measurement_complete']and
+           not result['classification_complete']and result['observer_cpu_ns']is None and not result['admitted']and
+           result['duration_seconds']is None and result['fraction_two_cores']is None and result['budget_cpu_seconds']is None,
+           'prefix uncertainty or original exit was hidden')
+    return 0
 
 
 def render_driver(text, root):
@@ -245,6 +261,13 @@ def worker(root, mode):
     import subprocess
     admission();reject(mode==MODE and os.environ.get('KEENPROXY_NO_LOAD')=='1','prefix mode required')
     root.mkdir(parents=True);context_dir=root/'context';context_dir.mkdir();context=create_context(context_dir);rows=[]
+    # A projection of the prior failed wrapper result, not a new process event.
+    failed=dict(original_launcher_exit=1,measurement_complete=False,observer_cpu_ns=None,
+                admitted=False,error='launcher scope incomplete')
+    original=copy.deepcopy(failed)
+    reject(verification_exit(1,failed)==1 and failed==original,'prefix failed worker outcome changed')
+    save(root/'wrapper-failure-regression.json',dict(derived_only=True,source_run=53032494455,
+         projected_input=original,returned_exit=1,input_unchanged=failed==original))
     environment=dict(os.environ)
     for key in list(environment):
         if key.startswith(('MAKE','BASH_FUNC_','KEENPROXY_PREFIX_','KEENPROXY_MAKE_PREFIX_'))or key in ('MFLAGS','SHELL','BASH_ENV','ENV','GO','GOFLAGS',
@@ -269,12 +292,17 @@ def worker(root, mode):
     for name,text in (
         ('missing-copy',frozen.replace(COPY,'',1)),('duplicate-copy',frozen+COPY),
         ('ownership-marker',frozen.replace('# Walk only the mounted output trees, without following links or changing modes.\n','',1)),
+        ('missing-cleanup',frozen.replace('normalize_evidence() {\n','',1)),
+        ('duplicate-cleanup',frozen.replace('normalize_evidence() {\n','normalize_evidence() {\nnormalize_evidence() {\n',1)),
         ('cleanup-marker',frozen.replace('normalize_evidence() {\n','changed_normalize_evidence() {\n',1))):
         try:split_driver(text)
         except RuntimeError as exc:shape_results[name]=dict(derived_only=True,source_sha256=hashlib.sha256(text.encode()).hexdigest(),
              reason=str(exc),make_started=False)
         else:raise RuntimeError('prefix marker disagreement accepted: '+name)
     save(root/'shape-refusals.json',shape_results)
+    original_prefix=split_driver(frozen)
+    save(root/'shape-original.json',dict(source_sha256=hashlib.sha256(frozen.encode()).hexdigest(),
+         prefix_sha256=hashlib.sha256(original_prefix.encode()).hexdigest(),accepted=True,make_started=False))
     stopped=render_driver(driver.read_text(),source)
     reject('def handoff(directory)'not in stopped and 'docker build --label'not in stopped and
            stopped.endswith('exit 0\n')and stopped.count(COPY)==1,'prefix physical stop invalid')
@@ -364,12 +392,7 @@ def main():
     code=launch([sys.executable,str(Path(__file__).resolve()),'--root',str(args.root),'--mode',args.mode,'--worker'],
          args.root/'measurement')
     result=json.loads((args.root/'measurement/launcher-measurement.json').read_text())
-    # Expected mixed accounting is a negative admission, not a failed control.
-    reject(code==1 and result['original_launcher_exit']==0 and result['measurement_complete']and
-           not result['classification_complete']and result['observer_cpu_ns']is None and not result['admitted']and
-           result['duration_seconds']is None and result['fraction_two_cores']is None and result['budget_cpu_seconds']is None,
-           'prefix uncertainty or original exit was hidden')
-    return 0
+    return verification_exit(code,result)
 
 
 if __name__=='__main__':raise SystemExit(main())
