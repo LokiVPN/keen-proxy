@@ -13,7 +13,7 @@ concurrency:
 
 jobs:
   validate:
-    name: Complete diagnostic launcher exit (no traffic)
+    name: Mixed diagnostic cost and external handoff (no traffic)
     permissions:
       contents: read
       actions: read
@@ -21,7 +21,7 @@ jobs:
       github.repository_id == '1467580052' &&
       github.ref == 'refs/heads/chore/awg-amd64-observation' &&
       github.event_name == 'push' && github.event.deleted == false &&
-      github.event.before == '3ad52dc4672d2db43948175a0b5349c21c29ab8e' &&
+      github.event.before == 'afd8133960fdf068b22a3b9f717229ad71991648' &&
       github.event.created == false && github.event.forced == false && github.run_attempt == 1
     runs-on: ubuntu-24.04
     timeout-minutes: 10
@@ -40,18 +40,18 @@ jobs:
           python3 -B -m py_compile test/release-observation/*.py
           python3 -B -m py_compile test/openwrt/crash.py test/openwrt/qemu.py
           make check-language
-      - name: Verify full launcher tail, original exits and independent lifetime refusals
+      - name: Verify mixed cost, pure control and external handoff accounting refusals
         env:
           KEENPROXY_NO_LOAD: "1"
         run: |
           mkdir -p "$RUNNER_TEMP/phase-audit"
-          /usr/bin/time -v -o "$RUNNER_TEMP/phase-audit/launcher-time.txt" \
-            python3 -B test/release-observation/launcher_boundary_probe.py "$RUNNER_TEMP/phase-audit/launcher-boundary"
-      - name: Preserve launcher and controller receipts, tracees and strict refusals
+          /usr/bin/time -v -o "$RUNNER_TEMP/phase-audit/mixed-cost-time.txt" \
+            python3 -B test/release-observation/mixed_cost_probe.py "$RUNNER_TEMP/phase-audit/mixed-cost"
+      - name: Preserve mixed trees, external handoff and classification receipts
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: launcher-boundary-${{ github.run_id }}-${{ github.run_attempt }}
+          name: mixed-cost-${{ github.run_id }}-${{ github.run_attempt }}
           retention-days: 14
           if-no-files-found: error
           path: ${{ runner.temp }}/phase-audit/

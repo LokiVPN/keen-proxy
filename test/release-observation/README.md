@@ -796,11 +796,14 @@ The excluded AWG job and its command remain unchanged in this no-traffic step;
 updating a future authorized workload caller is a separate publication decision.
 
 If B already includes covered host child H and separately reconciled tracees,
-L is the complete launcher's inclusive wait4, and W is exact host workload
-CPU previously absent from B, the final observer total is B + L - H - W.
-The AWG W is only the unchanged make/build/workload host subtree; role observer
-cost and pure controller cost stay included. Native uses W=0 and its existing
-whole experiment controller as H. Nested preparation uses no additional meter.
+L is the complete launcher's inclusive wait4. Only a source-reviewed, exact
+PID/starttime-bound, disjoint non-diagnostic child can be excluded as W. A name
+such as `make memory-stress` does not prove that boundary: the real runner
+copies the prepared diagnostic overlay inside that tree. The earlier claim
+that all AWG W was non-diagnostic was incorrect. Its raw counter is retained
+as mixed, with no exact diagnostic total or positive admission. Native uses
+W=0 and its existing whole experiment controller as H. Nested preparation
+uses no additional meter.
 The prepared container entry's own diagnostic setup replaces the initial
 observer import span with an enclosing span, without summing the overlap.
 The working observer source, network I/O, timeouts and closes are unchanged.
@@ -818,3 +821,40 @@ exit0 and exit7, a real live child that remains refused after cleanup, and
 derived missing/conflicting data. It uses two small owned network-none Python
 containers to check separately supervised tracees and ordinary nested host
 children; it never repeats the nine-entry matrix or starts AWG traffic.
+
+## Mixed preparation and external handoff accounting
+
+For proven pure exclusions P, the known accounted scope is B + L - H - P.
+Mixed child M remains inside that scope. Without separately timed phases,
+its diagnostic contribution is unknown in [0, M]; the diagnostic lower bound
+subtracts M, while the upper bound retains it. Neither is an exact share.
+Raw L, H, M and P receipts, generations, statuses and lifetimes remain saved.
+`observer_cpu_ns` and the fraction remain null when classification is incomplete.
+
+The runner's ownership-handoff Python container walks both output trees after
+the workload exits. Its host Docker CLI is inside make; its actual container
+process is outside that host tree. Diagnostic records require this handoff,
+so it cannot be silently excluded. A separately supervised diagnostic handoff
+adds T - N, where T is exact tracee exit wait4 and N is the tracer's measured
+reaped-child counter already enclosed by H/L. The tracer/CLI's own CPU stays
+included. Missing, duplicate, overlapping, foreign, signalled or contradictory
+receipts prevent completeness. If an external requirement is missing, even the
+global upper bound is unknown; only the known scope and lower bound are shown.
+The current AWG path records this handoff as unmeasured and remains ineligible.
+The excluded AWG job, its command and its guard remain unchanged.
+
+The CI-only `mixed_cost_probe.py` replaces the previous broad launcher probe.
+It copies a real prepared selected overlay in one child of a modeled make
+process, and runs ordinary work in another. No actual make workload executes.
+The original whole-tree subtraction is reported as a derived old formula and
+refused by the shared current reconciler. A clean source-reviewed pure-work
+case gives complete measurement, not workload admission. Both cases run the
+frozen ownership-handoff helper on diagnostic-only fixture outputs inside
+owned, read-only, network-none 128 MiB containers. Attachment barriers exist
+only in the test. Mixed real output trees are not classified by filenames.
+Twelve derived corruption cases retain their inputs and separate refusal reasons.
+An additional derived mixed-handoff case preserves its measured bound without
+claiming an exact share. Tracees already normalized in B cannot be added again
+without proof of disjointness; the current interface rejects that combination.
+No resource window, ACK or 5% result is created from this control. GNU time and
+test/image orchestration remain separate from the enclosed diagnostic scope.

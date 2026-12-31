@@ -42,7 +42,8 @@ def consume_child():
     return _context is not None
 
 
-def set_scope(accounting,covered,excluded=(),measure_only=False,non_cpu_admission=False):
+def set_scope(accounting,covered,excluded=(),measure_only=False,non_cpu_admission=False,
+              mixed=(),outside=(),external_requirements=()):
     """Describe already-accounted direct host children; never list them twice.
 
     Existing role/tracee normalization remains inside the measured launcher.
@@ -54,6 +55,7 @@ def set_scope(accounting,covered,excluded=(),measure_only=False,non_cpu_admissio
                 complete=accounting.get('complete')is True,covered=list(covered),excluded=list(excluded),
                 duration_seconds=accounting.get('duration_seconds'),measure_only=measure_only,
                 non_cpu_admission=non_cpu_admission,
+                mixed=list(mixed),outside=list(outside),external_requirements=list(external_requirements),
                 tracees_already_normalized=accounting.get('full_role_receipts',{}))
 
 
@@ -88,7 +90,8 @@ def reconcile(sealed,external):
             raise RuntimeError('invalid launcher scope mode')
         if scope['measure_only']and(scope['duration_seconds']is not None or scope['non_cpu_admission']):
             raise RuntimeError('measurement-only scope claims workload admission')
-        all_children=scope['covered']+scope['excluded'];identities=set()
+        mixed=scope.get('mixed',[]);outside=scope.get('outside',[])
+        all_children=scope['covered']+scope['excluded']+mixed;identities=set()
         for row in all_children:
             key=(row['pid'],row['starttime'])
             if int(row['identity_before'].split()[0])!=row['pid']or starttime(row['identity_before'])!=row['starttime']:
@@ -100,20 +103,90 @@ def reconcile(sealed,external):
                 raise RuntimeError('launcher child outside lifetime')
             if type(row['inclusive_cpu_ns'])is not int or row['inclusive_cpu_ns']<0:
                 raise RuntimeError('invalid launcher child CPU')
+        # Purity is a source/call-site claim, never inferred from a command
+        # name. The proof binds that reviewed boundary to this exact child.
+        for row in scope['excluded']:
+            proof=row.get('non_diagnostic_boundary',{})
+            if (proof.get('identity')!=[row['pid'],row['starttime']]or
+                proof.get('source_sha256')is None or len(proof['source_sha256'])!=64 or
+                any(c not in '0123456789abcdef'for c in proof['source_sha256'])or
+                not proof.get('source_boundary')or proof.get('diagnostic_work_absent')is not True):
+                raise RuntimeError('unproven non-diagnostic child exclusion')
         covered=sum(x['inclusive_cpu_ns']for x in scope['covered'])
         excluded=sum(x['inclusive_cpu_ns']for x in scope['excluded'])
         base=scope['base_cpu_ns'];extra=external['inclusive_cpu_ns']-covered-excluded
         if type(base)is not int or base<0 or extra<0:raise RuntimeError('launcher CPU does not enclose children')
-        total=base+extra;duration=scope['duration_seconds']
+        # Docker tracees are outside the host CLI tree. Their exact waiter is
+        # already inside H/L; subtract only its measured reaped-child counter.
+        if outside and scope.get('tracees_already_normalized'):
+            raise RuntimeError('external disjointness from normalized role data unproven')
+        outside_cpu=0;outside_mixed=0;seen=set();tracees=set();waiters=set()
+        for bundle in outside:
+            trace=bundle['trace'];mapping=bundle['mapping'];waiter=bundle['waiter']
+            host=bundle['covered_host'];name=bundle['name']
+            key=(trace['pid'],starttime(trace['identity_before']))
+            waiter_key=(waiter['pid'],waiter['starttime'])
+            if name in seen or key in tracees or key in identities or key in waiters or waiter_key in waiters or waiter_key in identities or waiter_key in tracees:
+                raise RuntimeError('duplicate or overlapping external accounting')
+            seen.add(name);tracees.add(key);waiters.add(waiter_key)
+            if host not in scope['covered']or waiter['parent_pid']!=host['pid']:
+                raise RuntimeError('external waiter outside covered host')
+            if (int(waiter['identity_before'].split()[0])!=waiter['pid']or
+                starttime(waiter['identity_before'])!=waiter['starttime']or
+                not host['started_ns']<=waiter['started_ns']<=trace['started_ns']<=trace['finished_ns']<=waiter['finished_ns']<=host['finished_ns']or
+                not os.WIFEXITED(waiter['status'])or waiter['status']!=0 or not os.WIFEXITED(trace['status'])):
+                raise RuntimeError('external waiter identity or lifetime incomplete')
+            tracer=bundle['tracer_identity']
+            tracer_pid=int(tracer.split()[0]);tracer_parent=int(tracer.rsplit(')',1)[1].split()[1])
+            if tracer_pid!=trace['supervisor_pid']or not(tracer_parent==waiter['pid']or
+                    tracer_pid==waiter['pid']and starttime(tracer)==waiter['starttime']):
+                raise RuntimeError('external tracer ancestry incomplete')
+            parent=int(trace['identity_before'].rsplit(')',1)[1].split()[1])
+            if (int(trace['identity_before'].split()[0])!=trace['pid']or mapping['host_pid']!=trace['pid']or
+                starttime(mapping['host_stat'])!=key[1]or int(mapping['host_stat'].split()[0])!=trace['pid']or
+                not mapping['owner']or not mapping['container']or
+                parent in {sealed['pid'],waiter['pid'],*(row['pid']for row in all_children)}or
+                bundle.get('diagnostic_boundary')!='evidence-handoff' or bundle.get('source_sha256')is None or
+                len(bundle['source_sha256'])!=64 or any(c not in '0123456789abcdef'for c in bundle['source_sha256'])or
+                mapping.get('source_sha256')!=bundle['source_sha256']):
+                raise RuntimeError('external tracee ownership or source incomplete')
+            total_trace=trace['inclusive_cpu_ns'];nested=trace['supervisor_reaped_children_ns']
+            if (type(total_trace)is not int or type(nested)is not int or
+                not 0<=nested<=total_trace or type(waiter['inclusive_cpu_ns'])is not int or
+                not nested<=waiter['inclusive_cpu_ns']<=host['inclusive_cpu_ns']):
+                raise RuntimeError('external tracee normalization contradiction')
+            if bundle.get('cost_class')=='mixed':outside_mixed+=total_trace
+            elif not(bundle.get('cost_class')=='diagnostic'and bundle.get('diagnostic_evidence_only')is True):
+                raise RuntimeError('external handoff classification unproven')
+            outside_cpu+=total_trace-nested
+        requirements=scope.get('external_requirements',[])
+        if len(requirements)!=len(set(requirements))or seen-set(requirements):
+            raise RuntimeError('external accounting requirement contradiction')
+        missing=sorted(set(requirements)-seen)
+        known_total=base+extra+outside_cpu
+        mixed_cpu=sum(row['inclusive_cpu_ns']for row in mixed)+outside_mixed
+        lower=known_total-mixed_cpu
+        if lower<0:raise RuntimeError('mixed tree counter exceeds known scope')
+        classification_complete=not mixed and not outside_mixed and not missing
+        total=known_total if classification_complete else None
+        duration=scope['duration_seconds']
         if duration is not None and (not isinstance(duration,(int,float))or isinstance(duration,bool)or not math.isfinite(duration)or duration<=0):
             raise RuntimeError('invalid resource-frame duration')
-        fraction=total/1e9/(2*duration)if duration is not None and duration>0 else None
-        admitted=bool(external['status']==0 and not scope['measure_only']and scope['non_cpu_admission']and fraction is not None and fraction<=.05)
-        return dict(complete=True,base_cpu_ns=base,covered_host_cpu_ns=covered,excluded_workload_host_cpu_ns=excluded,
+        fraction=total/1e9/(2*duration)if total is not None and duration is not None and duration>0 else None
+        admitted=bool(external['status']==0 and all(row['status']==0 for row in all_children)and
+                      all(row['trace']['status']==0 for row in outside)and not scope['measure_only']and
+                      scope['non_cpu_admission']and fraction is not None and fraction<=.05)
+        return dict(complete=classification_complete,measurement_complete=not missing,classification_complete=classification_complete,
+                    base_cpu_ns=base,covered_host_cpu_ns=covered,excluded_workload_host_cpu_ns=excluded,
                     launcher_inclusive_cpu_ns=external['inclusive_cpu_ns'],additional_launcher_cpu_ns=extra,
+                    external_tracee_net_cpu_ns=outside_cpu,unpartitioned_mixed_cpu_ns=mixed_cpu,
+                    known_scope_cpu_ns=known_total,diagnostic_lower_bound_cpu_ns=lower,
+                    diagnostic_upper_bound_cpu_ns=known_total if not missing else None,
+                    missing_external=missing,
                     observer_cpu_ns=total,duration_seconds=duration,fraction_two_cores=fraction,
                     budget_cpu_seconds=.1*duration if fraction is not None else None,
-                    admitted=admitted,measure_only=scope['measure_only'],error=None)
+                    admitted=admitted,measure_only=scope['measure_only'],
+                    error=None if classification_complete else 'diagnostic classification or external accounting incomplete')
     except (KeyError,TypeError,ValueError,RuntimeError,AttributeError,IndexError,OverflowError)as exc:
         return dict(complete=False,admitted=False,observer_cpu_ns=None,error=str(exc))
 
@@ -160,7 +233,7 @@ def entry(main):
 
 
 def wait_child(process,started_ns=None):
-    """Exact direct workload wait used only for disjoint host-work exclusion."""
+    """Retain an exact direct-child tree counter without assuming its purpose."""
     before=Path(f'/proc/{process.pid}/stat').read_text();began=started_ns if started_ns is not None else time.monotonic_ns()
     try:
         found,status,usage=os.wait4(process.pid,0)

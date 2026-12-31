@@ -433,7 +433,12 @@ def main():
     try:
         quality = summarize(source, evidence, status, time.monotonic()-began,(control,external),collector=args.collector)
         accounting=json.loads((evidence/'cpu-accounting.json').read_text())
-        set_scope(accounting,[external],[workload_host],non_cpu_admission=quality)
+        # make also copies the prepared diagnostic overlay. Its whole tree
+        # is retained as mixed; no CPU split follows from its command name.
+        # The separate Docker ownership-handoff tracee is not covered by
+        # make's host wait4 or the three observed workload roles.
+        set_scope(accounting,[external],mixed=[workload_host],
+                  external_requirements=['evidence-handoff'],non_cpu_admission=quality)
     except Exception as exc:
         save(evidence/'capture-failure.json', {'error': type(exc).__name__,
                                              'reason': str(exc) if isinstance(exc, RuntimeError) else 'capture unavailable',
