@@ -88,15 +88,29 @@ class SchedFiles:
     """Own proc handles only while the exact registered thread objects live."""
     def __init__(self, threads, original):
         self.threads={t.native_id:t for t in threads};self.files={};self.original=original
+        self.evidence=dict(owners={},brackets=[],negative={})
         for tid in self.threads:
+            before=self.starttime(tid)
             self.files[tid]=os.open(f'/proc/{os.getpid()}/task/{tid}/schedstat',os.O_RDONLY)
+            after=self.starttime(tid)
+            if before!=after or not self.threads[tid].is_alive():
+                raise RuntimeError('thread identity changed while opening proc handle')
+            self.evidence['owners'][tid]=dict(pid=os.getpid(),tid=tid,starttime=before,
+                fd=self.files[tid],starttime_after_open=after,alive_at_open=True,thread_ident=self.threads[tid].ident)
         self.checks=0
         self.verify()
-        tid=next(iter(self.files));os.close(self.files[tid])
-        if self.read(os.getpid(),tid)is not None:raise RuntimeError('closed proc descriptor admitted')
+        tid=next(iter(self.files));old_fd=self.files[tid];os.close(old_fd)
+        self.evidence['negative']['closed_fd']=self.read(os.getpid(),tid)
+        if self.evidence['negative']['closed_fd']is not None:raise RuntimeError('closed proc descriptor admitted')
         self.files[tid]=os.open(f'/proc/{os.getpid()}/task/{tid}/schedstat',os.O_RDONLY)
-        if self.read(os.getpid()+1,tid)is not None or self.read(os.getpid(),-1)is not None:
+        self.evidence['reopen']=dict(tid=tid,old_fd=old_fd,new_fd=self.files[tid])
+        self.evidence['owners'][tid]['fd']=self.files[tid]
+        self.evidence['negative']['foreign_pid']=self.read(os.getpid()+1,tid)
+        self.evidence['negative']['missing_tid']=self.read(os.getpid(),-1)
+        if self.evidence['negative']['foreign_pid']is not None or self.evidence['negative']['missing_tid']is not None:
             raise RuntimeError('foreign or absent thread admitted')
+    def starttime(self,tid):
+        return int(Path(f'/proc/{os.getpid()}/task/{tid}/stat').read_text().rsplit(')',1)[1].split()[19])
     def read(self,pid,tid):
         if pid!=os.getpid() or tid not in self.files or not self.threads[tid].is_alive():return None
         try:
@@ -105,11 +119,18 @@ class SchedFiles:
         except (OSError,ValueError):return None
     def verify(self):
         for tid in self.threads:
+            began=time.monotonic_ns();start=self.starttime(tid)
             low=self.original(os.getpid(),tid);value=self.read(os.getpid(),tid);high=self.original(os.getpid(),tid)
+            if start!=self.starttime(tid)or start!=self.evidence['owners'][tid]['starttime']:
+                raise RuntimeError('registered task starttime changed')
+            self.evidence['brackets'].append(dict(tid=tid,fd=self.files[tid],starttime=start,
+                low=low,value=value,high=high,began_ns=began,finished_ns=time.monotonic_ns()))
             if low is None or value is None or high is None or not all(a<=b<=c for a,b,c in zip(low,value,high)):
                 raise RuntimeError('persistent sched counters fail live fresh-path bracket')
             self.checks+=1
     def close(self):
+        self.evidence['closed_count']=len(self.files)
+        self.evidence['closed_fds']=list(self.files.values())
         for fd in self.files.values():os.close(fd)
         self.files.clear()
 
@@ -179,10 +200,13 @@ def worker(root, mode):
     cache_checks=0
     if cache is not None:
         cache_checks=cache.checks
-        if any(cache.read(os.getpid(),t.native_id)is not None for t in threads):
+        cache.evidence['alive_after_join']={t.native_id:t.is_alive()for t in threads}
+        cache.evidence['dead_threads']={t.native_id:cache.read(os.getpid(),t.native_id)for t in threads}
+        if any(v is not None for v in cache.evidence['dead_threads'].values()):
             raise RuntimeError('dead thread admitted by cached sched handle')
         cache.close()
-        if any(cache.read(os.getpid(),t.native_id)is not None for t in threads):
+        cache.evidence['after_close']={t.native_id:cache.read(os.getpid(),t.native_id)for t in threads}
+        if any(v is not None for v in cache.evidence['after_close'].values()):
             raise RuntimeError('closed sched handle admitted')
     post=observer.sample()
     if post['rows']:raise RuntimeError('closed socket admitted after completion')
@@ -232,7 +256,7 @@ def worker(root, mode):
         if isinstance(value,dict):return {k:structure(v)for k,v in sorted(value.items())}
         if isinstance(value,list):return sorted([structure(v)for v in value],key=repr)
         return type(value).__name__
-    save(root/'result.json',dict(mode=mode,sched_freshness_checks=cache_checks,metadata_shape=structure(summary),enabled=enabled,frames=len(frames),active_rows=FRAMES*32,bytes=size,
+    save(root/'result.json',dict(cache_evidence=cache.evidence if cache else None,mode=mode,sched_freshness_checks=cache_checks,metadata_shape=structure(summary),enabled=enabled,frames=len(frames),active_rows=FRAMES*32,bytes=size,
         shape=sorted(shape),semantic_sha256=hashlib.sha256(json.dumps(semantic).encode()).hexdigest(),
         period_wait_seconds=.1,interval_min_ns=min(gaps),interval_median_ns=statistics.median(gaps),interval_max_ns=max(gaps),
         sampler_thread_cpu_ns=sum(t['categories'].get('sampler',0)for t in receipt['threads']),
@@ -244,8 +268,10 @@ def worker(root, mode):
 def controller(directory):
     directory.mkdir(parents=True);pairs=[];children=[]
     here=str(Path(__file__).resolve())
-    for index in range(3):
-        order=(('off','on','cached'),('cached','on','off'),('on','off','cached'))[index];results={};usage={}
+    proof=os.environ.get('KEENPROXY_SCHED_PROOF')=='1'
+    orders=(('off','cached'),) if proof else (('off','on','cached'),('cached','on','off'),('on','off','cached'))
+    for index,order in enumerate(orders):
+        results={};usage={}
         for mode in order:
             root=directory/f'{index}-{mode}'
             r=waited([sys.executable,'-B',here,'worker',str(root),mode],directory/f'{index}-{mode}-wait4.json')
@@ -253,7 +279,13 @@ def controller(directory):
             if r['exit']!=0:raise RuntimeError('phase worker failed; preserve partial data')
             results[mode]=json.loads((root/'result.json').read_text());usage[mode]=r['cpu_ns']
         for key in ('frames','active_rows','shape','metadata_shape','semantic_sha256','period_wait_seconds','closed_rows','closed_admitted'):
-            if results['off'][key]!=results['on'][key]or results['off'][key]!=results['cached'][key]:raise RuntimeError('profiling changed data completeness or admission')
+            if any(results['off'][key]!=results[mode][key]for mode in order):raise RuntimeError('profiling changed data completeness or admission')
+        if proof:
+            pairs.append(dict(pair=index,order=order,full_off_ns=usage['off'],cached_full_ns=usage['cached'],
+                full_cached_saving_ns=usage['off']-usage['cached'],
+                cached_sampler_saving_ns=results['off']['sampler_thread_cpu_ns']-results['cached']['sampler_thread_cpu_ns'],
+                bytes_off=results['off']['bytes'],bytes_cached=results['cached']['bytes']))
+            continue
         pairs.append(dict(cached_full_ns=usage['cached'],full_cached_saving_ns=usage['off']-usage['cached'],
             cached_sampler_saving_ns=results['off']['sampler_thread_cpu_ns']-results['cached']['sampler_thread_cpu_ns'],
             bytes_cached=results['cached']['bytes'],interval_cached=results['cached']['interval_median_ns'],
@@ -262,9 +294,9 @@ def controller(directory):
             on_phases=results['on']['phases'],unattributed_including_meter_ns=results['on']['unattributed_including_meter_ns'],
             bytes_off=results['off']['bytes'],bytes_on=results['on']['bytes'],
             interval_off=results['off']['interval_median_ns'],interval_on=results['on']['interval_median_ns']))
-    if len({x['pid']for x in children})!=9:raise RuntimeError('duplicate child receipt')
+    if len({x['pid']for x in children})!=(2 if proof else 9):raise RuntimeError('duplicate child receipt')
     save(directory/'comparison.json',dict(pairs=pairs,children=children,child_cpu_ns=sum(x['cpu_ns']for x in children),
-        median_full_meter_delta_ns=statistics.median(p['full_meter_delta_ns']for p in pairs),
+        median_full_meter_delta_ns=None if proof else statistics.median(p['full_meter_delta_ns']for p in pairs),
         median_full_cached_saving_ns=statistics.median(p['full_cached_saving_ns']for p in pairs),
         limitation='200 fixed 0.1s frames and 32 own sockets per arm; never an AWG denominator or a 0.408284 saving proof'))
 
@@ -281,4 +313,4 @@ if __name__=='__main__':
         comparison=json.loads((root/'results/comparison.json').read_text());children=comparison['child_cpu_ns']
         if children>r['cpu_ns']:raise RuntimeError('child normalization failed')
         save(root/'full-cpu.json',dict(total_ns=r['cpu_ns'],children_subset_ns=children,controller_self_ns=r['cpu_ns']-children,
-            boundary='exact wait4 through controller and all nine workers exit; GNU time outside is inclusive and overlaps'))
+            boundary='exact wait4 through controller and every experimental worker exit; GNU time outside is inclusive and overlaps'))

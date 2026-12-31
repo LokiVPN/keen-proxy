@@ -392,3 +392,15 @@ and closed-socket exclusion. Original-versus-cached actual full CPU savings
 are separate from profiling overhead and phase cost. Neither a measured
 stage cost nor a scaled forecast establishes 0.408284 savings or loaded
 AWG admission. No AWG, LuCI, standard CI or old encoder replay is enabled.
+
+Run 52894474450 proved 323 I/O calls and three paired cached-sched savings,
+but cached-worker results retained only the count of 64 path checks. Their
+raw brackets and negative return values were not archived. One follow-up
+off/cached pair fills this audit gap, without repeating the on-arm profiling.
+It retains owner PID/TID/starttime/FD, open/reopen/close records, every
+fresh-path low/cached/high triple, and actual foreign/missing/closed/dead
+returns. Logging and extra identity checks stay inside full worker CPU.
+The old three-pair effect is not silently reused as a new measured saving.
+Same-process Thread ownership remains the scope; cross-process daemon
+threads and loaded AWG integration are not certified. No live cache or new
+AWG run is enabled.

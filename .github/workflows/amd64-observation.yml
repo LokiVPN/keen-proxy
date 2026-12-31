@@ -13,7 +13,7 @@ concurrency:
 
 jobs:
   validate:
-    name: Real sampler phase counters on owned sockets (no AWG)
+    name: Owned sched descriptor evidence pair (no AWG)
     permissions:
       contents: read
       actions: read
@@ -21,7 +21,7 @@ jobs:
       github.repository_id == '1467580052' &&
       github.ref == 'refs/heads/chore/awg-amd64-observation' &&
       github.event_name == 'push' && github.event.deleted == false &&
-      github.event.before == '9373a62ec3a29edfa88dadde2de60f7492a9ad38' &&
+      github.event.before == 'ffdc34634c3ed06e4252424ece41023ba0bd9979' &&
       github.event.created == false && github.event.forced == false && github.run_attempt == 1
     runs-on: ubuntu-24.04
     timeout-minutes: 10
@@ -37,7 +37,9 @@ jobs:
           python3 -B -m py_compile test/release-observation/*.py
           python3 -B -m py_compile test/openwrt/crash.py test/openwrt/qemu.py
           make check-language
-      - name: Profile actual sampler phases with counters off and on
+      - name: Retain raw owned sched identity and freshness proof
+        env:
+          KEENPROXY_SCHED_PROOF: '1'
         run: |
           mkdir -p "$RUNNER_TEMP/phase-audit"
           /usr/bin/time -v -o "$RUNNER_TEMP/phase-audit/launcher-time.txt" \
@@ -46,7 +48,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: real-sampler-phases-${{ github.run_id }}-${{ github.run_attempt }}
+          name: owned-sched-proof-${{ github.run_id }}-${{ github.run_attempt }}
           retention-days: 14
           if-no-files-found: error
           path: ${{ runner.temp }}/phase-audit/
