@@ -729,3 +729,16 @@ current-format binding per write at that scale can exceed the unchanged 16 MiB
 cap; no clipping, eviction or replacement by an earlier operation is admitted.
 A bounded passing case would not establish a safe full-workload retention design
 or remove independent task-exit races and sequential-capture limitations.
+
+
+## Saved-data immutable journal feasibility
+
+The successor to `0da38b63` executes only pure format and terminal-accounting
+contracts, then processes the verified 52942029524 archives. It creates no TCP
+fixture, proc samples or new observation window. [KPJ1](immutable-journal.md)
+defines the self-contained format, strict reference/source validation, measured
+mandatory subset and conditional falsification rule. No codec is installed in
+the collector. Exact 34-binding/seven-refusal and full CPU-failure decisions,
+18/32 coverage refusal and the four saved historical cases remain required.
+A green format experiment is not admission of the source diagnostics or AWG;
+full-scale size and whole live replacement cost remain explicitly unmeasured.
