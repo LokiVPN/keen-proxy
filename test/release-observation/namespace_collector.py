@@ -191,6 +191,7 @@ class Collector:
                                     stderr=subprocess.DEVNULL, bufsize=0)
         self.sequence = 0
         self.captures = 0
+        self.identity_bound=False
 
     def read(self, count, deadline):
         value = bytearray()
@@ -218,6 +219,12 @@ class Collector:
                 raise RuntimeError('stale or incomplete namespace capture')
             self.sequence = value['sequence']
             self.captures += 1
+            if not self.identity_bound and os.environ.get('KEENPROXY_EXACT_BINDING')=='1'and os.environ.get('KEENPROXY_OBSERVER_CONTROL'):
+                from normalization_identity import register_collector
+                self.identity_bound=True
+                try:register_collector(self.ledger,self.process,value['namespace_inode'])
+                except Exception:
+                    self.ledger.errors.append('namespace child identity binding failed');raise
             value.update(observer_child_pid=self.process.pid, request_at_ns=began)
             return value
 

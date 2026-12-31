@@ -13,7 +13,7 @@ import time
 
 from observer_cpu import Accounting
 from host_registration import checked_container,resolve
-from normalization_identity import track_children,bind_registration,capture
+from normalization_identity import track_children,bind_registration,capture,bind_live_child
 
 
 def save(path, value):
@@ -54,6 +54,11 @@ def serve(control,prefix=None):
                 request=json.loads(data)
                 if request.get('command')=='finish':
                     connection.sendall(b'closing\n');break
+                if request.get('command')=='observer-child':
+                    try:response=bind_live_child(control,request)
+                    except Exception as exc:
+                        errors.append(str(exc));response=dict(error=str(exc))
+                    connection.sendall(json.dumps(response).encode()+b'\n');continue
                 try:
                     role=request['role']
                     if role not in ('echo','client','resources')or role in roles:

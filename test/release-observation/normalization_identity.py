@@ -10,6 +10,7 @@ import os
 from pathlib import Path
 import time
 import uuid
+import socket
 
 ROLES=('echo','client','resources')
 
@@ -18,7 +19,7 @@ def generation(raw):return int(raw.rsplit(')',1)[1].split()[19])
 def parent(raw):return int(raw.rsplit(')',1)[1].split()[1])
 def fingerprint(value):return hashlib.sha256(json.dumps(value,sort_keys=True,separators=(',',':')).encode()).hexdigest()
 def sources():return {name:hashlib.sha256(Path(__file__).with_name(name).read_bytes()).hexdigest()
-                      for name in('normalization_identity.py','host_control.py','exit_supervisor.py')}
+                      for name in('normalization_identity.py','host_control.py','exit_supervisor.py','namespace_collector.py')}
 
 
 def capture(pid):
@@ -77,6 +78,58 @@ def bind_registration(control,role,mapping,meta,tracer_pid):
     (control/(role+'-identity.json')).write_text(json.dumps(value,indent=2)+'\n')
 
 
+def bind_live_child(control,request):
+    """Resolve a still-live role child without waiting for or reaping it."""
+    if int(request['owner_stat'].split()[0])!=request['owner_pid']or int(request['child_stat'].split()[0])!=request['child_pid']:
+        raise RuntimeError('observer child guest identity contradiction')
+    matches=[]
+    for role in ROLES:
+        path=control/(role+'-identity.json')
+        if path.exists():
+            b=json.loads(path.read_text())
+            if b['tracee']['nspid'][-1]==request['owner_pid']and b['tracee']['starttime']==generation(request['owner_stat']):matches.append((role,b))
+    if len(matches)!=1:raise RuntimeError('observer child owner mapping missing or ambiguous')
+    role,binding=matches[0];owner=capture(binding['tracee']['pid']);pids=set()
+    if request['collector_sha256']!=sources()['namespace_collector.py']:
+        raise RuntimeError('observer child collector source mismatch')
+    for task in Path(f"/proc/{owner['pid']}/task").iterdir():pids.update(int(x)for x in(task/'children').read_text().split())
+    found=[]
+    for pid in pids:
+        child=capture(pid)
+        if child['nspid'][-1]==request['child_pid']and child['starttime']==generation(request['child_stat']):found.append(child)
+    if len(found)!=1:raise RuntimeError('observer child host generation missing or ambiguous')
+    child=found[0]
+    if (checked(owner)!=checked(binding['tracee'])or child['parent_pid']!=owner['pid']or child['pidns']!=owner['pidns']or
+        child['uids']!=owner['uids']or int(child['netns'].split('[')[1][:-1])!=request['namespace_inode']):
+        raise RuntimeError('observer child owner or namespace contradiction')
+    value=dict(context=load_context(control),role=role,owner=owner,child=child,request=request)
+    path=control/f"child-{child['pid']}-{child['starttime']}.json"
+    if path.exists():raise RuntimeError('duplicate observer child registration')
+    path.write_text(json.dumps(value,indent=2)+'\n');return value
+
+
+def register_collector(ledger,process,namespace_inode):
+    """Add identity serialization while retaining the ledger's sole wait owner."""
+    request=dict(command='observer-child',owner_pid=os.getpid(),owner_stat=Path('/proc/self/stat').read_text(),
+         child_pid=process.pid,child_stat=Path(f'/proc/{process.pid}/stat').read_text(),namespace_inode=namespace_inode,
+         collector_sha256=hashlib.sha256(Path(__file__).with_name('namespace_collector.py').read_bytes()).hexdigest())
+    with socket.socket(socket.AF_UNIX,socket.SOCK_STREAM)as channel:
+        channel.settimeout(5);channel.connect(os.environ['KEENPROXY_OBSERVER_CONTROL']+'/socket')
+        channel.sendall(json.dumps(request).encode()+b'\n');raw=bytearray()
+        while not raw.endswith(b'\n'):
+            part=channel.recv(4096)
+            if not part or len(raw)+len(part)>2*1024**2:raise RuntimeError('observer child binding response incomplete')
+            raw.extend(part)
+    value=json.loads(raw)
+    if 'error'in value:raise RuntimeError(value['error'])
+    if value['request']!=request:raise RuntimeError('observer child response provenance mismatch')
+    if not hasattr(ledger,'role_child_bindings'):
+        ledger.role_child_bindings=[];original=ledger.snapshot
+        def snapshot():return dict(original(),role_child_bindings=list(ledger.role_child_bindings))
+        ledger.snapshot=snapshot
+    ledger.role_child_bindings.append(value)
+
+
 def checked(value):
     raw=value['stat']
     if (int(raw.split()[0])!=value['pid']or generation(raw)!=value['starttime']or parent(raw)!=value['parent_pid']or
@@ -93,6 +146,7 @@ def build(control,bank,external,roles,manager):
              expected_roles=list(ROLES),covered_host=external,manager=manager,roles={},summaries=roles)
         meta=json.loads((control/'container.json').read_text())
         value['container']=dict(id=meta['Id'],owner=meta['Config']['Labels']['keenproxy.memory.owner'],image=meta['Image'])
+        value['descendant_bindings']=[json.loads(p.read_text())for p in sorted(control.glob('child-*.json'))]
         for role in ROLES:
             value['roles'][role]={key:json.loads((directory/(role+suffix)).read_text())for key,directory,suffix in
                 (('mapping',control,'-mapping.json'),('trace',control,'-trace.json'),
@@ -127,7 +181,7 @@ def validate(value):
     manager_identity=value['manager'].get('process_identity')
     if manager_identity is None or checked(manager_identity)[0]!=manager['pid']or not ledger['at_ns']<=manager_identity['at_ns']<=host['finished_ns']:
         raise RuntimeError('normalized manager generation or lifetime missing')
-    identities=set();tracees=set();tracers=set();containers=set();pidns=set();normalized=0;cpu=0
+    identities=set();tracees=set();tracers=set();containers=set();pidns=set();normalized=0;cpu=0;bound_children=[]
     child_ids=ledger.get('host_child_identities')
     if child_ids is None or len(child_ids)!=len(ledger['children']):raise RuntimeError('normalized host descendant identity missing')
     host_children={}
@@ -189,11 +243,33 @@ def validate(value):
         receipt=terminal['observer_receipt']
         # Older role-owned child receipts have no host generation. Preserve
         # that gap instead of treating a guest PID as a host process identity.
-        if receipt['children']or receipt['started_children']!=0:
+        child_bindings=receipt.get('role_child_bindings',[])
+        if len(child_bindings)!=len(receipt['children'])or receipt['started_children']!=len(receipt['children']):
             raise RuntimeError('normalized role descendant host generation unavailable')
+        child_cpu=0
+        for descendant in receipt['children']:
+            candidates=[b for b in child_bindings if b['request']['child_pid']==descendant['pid']]
+            if len(candidates)!=1:raise RuntimeError('normalized role descendant binding missing or duplicate')
+            b=candidates[0];key=checked(b['child'])
+            if key in identities or key in tracees:raise RuntimeError('normalized role descendant identity overlap')
+            if (b['context']!=context or b['role']!=role or checked(b['owner'])!=root_key or
+                b['request']['collector_sha256']!=context['producer_sources']['namespace_collector.py']or
+                b['child']['parent_pid']!=root['pid']or b['child']['uids']!=root['uids']or
+                b['child']['boot_id']!=context['boot_id']or b['owner']['boot_id']!=context['boot_id']or
+                b['request']['owner_pid']!=mapping['guest_pid']or generation(b['request']['owner_stat'])!=root_key[1]or
+                int(b['request']['owner_stat'].split()[0])!=mapping['guest_pid']or
+                b['child']['nspid'][-1]!=descendant['pid']or int(b['request']['child_stat'].split()[0])!=descendant['pid']or
+                b['child']['pidns']!=root['pidns']or int(b['child']['netns'].split('[')[1][:-1])!=b['request']['namespace_inode']or
+                generation(b['request']['child_stat'])!=key[1]or descendant['parent_pid']!=mapping['guest_pid']or
+                not descendant['started_ns']<=b['child']['at_ns']<=descendant['reaped_ns']<=terminal['at_ns']or descendant['status']!=0):
+                raise RuntimeError('normalized role descendant generation owner or namespace contradiction')
+            if sum(record==b for record in value.get('descendant_bindings',[]))!=1:
+                raise RuntimeError('normalized role descendant producer provenance mismatch')
+            bound_children.append(key)
+            identities.add(key);tracees.add(key);child_cpu+=descendant['user_ns']+descendant['system_ns']
         if (terminal['pid']!=mapping['guest_pid']or receipt['process_id']!=terminal['pid']or
             not terminal['complete']or not receipt['complete']or receipt['errors']or trace['status']!=0 or
-            receipt['child_cpu_ns']!=0 or not receipt['at_ns']<=terminal['at_ns']or
+            receipt['child_cpu_ns']!=child_cpu or not receipt['at_ns']<=terminal['at_ns']or
             not terminal['attestation']['exit_callback_registered_first']or
             not terminal['attestation']['workload_end_ns']<=terminal['at_ns']):
             raise RuntimeError('normalized terminal accounting incomplete')
@@ -216,6 +292,8 @@ def validate(value):
         if not container['id']or not container['owner']or not container['image']:raise RuntimeError('normalized container provenance missing')
         containers.add((container['id'],container['owner']));pidns.add(root['pidns'])
     if len(containers)!=1 or len(pidns)!=1:raise RuntimeError('normalized container membership contradiction')
+    if len(bound_children)!=len(value.get('descendant_bindings',[])):
+        raise RuntimeError('normalized role descendant producer membership incomplete')
     if host['inclusive_cpu_ns']<normalized:raise RuntimeError('normalized covered host counter contradiction')
     return dict(context=context,identities=identities,tracees=tracees,tracers=tracers,containers=containers,pidns=pidns,
                 base_cpu_ns=cpu+host['inclusive_cpu_ns']-normalized,covered_host=host)

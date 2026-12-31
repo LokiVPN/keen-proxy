@@ -33,6 +33,14 @@ def role_worker(role,root):
         channel.settimeout(5);channel.connect('/observer-control/socket');channel.sendall(json.dumps(request).encode()+b'\n')
         if channel.recv(64)!=b'attached\n':raise RuntimeError('own role registration refused')
     children=[]
+    collector=None
+    if role=='echo':
+        from namespace_collector import Collector
+        @ledger.measure('namespace-child-setup')
+        def start_collector():
+            c=Collector(ledger,os.getpid(),optimized=True)
+            save(root/'echo-namespace.json',c.capture());return c
+        collector=start_collector()
     if role=='resources':
         for name in ('echo','client'):
             children.append(subprocess.Popen([sys.executable,'-B',__file__,'role',name,str(root)]))
@@ -44,6 +52,7 @@ def role_worker(role,root):
     observed_work()
     for child in children:
         if child.wait()!=0:raise RuntimeError('own role child failed')
+    if collector is not None:ledger.measure('namespace-child-close')(collector.close)()
     ledger.close()
 
 
@@ -56,7 +65,8 @@ def measured(root,image):
     try:
         cid=command('docker','create','--label','keenproxy.memory.owner='+owner,'--network','none',
              '--privileged','--memory','2g','--memory-swap','2g','--cpus','2','--cpuset-cpus','0-1',
-             '--entrypoint','python3','-v',str(Path(__file__).parent.resolve())+':/observer:ro',
+             '--entrypoint','python3','-e','KEENPROXY_EXACT_BINDING=1','-e','KEENPROXY_OBSERVER_CONTROL=/observer-control',
+             '-v',str(Path(__file__).parent.resolve())+':/observer:ro',
              '-v',str(bank.resolve())+':/bank','-v',str(control.resolve())+':/observer-control',image,
              '-B','/observer/normalization_identity_probe.py','role','resources','/bank')
         command('docker','start',cid)
@@ -240,6 +250,40 @@ def controls(root):
         if fault in specific and answer['error']!=specific[fault]:
             raise RuntimeError('identity refusal obscured by another defect: '+fault+': '+answer['error'])
     save(root/'derived-refusals.json',results)
+    child_cases={};receipt=inventory['roles']['echo']['terminal']['observer_receipt']
+    if len(receipt['children'])!=1 or receipt['child_cpu_ns']<=0 or len(receipt['role_child_bindings'])!=1:
+        raise RuntimeError('real namespace child missing or zero CPU')
+    child=receipt['children'][0];binding=receipt['role_child_bindings'][0]
+    if binding['child']['pid']in{r['binding']['tracee']['pid']for r in inventory['roles'].values()}:
+        raise RuntimeError('namespace child was substituted by a role root')
+    for fault in ('missing-host-binding','same-pid-generation','owner','namespace','missing-receipt','double-binding','handoff-overlap'):
+        broken=copy.deepcopy(good);r=broken['scope']['normalization_identity']['roles']['echo']['terminal']['observer_receipt']
+        b=r['role_child_bindings'][0]
+        if fault=='missing-host-binding':del r['role_child_bindings']
+        elif fault=='same-pid-generation':b['child']['starttime']+=1
+        elif fault=='owner':b['owner']=copy.deepcopy(inventory['roles']['resources']['binding']['tracee'])
+        elif fault=='namespace':b['child']['netns']='net:[0]'
+        elif fault=='missing-receipt':r['children']=[]
+        elif fault=='double-binding':
+            r['role_child_bindings'].append(copy.deepcopy(b));r['children'].append(copy.deepcopy(r['children'][0]))
+            r['started_children']+=1;r['child_cpu_ns']*=2
+        else:
+            external_binding=broken['scope']['outside'][0]
+            raw=external_binding['trace']['identity_before'];head,tail=raw.rsplit(')',1);fields=tail.split()
+            fields[19]=str(b['child']['starttime']);external_binding['trace']['pid']=b['child']['pid']
+            external_binding['trace']['identity_before']=str(b['child']['pid'])+head[head.index(' '):]+') '+' '.join(fields)+'\n'
+        answer=reconcile(broken,external)
+        if answer['complete']or answer['observer_cpu_ns']is not None:raise RuntimeError('role child corruption admitted: '+fault)
+        if fault=='missing-host-binding'and answer['error']!='normalized role descendant host generation unavailable':
+            raise RuntimeError('original child refusal was not reproduced')
+        if fault=='handoff-overlap'and answer['error']!='external process overlaps normalized scope':
+            raise RuntimeError('child/handoff overlap masked by another refusal')
+        child_cases[fault]=dict(derived_only=True,sealed=broken,result=answer)
+    save(root/'child-refusals.json',child_cases)
+    save(root/'child-accounting.json',dict(child_receipt=child,live_host_binding=binding,
+         original_refusal=child_cases['missing-host-binding']['result'],included_once_cpu_ns=receipt['child_cpu_ns'],
+         formula='echo observer = scoped self + child wait4 + role terminal tail; raw parent includes child, never added twice',
+         resource_window_seconds=None,admitted=False))
     save(root/'result.json',dict(actual=actual,derived_controls=len(results),no_traffic=True,no_awg_attribution=True,
          outside='test orchestration/image setup and fixed independent meter; GNU time separate'))
 

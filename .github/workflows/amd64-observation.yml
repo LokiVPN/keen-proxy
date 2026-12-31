@@ -13,7 +13,7 @@ concurrency:
 
 jobs:
   validate:
-    name: Normalized process identities and external handoff (no traffic)
+    name: Real observer child identity and CPU (no traffic)
     permissions:
       contents: read
       actions: read
@@ -21,7 +21,7 @@ jobs:
       github.repository_id == '1467580052' &&
       github.ref == 'refs/heads/chore/awg-amd64-observation' &&
       github.event_name == 'push' && github.event.deleted == false &&
-      github.event.before == '55b439ef5153c8ad7400a9c6973d9eb33b9d5430' &&
+      github.event.before == '5fda074dc4166cbb5277e830136452a3b0900bc4' &&
       github.event.created == false && github.event.forced == false && github.run_attempt == 1
     runs-on: ubuntu-24.04
     timeout-minutes: 10
@@ -40,7 +40,7 @@ jobs:
           python3 -B -m py_compile test/release-observation/*.py
           python3 -B -m py_compile test/openwrt/crash.py test/openwrt/qemu.py
           make check-language
-      - name: Verify nonempty normalized identities and one disjoint handoff
+      - name: Verify real namespace child through normalization and handoff
         env:
           KEENPROXY_NO_LOAD: "1"
           GITHUB_TOKEN: ${{ github.token }}
@@ -52,7 +52,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: normalization-identity-${{ github.run_id }}-${{ github.run_attempt }}
+          name: observer-child-${{ github.run_id }}-${{ github.run_attempt }}
           retention-days: 14
           if-no-files-found: error
           path: ${{ runner.temp }}/phase-audit/

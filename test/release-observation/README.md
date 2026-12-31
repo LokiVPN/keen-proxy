@@ -881,8 +881,8 @@ or clearing summaries cannot establish disjointness. An explicitly host-only B
 must equal its covered host counters and contain no normalized-role summary.
 
 Role-owned observer child receipts from the earlier producer lack host-coordinate
-generations. They are explicitly incomplete for this identity contract; guest
-PIDs are never imputed as host identities. Full workload attribution remains
+generations. Without a live binding they remain incomplete; guest PIDs are never
+imputed as host identities. Full workload attribution remains
 blocked when those descendants, mixed make phases or real handoff evidence are
 unresolved. Earlier arithmetic is retained as raw/preliminary evidence, not a
 new final admission. No old receipt is repaired by a later read.
@@ -893,8 +893,8 @@ retained mixed/missing-handoff bounds. It does not combine that runner with the
 new one. A new bounded no-traffic case creates three own processes in one owned
 network-none container and a separate handoff while those processes are alive.
 The real host registration, terminal normalization, final_accounting, set_scope
-and outer exact wait4 form the positive producer-to-consumer path. Its ledgers
-have no observer-owned role children; workload child roles are all three mapped
+and outer exact wait4 form the positive producer-to-consumer path. The preceding
+version had no observer-owned role children; workload child roles were all three mapped
 roots and their reaped usage is normalized without double addition. No existing
 network scenario or container-entry matrix is repeated.
 
@@ -906,3 +906,30 @@ serialization and exit remain inside the measured launcher; image/test fixture
 setup and the fixed external meter remain declared test instrumentation. GNU
 time is separate. There is no resource-frame window, 5% result, timeout, ACK or
 AWG attribution in this control. The excluded AWG command and guard are unchanged.
+
+## Live namespace collector child binding
+
+The selected namespace collector requests a host binding after its first real
+capture, while its actual persistent child remains alive awaiting stdin. The
+existing host control channel resolves the registered role owner, enumerates
+that owner's task children once, and matches guest PID/starttime to a host
+PID/starttime. Parent generation, UID, PID namespace, actual target network
+namespace and invocation are retained. Binding failure remains an error with
+no retry-to-success. No wait or tracer for the child is added: Accounting and
+Collector.close still own its single final wait4.
+
+The identity binding travels in the role's existing ledger snapshot and terminal
+receipt. Normalization adds its wait4 CPU once to scoped role CPU and the final
+role tail; the parent's inclusive exit usage already contains the child and is
+not added again. Absent, contradictory, repeated or overlapping child membership
+cannot yield a complete exact CPU. Default/original does not opt into the new
+binding. Selected staging includes the identity module and its manifest hash;
+observer.py and application I/O remain unchanged.
+
+The next no-traffic control extends the existing joint producer/consumer case
+with one actual optimized Collector using nsenter into its own network namespace.
+It creates no TCP workload. Raw namespace output, host binding and ledger child
+exit are retained; nonzero child CPU is required. The earlier 21 controls remain,
+with seven additional derived missing-binding, generation, owner, namespace,
+missing-receipt, double-inclusion and handoff-overlap cases. Their inputs are
+clearly derivative. No test wall duration is a resource window or 5% result.
