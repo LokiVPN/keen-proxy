@@ -112,7 +112,7 @@ class Producer:
             self.record('sample-begin',dict(sample_id=self.local.sample_id,reader_tid=threading.get_native_id()))
     def sample_end(self):
         error=sys.exc_info()[1]
-        self.record("sample-end",dict(sample_id=self.local.sample_id,error=type(error).__name__if error else None,errno=getattr(error,"errno",None)))
+        self.record("sample-end",dict(sample_id=self.local.sample_id,error=type(error).__name__ if error else None,errno=getattr(error,"errno",None)))
         self.local.sample_id=None;self.local.phase=None;self.local.collection_id=None;self.local.registration_id=None
     def scheduled(self,value):
         with self.lock:
