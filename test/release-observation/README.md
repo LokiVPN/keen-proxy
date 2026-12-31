@@ -130,3 +130,21 @@ the collector processes themselves are measured through actual exit.
 The old failed quality verdict is unchanged. Socket and namespace target
 periods remain 0.1 and 0.2 seconds; limits, timeouts and all mappings remain
 unchanged. Corrected accounting does not promise a lower cost or a pass.
+
+The next isolated comparison runs no AWG or LuCI. It compares the unchanged
+two-family collector against Linux TCPDIAG_GETSOCK compatibility dumps, which
+return both IPv4 and IPv6 in one TCP-table walk, at the same 0.2-second target.
+Static IPv4 and IPv6 sockets retain unread bytes for ACK/window/queue/cookie
+parity checks and comparison with original ss output. Original/combined order
+is reversed in a second pair; all samples and CPU receipts are retained.
+
+An external harness owns those synthetic sockets; pure collector workers own
+no workload. Their lifetime wait4 includes imports, collection, serialization
+and exit. Separately reaped child receipts are subtracted only to show direct
+parent CPU; the scored worker total already includes them once. A boundary
+contract deliberately spends CPU after its internal final read and creates
+nonzero/timeout children. Missing data fails the comparison. Harness/fixture
+CPU is outside worker CPU and no AWG denominator or quality gate is changed.
+This establishes an external boundary for pure observer processes; it does
+not yet close the terminal tail in the mixed-process AWG fixture. AWG remains
+disabled pending results and a separately verified integration of that boundary.

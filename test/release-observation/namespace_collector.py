@@ -77,17 +77,22 @@ def process_cpu():
     return {'user_ns': round(usage.ru_utime*1e9), 'system_ns': round(usage.ru_stime*1e9)}
 
 
-def dump(netlink, sequence):
+def dump(netlink, sequence, combined=False):
     """Request both address families, rejecting interrupted/truncated dumps."""
     rows, output, phases = [], [], []
-    for family in (socket.AF_INET, socket.AF_INET6):
+    # Linux inet_diag_dump_compat uses AF_UNSPEC and walks the TCP table once.
+    # Keep the original two-family path as the measured comparison/control.
+    for family in ((socket.AF_UNSPEC,) if combined else (socket.AF_INET, socket.AF_INET6)):
         phase = {'family': family, 'started_ns': time.monotonic_ns(),
                  'cpu_before': process_cpu(), 'recv_calls': 0, 'recv_cpu_ns': 0,
                  'records_before': len(rows)}
         sequence += 1
-        request = struct.pack('=BBBBI', family, socket.IPPROTO_TCP, 67, 0, SS_DEFAULT_STATES) + bytes(48)
+        request = (struct.pack('=BBBB', 0, 0, 0, 67) + bytes(48) +
+                   struct.pack('=II', SS_DEFAULT_STATES, 0)) if combined else (
+                   struct.pack('=BBBBI', family, socket.IPPROTO_TCP, 67, 0, SS_DEFAULT_STATES) + bytes(48))
+        message_type = 18 if combined else 20
         cpu = time.thread_time_ns()
-        netlink.send(struct.pack('=IHHII', 16+len(request), 20, 0x301, sequence, 0)+request)
+        netlink.send(struct.pack('=IHHII', 16+len(request), message_type, 0x301, sequence, 0)+request)
         phase['send_cpu_ns'] = time.thread_time_ns()-cpu
         done = False
         while not done:
@@ -109,7 +114,7 @@ def dump(netlink, sequence):
                     if len(body) >= 4 and struct.unpack_from('=i', body)[0]:
                         raise RuntimeError('netlink dump failed')
                     done = True
-                elif kind == 20:
+                elif kind == message_type:
                     row = decode(body, retain_raw=False)
                     output.append(summary_line(row))
                     rows.append(base64.b64encode(zlib.compress(body,1)).decode())
