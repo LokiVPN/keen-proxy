@@ -166,7 +166,10 @@ def reconcile(sealed,external):
                 starttime(mapping['host_stat'])!=key[1]or int(mapping['host_stat'].split()[0])!=trace['pid']or
                 not mapping['owner']or not mapping['container']or
                 parent in {sealed['pid'],waiter['pid'],*(row['pid']for row in all_children)}or
-                bundle.get('diagnostic_boundary')!='evidence-handoff' or bundle.get('source_sha256')is None or
+                not(bundle.get('diagnostic_boundary')=='evidence-handoff'or
+                    bundle.get('diagnostic_boundary')=='diagnostic-results-producer'and
+                    name=='diagnostic-results-producer'and scope['measure_only']and
+                    scope.get('base_normalization_kind')=='host-only')or bundle.get('source_sha256')is None or
                 len(bundle['source_sha256'])!=64 or any(c not in '0123456789abcdef'for c in bundle['source_sha256'])or
                 mapping.get('source_sha256')!=bundle['source_sha256']):
                 raise RuntimeError('external tracee ownership or source incomplete')
@@ -248,9 +251,10 @@ def launch(argv,destination):
         child=subprocess.Popen([argv[0],'-B',argv[1],MARKER,str(parent),str(parent_start),str(receipt),*argv[2:]])
         before=Path(f'/proc/{child.pid}/stat').read_text()
         found,status,usage=os.wait4(child.pid,0);child.returncode=os.waitstatus_to_exitcode(status)
-        external=dict(pid=found,parent_pid=parent,starttime=starttime(before),identity_before=before,
+        external=dict(pid=found,parent_pid=parent,parent_starttime=parent_start,starttime=starttime(before),identity_before=before,
              started_ns=began,finished_ns=time.monotonic_ns(),status=status,
-             inclusive_cpu_ns=round((usage.ru_utime+usage.ru_stime)*1e9),maximum_rss_kib=usage.ru_maxrss)
+             inclusive_cpu_ns=round((usage.ru_utime+usage.ru_stime)*1e9),maximum_rss_kib=usage.ru_maxrss,
+             user_seconds=usage.ru_utime,system_seconds=usage.ru_stime)
         try:sealed=json.loads(receipt.read_text())if receipt.exists()else None
         except (OSError,ValueError):sealed=None
         result=reconcile(sealed,external)
@@ -295,7 +299,8 @@ def wait_child(process,started_ns=None):
         raise
     process.returncode=os.waitstatus_to_exitcode(status)
     return dict(pid=found,parent_pid=os.getpid(),identity_before=before,starttime=starttime(before),started_ns=began,
-         finished_ns=time.monotonic_ns(),status=status,inclusive_cpu_ns=round((usage.ru_utime+usage.ru_stime)*1e9))
+         finished_ns=time.monotonic_ns(),status=status,inclusive_cpu_ns=round((usage.ru_utime+usage.ru_stime)*1e9),
+         user_seconds=usage.ru_utime,system_seconds=usage.ru_stime)
 
 
 def covered_receipt(value):

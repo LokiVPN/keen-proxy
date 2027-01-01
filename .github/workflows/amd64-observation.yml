@@ -13,7 +13,7 @@ concurrency:
 
 jobs:
   validate:
-    name: Real selected make preparation prefix (no traffic)
+    name: Native selected ownership handoff (no traffic)
     permissions:
       contents: read
       actions: read
@@ -21,7 +21,7 @@ jobs:
       github.repository_id == '1467580052' &&
       github.ref == 'refs/heads/chore/awg-amd64-observation' &&
       github.event_name == 'push' && github.event.deleted == false &&
-      github.event.before == 'eb403e2f0add9cb9e20bb7e9a6c20efd4dbad93e' &&
+      github.event.before == '13ce3507b72605e2c9c91c6891253a28cada42b9' &&
       github.event.created == false && github.event.forced == false && github.run_attempt == 1
     runs-on: ubuntu-24.04
     timeout-minutes: 10
@@ -37,22 +37,39 @@ jobs:
           python3 -B -m unittest discover -s test/release-observation -p 'test_final_accounting.py' -v
           python3 -B -m unittest discover -s test/release-observation -p 'test_selected_identity.py' -v
           python3 -B -m unittest discover -s test/release-observation -p 'test_observation_quality.py' -v
+          python3 -B -m unittest discover -s test/release-observation -p 'test_native_handoff.py' -v
           python3 -B -m py_compile test/release-observation/*.py
           python3 -B -m py_compile test/openwrt/crash.py test/openwrt/qemu.py
           make check-language
-      - name: Verify native make copy and mandatory pre-build stop
+      - name: Prepare the existing native image separately from measurement
         env:
           KEENPROXY_NO_LOAD: "1"
         run: |
           mkdir -p "$RUNNER_TEMP/phase-audit"
-          /usr/bin/time -v -o "$RUNNER_TEMP/phase-audit/make-prefix-time.txt" \
-            python3 -B test/release-observation/make_prefix_probe.py \
-              --root "$RUNNER_TEMP/phase-audit/make-prefix" --mode selected-fixture-copy-only-v1
+          /usr/bin/time -v -o "$RUNNER_TEMP/phase-audit/image-preparation-time.txt" \
+            python3 -B test/release-observation/native_handoff_probe.py \
+              prepare-image "$RUNNER_TEMP/phase-audit/image-preparation"
+      - name: Verify native lifecycle, live transfer and exact overlap
+        env:
+          KEENPROXY_NO_LOAD: "1"
+        run: |
+          mkdir -p "$RUNNER_TEMP/phase-audit"
+          /usr/bin/time -v -o "$RUNNER_TEMP/phase-audit/native-handoff-time.txt" \
+            python3 -B test/release-observation/native_handoff_probe.py \
+              --root "$RUNNER_TEMP/phase-audit/native-handoff" --mode selected-native-handoff-only-v1 \
+              --image-manifest "$RUNNER_TEMP/phase-audit/image-preparation/image.json"
+      - name: Remove only the separately prepared owned image
+        if: always()
+        env:
+          KEENPROXY_NO_LOAD: "1"
+        run: |
+          python3 -B test/release-observation/native_handoff_probe.py \
+            cleanup-image "$RUNNER_TEMP/phase-audit/image-preparation"
       - name: Preserve normalized identities, raw wait4 and derived refusals
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: make-prefix-${{ github.run_id }}-${{ github.run_attempt }}
+          name: native-handoff-${{ github.run_id }}-${{ github.run_attempt }}
           retention-days: 14
           if-no-files-found: error
           path: ${{ runner.temp }}/phase-audit/
