@@ -12,6 +12,7 @@ from unittest.mock import patch
 import urllib.request
 import zipfile
 from sampler_checks import SafeRedirect
+from common import REPO
 import normalization_identity as ni
 from run_awg import final_accounting
 from observation_quality import observation_quality
@@ -25,7 +26,7 @@ class FailedRoleAccounting(unittest.TestCase):
     def setUpClass(cls):
         if os.environ.get('GITHUB_ACTIONS')!='true':raise RuntimeError('saved-data CI only')
         cls.root=Path(os.environ['RUNNER_TEMP'])/'phase-audit';cls.root.mkdir(parents=True,exist_ok=True)
-        req=urllib.request.Request('https://api.github.com/repos/LokiVPN/keen-proxy/actions/artifacts/18392194393/zip',headers={'Authorization':'Bearer '+os.environ['GITHUB_TOKEN'],'Accept':'application/vnd.github+json'})
+        req=urllib.request.Request(f'https://api.github.com/repos/{REPO}/actions/artifacts/18392194393/zip',headers={'Authorization':'Bearer '+os.environ['GITHUB_TOKEN'],'Accept':'application/vnd.github+json'})
         with urllib.request.build_opener(SafeRedirect).open(req,timeout=60)as response:raw=response.read(5019245)
         if len(raw)!=5019244 or hashlib.sha256(raw).hexdigest()!=DIGEST:raise RuntimeError('original artifact mismatch')
         archive=cls.root/'original-18392194393.zip';archive.write_bytes(raw)
