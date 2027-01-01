@@ -21,7 +21,7 @@ jobs:
       github.repository_id == '1467580052' &&
       github.ref == 'refs/heads/chore/awg-amd64-observation' &&
       github.event_name == 'push' && github.event.deleted == false &&
-      github.event.before == 'a3a633d021f9b629e028735bb2071fb0f46dc443' &&
+      github.event.before == 'ef5df7bdfe1cc438d896c6656a3931142ef159d3' &&
       github.event.created == false && github.event.forced == false && github.run_attempt == 1
     runs-on: ubuntu-24.04
     timeout-minutes: 10
@@ -35,7 +35,7 @@ jobs:
           GITHUB_TOKEN: ${{ github.token }}
         run: |
           mkdir -p "$RUNNER_TEMP/phase-audit"
-          /usr/bin/time -v -o "$RUNNER_TEMP/phase-audit/external-time.txt" python3 -B test/release-observation/compare_summary.py "$RUNNER_TEMP/phase-audit"
+          /usr/bin/time -v -o "$RUNNER_TEMP/phase-audit/external-time.txt" python3 -B test/release-observation/compare_summary.py "$RUNNER_TEMP/phase-audit/run"
           python3 -B -m py_compile test/release-observation/summary_candidate.py test/release-observation/compare_summary.py
           make check-language
       - name: Preserve original input and every pair receipt
