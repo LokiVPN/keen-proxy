@@ -141,18 +141,22 @@ def install(o,producer=None):
                 if int(fields[1])!=os.getpid():raise RuntimeError('selected target is not a fixture child')
                 targets[label]=dict(pid=pid,starttime=start(pid,pid),stat=stat,pidns=os.readlink(f'/proc/{pid}/ns/pid'),netns=os.readlink(f'/proc/{pid}/ns/net'))
                 emit('target',dict(label=label,record=targets[label]))
-    def recorded_observe(kind,cid=None,_receipt_state=None,**kwargs):
+    def recorded_observe(kind,cid=None,_receipt_state=None,_native_attempt=None,**kwargs):
         with lock:
             if kind=='open'or kind.startswith('client'):
                 thread=threading.current_thread();register(os.getpid(),thread.native_id,thread)
             result=original['observe'](kind,cid,**kwargs)
             _receipt_state.update(called=True,result=result)
-            if kind in ('begin','end','timeout','close'):
+            if kind in ('begin','end','timeout','close','native-error'):
                 with o.LOCK:
                     row=o.ROWS.get(result)
                     if row:
                         tcp=row.get('timeout_tcp')if kind=='timeout'else row.get('final_tcp')if kind=='close'else row.get('begin_tcp')
                         receipt={k:copy.deepcopy(row.get(k))for k in ('cid','tid','stream','op','action','pending','local','peer','begin_ns','request_bytes','written_total','write_frontier','write_attribution')}
+                        if _native_attempt is not None:
+                            receipt['native_attempt']=list(_native_attempt)
+                            receipt['native_socket_fd']=row['socket'].fileno()
+                            if kind in('end','native-error'):tcp=o.tcp_info(row['socket'])
                         receipt['task_identity']=dict(pid=os.getpid(),tid=row['tid'],starttime=owners.get((os.getpid(),row['tid'])),fds=list(files.get((os.getpid(),row['tid']),[])))
                         if producer:receipt['task_identity']['producer_registration_id']=registrations.get((os.getpid(),row['tid']),{}).get('producer_registration_id')
                         receipt.update(event=kind,at_ns=time.monotonic_ns(),tcp=copy.deepcopy(tcp),eligible=bool(kind!='close' and not row.get('closed')and row.get('action')=='write' and row.get('write_frontier',{}).get('op')==row['op']and row.get('write_frontier',{}).get('complete')and tcp and valid(tcp)))
@@ -160,7 +164,7 @@ def install(o,producer=None):
                         if timeout_binding:
                             receipt['timeout_ns']=row.get('timeout_ns')
                             receipt['last_completed_write']=copy.deepcopy(row.get('last_completed_write'))
-                        if (kind=='begin' or (timeout_binding and kind=='timeout'))and receipt['eligible']and os.environ.get('KEENPROXY_EXACT_BINDING')=='1':
+                        if (kind=='begin' or (timeout_binding and kind=='timeout')or(_native_attempt is not None and kind in('end','native-error')))and receipt['eligible']and os.environ.get('KEENPROXY_EXACT_BINDING')=='1':
                             from active_binding import capture
                             key=(os.getpid(),row['tid'])
                             try:
@@ -173,7 +177,7 @@ def install(o,producer=None):
                             except Exception as exc:
                                 receipt['eligible']=False;receipt['binding_error']=type(exc).__name__
                                 o.error('exact callback identity incomplete')
-                        if timeout_binding and kind in ('begin','timeout')and row.get('action')=='write':bound_callbacks.append(copy.deepcopy(receipt))
+                        if timeout_binding and (kind in('begin','timeout')or(_native_attempt is not None and kind in('end','native-error')))and row.get('action')=='write':bound_callbacks.append(copy.deepcopy(receipt))
                         if kind=='begin':
                             attempted[result]=receipt
                             if receipt['eligible']:active[result]=copy.deepcopy(receipt)
@@ -191,7 +195,8 @@ def install(o,producer=None):
         except Exception as exc:
             o.error('selected callback '+type(exc).__name__)
             if state.get('called'):return state['result']
-            result=original['observe'](kind,cid,**kwargs);state.update(called=True,result=result);return result
+            fallback={k:v for k,v in kwargs.items()if k!='_native_attempt'}
+            result=original['observe'](kind,cid,**fallback);state.update(called=True,result=result);return result
         finally:
             if producer:
                 with o.LOCK:

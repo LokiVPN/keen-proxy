@@ -120,6 +120,9 @@ def analyze(root):
     from observation_quality import load_selected,observation_quality
     from write_frontier import classify
     bank=root/'results/observer';evidence=root/'gather';evidence.mkdir()
+    gather_error=None
+    try:gather_bank(bank,evidence)
+    except Exception as exc:gather_error=exc
     values=load_selected(bank);echo=values['echo'];summaries={r:json.loads((bank/(r+'-summary.json')).read_text())for r in values}
     frames=[json.loads(l)for l in(bank/'resources.jsonl').read_text().splitlines()]
     accounting=json.loads((root/'accounting.json').read_text())
@@ -129,9 +132,77 @@ def analyze(root):
         except Exception as exc:decisions[name]=dict(executed=True,error=type(exc).__name__+': '+str(exc))
         write(root/'independent.json',decisions)
     def gathered():
-        gather_bank(bank,evidence);gather_native(root/'results/server-active.json',evidence)
+        echo['native_publication']=gather_native(root/'results/server-active.json',evidence)
+        echo['native_owner']=values['resources']['targets']['server']
+        if gather_error is not None:raise gather_error
         result=read_gathered(evidence);write(root/'native-joins.json',result);return result
     independent('gather-native-reference',gathered)
+    def native_source():
+        from operation_check import load_journal,expected
+        from native_write import format_budget
+        source=load_journal(evidence);connections,attempts=expected(source)
+        for name in('native-writes.jsonl','native-writes-manifest.json'):
+            if (bank/name).read_bytes()!=(evidence/name).read_bytes():raise RuntimeError('native source gather changed bytes')
+        return dict(complete=True,manifest=source['manifest'],format_budget=format_budget(),
+                    connections=[dict(sid=sid,writes=c['n'],completed_bytes=c['completed'],
+                        zero_writes=c['n']==0,header=c['header'],close_ns=c['close'])for sid,c in connections.items()],
+                    multiple_writes=any(c['n']>1 for c in connections.values()),
+                    outcomes={s:sum(a['outcome'][3]==s for a in attempts.values())for s in('ok','timeout','error')})
+    independent('native-operation-source',native_source)
+    def operations():
+        from operation_check import load_journal,check_operations
+        # The source and candidate bank must both survive their actual gather.
+        candidate=json.loads((evidence/'checkpoint-echo-selected.json').read_text())
+        if candidate!=json.loads((bank/'echo-selected.json').read_text()):raise RuntimeError('selected gather changed bank')
+        candidate['native_publication']=echo['native_publication'];candidate['native_owner']=echo['native_owner']
+        return check_operations(candidate,load_journal(evidence))
+    independent('native-operation-bijection',operations)
+    def corruptions():
+        import copy
+        from operation_check import load_journal,expected,check_operations
+        source=load_journal(evidence);connections,attempts=expected(source);answers={}
+        chosen=next((sid for sid,c in connections.items()if c['n']>=3),None)
+        if chosen is None:raise RuntimeError('no genuine three-write stream for middle/tail control')
+        keys=[k for k in attempts if k[0]==chosen];middle=keys[len(keys)//2];tail=keys[-1]
+        baseline=check_operations(echo,source)
+        def checked(name,change,reason):
+            derived=copy.deepcopy(source);candidate=copy.deepcopy(echo);change(derived,candidate)
+            verdict=check_operations(candidate,derived)
+            answers[name]=dict(derived_copy=True,expected_problem=reason,verdict=verdict,
+                               refused=not verdict['complete']and reason in verdict['problems'])
+        def remove(s,key):s['records'][:]=[r for r in s['records']if not(r[0]in('b','e')and tuple(r[1:3])==key)]
+        checked('missing-middle',lambda s,e:remove(s,middle),'attempt-sequence')
+        checked('missing-tail',lambda s,e:remove(s,tail),'close-tail')
+        def duplicate(s,e):
+            previous=keys[keys.index(middle)-1]
+            for kind in('b','e'):
+                target=next(i for i,r in enumerate(s['records'])if r[0]==kind and tuple(r[1:3])==middle)
+                s['records'][target]=copy.deepcopy(next(r for r in s['records']if r[0]==kind and tuple(r[1:3])==previous))
+        checked('duplicate-same-record-count',duplicate,'attempt-sequence')
+        def source_field(s,index,field,value):
+            row=next(r for r in s['records']if r[0]==index and tuple(r[1:3])==middle);row[field]=value
+        checked('foreign-operation',lambda s,e:source_field(s,'b',1,99),'attempt-header')
+        checked('wrong-frontier',lambda s,e:source_field(s,'b',4,attempts[middle]['begin'][4]+1),'attempt-frontier')
+        checked('wrong-outcome',lambda s,e:source_field(s,'e',3,'timeout'if attempts[middle]['outcome'][3]=='ok'else'ok'),'outcome-frontier')
+        checked('overflow',lambda s,e:s['manifest'].update(complete=False,errors=['overflow']),'journal-incomplete')
+        checked('incomplete-tail',lambda s,e:s['records'].pop(),'incomplete-native-source')
+        if baseline['membership_complete']:
+            def candidate_change(e,change):
+                row=next(r for r in e['bound_callbacks']if tuple(r['native_attempt'])==middle and r['event']=='begin');change(row)
+            checked('foreign-callback',lambda s,e:candidate_change(e,lambda r:r.update(native_attempt=[99,1])),'operation-membership')
+            checked('foreign-generation',lambda s,e:candidate_change(e,lambda r:r['task_identity'].update(starttime=r['task_identity']['starttime']+1)),'operation-owner')
+            checked('candidate-frontier',lambda s,e:candidate_change(e,lambda r:r['write_frontier'].update(prior_completed_bytes=-1)),'operation-frontier')
+            checked('candidate-outcome',lambda s,e:candidate_change(e,lambda r:r.update(written_total=-1)),'operation-outcome')
+            def unsupported(s,e):
+                row=copy.deepcopy(next(r for r in e['bound_callbacks']if r['event']=='end'))
+                row['event']='timeout';e['bound_callbacks'].append(row)
+            checked('unconfirmed-timeout',unsupported,'operation-membership')
+        else:answers['candidate-controls']=dict(executed=False,reason='original-membership-incomplete')
+        return dict(original=baseline,controls=answers,
+                    all_requested_executed='candidate-controls'not in answers,
+                    all_executed_refused=all(v.get('refused',False)for v in answers.values()),
+                    genuine_complete_positive=baseline['complete'])
+    independent('native-operation-negative-copies',corruptions)
     independent('full-original-quality',lambda:observation_quality(summaries,frames,accounting,'selected',values))
     def current():
         callbacks=echo['bound_callbacks'];proofs={x['id']:x for x in echo['exact_bindings']};answers=[]
@@ -247,6 +318,14 @@ def launcher(root):
         general=general and memory['complete']
         joins=decisions.get('gather-native-reference',{}).get('value',{}).get('reference_coverage',False)
         ack=decisions.get('pre-error-current-ack',{}).get('value',{}).get('positive',False)
+        # Preserve raw/final receipts and their derived upper value, but never
+        # present an envelope containing native sendall CPU as exact diagnostics.
+        accounting['native_journal_measurement_complete']=accounting['complete']
+        accounting['native_journal_cpu_classification']='mixed native-sendall envelope; exact diagnostic CPU unavailable'
+        accounting['native_journal_upper_cpu_seconds']=accounting.get('exclusive_cpu_seconds')
+        accounting['complete']=False
+        accounting.setdefault('errors',[]).append('native sendall envelope CPU is mixed')
+        write(exp/'accounting.json',accounting)
         set_scope(accounting,[covered_receipt(receipt)],non_cpu_admission=general and joins and ack)
         ack_result=decisions.get('pre-error-current-ack',{}).get('value')
         if ack_result is None:ack_state='unavailable'

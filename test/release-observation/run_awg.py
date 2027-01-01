@@ -45,6 +45,19 @@ class StripObserver(ast.NodeTransformer):
         return self.generic_visit(node)
 
 
+class StripNativeWrite(ast.NodeTransformer):
+    """Remove only selected ledger hooks and restore the single native sendall."""
+    def visit_Import(self,node):
+        return None if len(node.names)==1 and node.names[0].name=='native_write'else node
+    def visit_Expr(self,node):
+        call=node.value
+        if isinstance(call,ast.Call)and isinstance(call.func,ast.Attribute)and isinstance(call.func.value,ast.Name)and call.func.value.id=='_native_ops':
+            if call.func.attr=='sendall'and len(call.args)==3:
+                return ast.Expr(value=ast.Call(func=ast.Attribute(value=call.args[0],attr='sendall',ctx=ast.Load()),args=[call.args[1]],keywords=[]))
+            if call.func.attr in('install','open_connection','close_connection'):return None
+        return self.generic_visit(node)
+
+
 def observed_fixture(source, name):
     original = source
     if name == 'scenario.py':
@@ -263,7 +276,7 @@ def summarize(output, evidence, status, elapsed, supervision=None, collector="or
          if k not in ['retained_artifacts', 'diagnostic_error', 'failure_log_error']})
     value = json.loads((run/'results/stress/stress.artifacts/stress.json').read_text())
     save(evidence/'client-final.json', value)
-    gather_native(run/'results/stress/stress.artifacts/server-active.json', evidence)
+    native_publication=gather_native(run/'results/stress/stress.artifacts/server-active.json', evidence)
     state = json.loads((run/'results/stress/stress.state.json').read_text())
     save(evidence/'container-result.json', {k: state.get(k) for k in ['Status', 'ExitCode', 'OOMKilled', 'Error']})
     bank = run/'results/stress/observer'
@@ -285,8 +298,11 @@ def summarize(output, evidence, status, elapsed, supervision=None, collector="or
             shutil.copyfile(path,evidence/('supervision-'+path.name))
     save(evidence/'cpu-accounting.json', accounting)
     cpu = accounting['exclusive_cpu_seconds']
-    checks=observation_quality(summaries,frames,accounting,collector,
-        load_selected(bank)if collector=='selected'else None)
+    selected=load_selected(bank)if collector=='selected'else None
+    if selected is not None:
+        selected['echo']['native_publication']=native_publication
+        selected['echo']['native_owner']=selected['resources']['targets']['server']
+    checks=observation_quality(summaries,frames,accounting,collector,selected)
     quality=checks['quality'];mapped=checks['mapped'];tuple_coverage=checks['tuple_coverage']
     persistent=checks['persistent'];frontier_coverage=checks['frontier_coverage']
     save(evidence/'observation.json', {'source': SOURCE, 'daemon_sha256': DAEMON, 'server_sha256': SERVER,
@@ -347,15 +363,31 @@ def prepare_fixture(fixture, selected=False, entry_only=False):
         original = subprocess.check_output(['git','show',SOURCE+':test/memory/scenario.py'],text=True)
         require(ast.dump(StripObserver().visit(ast.parse(text))) == ast.dump(ast.parse(original)),
                 'native link changed original fixture logic')
+        # The native journal allocates its key and observes actual I/O outcomes,
+        # independently of selected callback/proof success.
+        text=replace_once(text,'    _observer.start("echo")\n',
+            '    _observer.start("echo")\n    import native_write as _native_ops\n    _native_ops.install(_observer, __file__)\n')
+        text=replace_once(text,'            _cid = _observer.observe("open", sock=self.request)\n',
+            '            _native_ops.open_connection(self.request)\n            _cid = _observer.observe("open", sock=self.request)\n')
+        text=replace_once(text,'                    _observer.observe("begin", _cid, action="write", data=data)\n                    self.request.sendall(data)\n                    _observer.observe("end", _cid, action="write", data=data)\n',
+            '                    _native_ops.sendall(self.request, data, _cid)\n')
+        text=replace_once(text,'                _observer.observe("timeout", _cid, action=operation)\n',
+            '                _observer.observe("timeout", _cid, action=operation, _native_attempt=_native_ops.last_key(self.request) if operation=="write" else None)\n')
+        text=replace_once(text,'                _observer.observe("close", _cid)\n',
+            '                _observer.observe("close", _cid)\n                _native_ops.close_connection(self.request)\n')
+        restored=StripObserver().visit(StripNativeWrite().visit(ast.parse(text)))
+        require(ast.dump(restored)==ast.dump(ast.parse(original)),'native journal changed original I/O AST')
         scenario.write_text(text)
+        shutil.copyfile(Path(__file__).with_name('native_write.py'),fixture/'native_write.py')
+        shutil.copyfile(Path(__file__).with_name('operation_check.py'),fixture/'operation_check.py')
         shutil.copyfile(Path(__file__).with_name('native_timeout_link.py'),fixture/'native_timeout_link.py')
         shutil.copyfile(Path(__file__).with_name('selected_adapter.py'),fixture/'selected_adapter.py')
         shutil.copyfile(Path(__file__).with_name('active_binding.py'),fixture/'active_binding.py')
-        wrapper="import time\n_began=time.thread_time_ns()\nimport observer_base as _base\nfrom selected_adapter import install\ninstall(_base)\nimport sys\nsys.modules[__name__]=_base\n_base.CPU.add_setup(_began)\n"
+        wrapper="import time\n_began=time.thread_time_ns()\nimport native_write\nimport observer_base as _base\nfrom selected_adapter import install\ninstall(_base)\nimport sys\nsys.modules[__name__]=_base\n_base.CPU.add_setup(_began)\n"
         (fixture/'ci_observer.py').write_text(wrapper)
         shutil.copyfile(Path(__file__).with_name('normalization_identity.py'),fixture/'normalization_identity.py')
-        names=['scenario.py','stress.py','container_entry.py','container-entry-contract.json','native_timeout_link.py','active_binding.py','observer_base.py','selected_adapter.py','ci_observer.py','observer_cpu.py','namespace_collector.py','terminal_cpu.py','write_frontier.py','normalization_identity.py']
-        save(fixture/'selected-manifest.json',dict(variant='selected-own-fresh-resource-v1',sha=subprocess.check_output(['git','rev-parse','HEAD'],text=True).strip(),files={n:hashlib.sha256((fixture/n).read_bytes()).hexdigest()for n in names}))
+        names=['scenario.py','stress.py','container_entry.py','container-entry-contract.json','native_timeout_link.py','active_binding.py','observer_base.py','selected_adapter.py','ci_observer.py','observer_cpu.py','namespace_collector.py','terminal_cpu.py','write_frontier.py','normalization_identity.py','native_write.py','operation_check.py']
+        save(fixture/'selected-manifest.json',dict(variant='selected-own-fresh-resource-v1',native_operation_journal='native-write-v1',sha=subprocess.check_output(['git','rev-parse','HEAD'],text=True).strip(),files={n:hashlib.sha256((fixture/n).read_bytes()).hexdigest()for n in names}))
 
 
 def main():

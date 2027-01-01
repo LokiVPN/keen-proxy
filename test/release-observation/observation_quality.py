@@ -4,6 +4,12 @@ from collections import Counter
 from write_frontier import valid
 
 
+def native_contract(variant):
+    """New source files cannot opt out of their journal by removing one marker."""
+    return ('native_operation_journal'in variant or
+            any(n in variant.get('files',{})for n in('native_write.py','operation_check.py')))
+
+
 def load_selected(bank):
     """Bind every saved sample to its independently retained identity proof."""
     result={}
@@ -14,6 +20,10 @@ def load_selected(bank):
             frame=json.loads(path.read_text())
             if 'rows'in frame and 'at_ns'in frame and 'finished_ns'in frame:samples.append(frame)
         value['sample_frames']=samples;result[role]=value
+    if native_contract(result['echo']['variant']):
+        from operation_check import load_journal
+        try:result['echo']['native_journal']=load_journal(bank)
+        except (OSError,ValueError,KeyError,TypeError)as exc:result['echo']['native_journal_error']=type(exc).__name__
     return result
 
 
@@ -41,7 +51,7 @@ def frame_identity_coverage(value):
     except (KeyError,TypeError,ValueError):return False
 
 
-def selected_coverage(values):
+def selected_coverage(values,operation_result=None):
     """Missing identities and older active operations never repair final coverage."""
     try:
         if set(values)!={'echo','client','resources'}:return False
@@ -65,7 +75,11 @@ def selected_coverage(values):
             if any(active[k]!=active['write_frontier'][k]for k in ('cid','op','local','peer')):return False
         if echo.get('exact_binding_required'):
             from active_binding import check_bank,check_timeout_bank
-            if not (check_timeout_bank(echo)if echo.get('timeout_binding_required')else check_bank(echo)):return False
+            if native_contract(variant):
+                from operation_check import check_operations
+                verdict=operation_result if operation_result is not None else check_operations(echo,echo.get('native_journal',{}))
+                if not verdict['complete']:return False
+            elif not (check_timeout_bank(echo)if echo.get('timeout_binding_required')else check_bank(echo)):return False
         return True
     except (KeyError,TypeError,ValueError):return False
 
@@ -100,6 +114,13 @@ def observation_quality(summaries,frames,accounting,collector='original',selecte
                all(task['schedstat'] is not None for frame in frames for task in frame['tasks']) and
                sum(set(frame.get('tcp', {})) == {'daemon', 'server'} for frame in frames) >= 2 and
                any(task['schedstat'] and task['schedstat'][0] > 0 for frame in frames for task in frame['tasks']))
+    operation_result=None
+    if collector=='selected'and selected and native_contract(selected.get('echo',{}).get('variant',{})):
+        from operation_check import check_operations
+        operation_result=check_operations(selected['echo'],selected['echo'].get('native_journal',{}))
     if collector == "selected":
-        quality = quality and selected_coverage(selected)
+        quality = quality and selected_coverage(selected,operation_result)
+        if operation_result is not None:quality=quality and operation_result.get('cpu_classification_complete',False)
+    if operation_result is not None:
+        return dict(quality=quality,mapped=mapped,tuple_coverage=tuple_coverage,persistent=persistent,frontier_coverage=frontier_coverage,native_operations=operation_result)
     return dict(quality=quality,mapped=mapped,tuple_coverage=tuple_coverage,persistent=persistent,frontier_coverage=frontier_coverage)

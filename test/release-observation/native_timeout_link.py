@@ -103,9 +103,21 @@ def gather_native(path, evidence):
     return value
 
 
+def gather_journal(bank,evidence):
+    """Copy native original bytes before another bank's independent refusal."""
+    import shutil
+    # The bounded native source is copied intact, never reconstructed from callbacks.
+    for name,cap in [('native-writes.jsonl',16*1024**2),('native-writes-manifest.json',2*1024**2)]:
+        path=bank/name
+        if path.exists():
+            if path.stat().st_size>cap:raise RuntimeError('native journal gather over cap')
+            shutil.copyfile(path,evidence/name)
+
+
 def gather_bank(bank, evidence):
     """Preserve existing gather names and both caps; never fall back to a source tree."""
     import shutil
+    gather_journal(bank,evidence)
     for path in bank.glob('*.json'):
         if path.stat().st_size > 2*1024**2: raise RuntimeError('checkpoint over cap')
         name = path.name if path.name.endswith('-summary.json') else 'checkpoint-'+path.name
