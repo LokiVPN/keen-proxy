@@ -13,7 +13,7 @@ concurrency:
 
 jobs:
   validate:
-    name: Native selected operation journal (own isolated sockets)
+    name: Failed-role CPU accounting on saved data (no workload)
     permissions:
       contents: read
       actions: read
@@ -21,7 +21,7 @@ jobs:
       github.repository_id == '1467580052' &&
       github.ref == 'refs/heads/chore/awg-amd64-observation' &&
       github.event_name == 'push' && github.event.deleted == false &&
-      github.event.before == '25fd5d2f116fc9d644ceefd0efdf0b240abb9efd' &&
+      github.event.before == '43cd1cff92c9e7dbc0bc553ca19f1e0f498a1062' &&
       github.event.created == false && github.event.forced == false && github.run_attempt == 1
     runs-on: ubuntu-24.04
     timeout-minutes: 10
@@ -30,45 +30,24 @@ jobs:
         with:
           fetch-depth: 0
           persist-credentials: false
-      - name: Check branch boundary and test the observer/admission code
+      - name: Verify saved failed-role CPU and preserved admission refusals
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
         run: |
           python3 -B -c 'import sys; sys.path.insert(0,"test/release-observation"); from common import admission; admission()'
-          python3 -B -m unittest discover -s test/release-observation -p 'test_terminal.py' -v
+          python3 -B -m unittest discover -s test/release-observation -p 'test_failed_role_accounting.py' -v
           python3 -B -m unittest discover -s test/release-observation -p 'test_final_accounting.py' -v
-          python3 -B -m unittest discover -s test/release-observation -p 'test_selected_identity.py' -v
           python3 -B -m unittest discover -s test/release-observation -p 'test_observation_quality.py' -v
-          python3 -B -m unittest discover -s test/release-observation -p 'test_native_handoff.py' -v
-          python3 -B -m unittest discover -s test/release-observation -p 'test_native_write.py' -v
-          python3 -B -m unittest discover -s test/release-observation -p 'test_timeout_binding.py' -v
-          python3 -B -m unittest discover -s test/release-observation -p 'test_native_timeout_link.py' -v
           python3 -B -m py_compile test/release-observation/*.py
-          python3 -B -m py_compile test/openwrt/crash.py test/openwrt/qemu.py
           make check-language
-      - name: Verify native operation journal through real selected I/O and gather
-        env:
-          KEENPROXY_NO_LOAD: "1"
-        run: |
-          mkdir -p "$RUNNER_TEMP/phase-audit"
-          /usr/bin/time -v -o "$RUNNER_TEMP/phase-audit/native-oracle-time.txt" \
-            python3 -B test/release-observation/launcher_boundary.py \
-              --output "$RUNNER_TEMP/phase-audit/native-oracle-boundary" \
-              test/release-observation/native_live_probe.py "$RUNNER_TEMP/phase-audit/native-oracle"
-      - name: Preserve normalized identities, raw wait4 and derived refusals
+      - name: Preserve saved source and accounting replay
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: native-oracle-${{ github.run_id }}-${{ github.run_attempt }}
+          name: failed-role-accounting-${{ github.run_id }}-${{ github.run_attempt }}
           retention-days: 14
           if-no-files-found: error
           path: ${{ runner.temp }}/phase-audit/
-      - name: Preserve mixed-worker terminal boundary receipts
-        if: always()
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: terminal-contract-${{ github.run_id }}-${{ github.run_attempt }}
-          retention-days: 14
-          if-no-files-found: error
-          path: ${{ runner.temp }}/terminal-contract/
 
   collector-comparison:
     name: Isolated collector CPU and external lifetime boundary (no AWG)

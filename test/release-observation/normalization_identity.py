@@ -153,13 +153,21 @@ def build(control,bank,external,roles,manager):
             value['roles'][role]={key:json.loads((directory/(role+suffix)).read_text())for key,directory,suffix in
                 (('mapping',control,'-mapping.json'),('trace',control,'-trace.json'),
                  ('binding',control,'-identity.json'),('terminal',bank,'-terminal.json'))}
-        validate(value)
+        result=measurement(value)
+        value.update(measurement_complete=True,roles_successful=result['roles_successful'],role_exit_statuses=result['role_exit_statuses'])
         return value
     except (OSError,KeyError,TypeError,ValueError,RuntimeError,StopIteration)as exc:
         return dict(schema='normalized-host-identities-v1',complete=False,error=str(exc))
 
 
 def validate(value):
+    """Preserve strict success validation for every existing admission caller."""
+    result=measurement(value)
+    if not result['roles_successful']:raise RuntimeError('normalized terminal accounting incomplete')
+    return result
+
+
+def measurement(value):
     """Re-establish membership and CPU provenance from producer records, not names."""
     if value.get('schema')!='normalized-host-identities-v1'or value.get('complete')is not True:
         raise RuntimeError('normalized identity inventory incomplete')
@@ -217,7 +225,7 @@ def validate(value):
             producer_key==(host['pid'],host['starttime'])or producer['parent_pid']==host['pid']):
             raise RuntimeError('normalized producer ownership mismatch')
         if (root_key in tracees or root_key in identities or tracer_key in tracers or
-            root['pid']!=mapping['host_pid']or root['starttime']!=generation(mapping['host_stat'])or
+            trace['pid']!=root['pid']or root['pid']!=mapping['host_pid']or root['starttime']!=generation(mapping['host_stat'])or
             int(mapping['host_stat'].split()[0])!=root['pid']or
             root['starttime']!=generation(trace['identity_before'])or int(trace['identity_before'].split()[0])!=root['pid']or
             root['pidns']!=mapping['host_pidns']or root['netns']!=mapping['host_netns']or
@@ -269,8 +277,11 @@ def validate(value):
                 raise RuntimeError('normalized role descendant producer provenance mismatch')
             bound_children.append(key)
             identities.add(key);tracees.add(key);child_cpu+=descendant['user_ns']+descendant['system_ns']
+        if (type(trace['status'])is not int or not 0<=trace['status']<=65535 or not os.WIFEXITED(trace['status'])or
+            trace['status']!=value['summaries'][role].get('exit_status',trace['status'])):
+            raise RuntimeError('normalized role final status contradiction')
         if (terminal['pid']!=mapping['guest_pid']or receipt['process_id']!=terminal['pid']or
-            not terminal['complete']or not receipt['complete']or receipt['errors']or trace['status']!=0 or
+            not terminal['complete']or not receipt['complete']or receipt['errors']or
             receipt['child_cpu_ns']!=child_cpu or not receipt['at_ns']<=terminal['at_ns']or
             not terminal['attestation']['exit_callback_registered_first']or
             not terminal['attestation']['workload_end_ns']<=terminal['at_ns']):
@@ -298,4 +309,6 @@ def validate(value):
         raise RuntimeError('normalized role descendant producer membership incomplete')
     if host['inclusive_cpu_ns']<normalized:raise RuntimeError('normalized covered host counter contradiction')
     return dict(context=context,identities=identities,tracees=tracees,tracers=tracers,containers=containers,pidns=pidns,
-                base_cpu_ns=cpu+host['inclusive_cpu_ns']-normalized,covered_host=host)
+                base_cpu_ns=cpu+host['inclusive_cpu_ns']-normalized,covered_host=host,
+                roles_successful=all(value['roles'][r]['trace']['status']==0 for r in ROLES),
+                role_exit_statuses={r:value['roles'][r]['trace']['status']for r in ROLES})

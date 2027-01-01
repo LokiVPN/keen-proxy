@@ -122,8 +122,8 @@ def reconcile(sealed,external):
         # already inside H/L; subtract only its measured reaped-child counter.
         normalized=None
         if scope.get('base_normalization_kind')=='roles':
-            from normalization_identity import validate
-            normalized=validate(scope.get('normalization_identity')or{})
+            from normalization_identity import measurement
+            normalized=measurement(scope.get('normalization_identity')or{})
             if scope['tracees_already_normalized']!=scope['normalization_identity']['summaries']:
                 raise RuntimeError('normalized role summary membership contradiction')
             enclosed=normalized['covered_host'];launcher=normalized['context']['launcher_identity']
@@ -225,10 +225,11 @@ def reconcile(sealed,external):
         if duration is not None and (not isinstance(duration,(int,float))or isinstance(duration,bool)or not math.isfinite(duration)or duration<=0):
             raise RuntimeError('invalid resource-frame duration')
         fraction=total/1e9/(2*duration)if total is not None and duration is not None and duration>0 else None
-        admitted=bool(external['status']==0 and all(row['status']==0 for row in all_children)and
+        roles_successful=normalized is None or normalized['roles_successful']
+        admitted=bool(roles_successful and external['status']==0 and all(row['status']==0 for row in all_children)and
                       all(row['trace']['status']==0 for row in outside)and not scope['measure_only']and
                       scope['non_cpu_admission']and fraction is not None and fraction<=.05)
-        return dict(complete=classification_complete,measurement_complete=not missing,classification_complete=classification_complete,
+        return dict(roles_successful=roles_successful,complete=classification_complete,measurement_complete=not missing,classification_complete=classification_complete,
                     base_cpu_ns=base,covered_host_cpu_ns=covered,excluded_workload_host_cpu_ns=excluded,
                     launcher_inclusive_cpu_ns=external['inclusive_cpu_ns'],additional_launcher_cpu_ns=extra,
                     external_tracee_net_cpu_ns=outside_cpu,unpartitioned_mixed_cpu_ns=mixed_cpu,

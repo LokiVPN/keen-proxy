@@ -41,7 +41,9 @@ class FinalAccountingContracts(unittest.TestCase):
             old=dict(complete=True,errors=[],duration_seconds=2,exclusive_role_cpu_ns={'old':240})
             external=dict(pid=501,status=0,inclusive_cpu_ns=100,finished_ns=202)
             result=final_accounting(copy.deepcopy(old),bank,control,external)
-            self.assertTrue(result['complete'])
+            # Arithmetic survives, but absent host-generation provenance is incomplete.
+            self.assertFalse(result['complete'])
+            self.assertFalse(result['measurement_complete'])
             self.assertEqual(result['exclusive_cpu_seconds'],1240/1e9)
             self.assertEqual(result['exclusive_fraction_two_cores'],1240/4e9)
             self.assertEqual(result['controller_cpu_ns'],100)

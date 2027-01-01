@@ -107,7 +107,9 @@ def observation_quality(summaries,frames,accounting,collector='original',selecte
     quality = (len(mapped) == 32 and set(mapped) == set(range(32)) and frontier_coverage and
                len(summaries['client']['connections']) == 32 and
                not any(x['cap'] or x['errors'] for x in summaries.values()) and
-               accounting['complete'] and accounting['exclusive_fraction_two_cores'] <= .05 and
+               accounting['complete'] and
+               (accounting.get('base_normalization_kind')!='roles' or accounting.get('roles_successful')is True)and
+               accounting['exclusive_fraction_two_cores'] <= .05 and
                persistent and tuple_coverage and
                all(v is not None for frame in frames for v in frame['cgroup'].values()) and
                any(frame['tasks'] for frame in frames) and

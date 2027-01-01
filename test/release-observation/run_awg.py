@@ -191,7 +191,7 @@ def final_accounting(accounting, bank, control, external):
             for child in terminal['observer_receipt']['children']:
                 require(child['parent_pid']==guest,'foreign observer child')
                 child['parent_pid']=host
-            roles[role]=reconcile(terminal,trace)
+            roles[role]=dict(reconcile(terminal,trace),exit_status=trace['status'])
             require(trace['supervisor_pid']not in tracers,'duplicate role supervisor PID')
             tracers.add(trace['supervisor_pid'])
             require(any(c['pid']==trace['supervisor_pid']for c in children),
@@ -208,7 +208,16 @@ def final_accounting(accounting, bank, control, external):
             raw_controller_external=external,controller_tracee_normalization_ns=normalization,
             terminal_boundary='external wait4 through actual role and controller exit')
         accounting['base_normalization_kind']='roles'
-        accounting['normalization_identity']=normalized_identities(control,bank,external,roles,manager)
+        inventory=normalized_identities(control,bank,external,roles,manager)
+        accounting['normalization_identity']=inventory
+        accounting['measurement_complete']=inventory.get('measurement_complete',False)
+        accounting['roles_successful']=inventory.get('roles_successful')
+        accounting['role_exit_statuses']={r:roles[r]['exit_status']for r in roles}
+        accounting['complete']=accounting['measurement_complete']
+        if accounting['roles_successful']is False:
+            accounting['role_failure']='normalized terminal accounting incomplete'
+        if not accounting['measurement_complete']:
+            accounting['errors'].append('normalization: '+inventory.get('error','incomplete inventory'))
     except (OSError,RuntimeError,KeyError,TypeError,ValueError)as exc:
         accounting.update(complete=False,exclusive_cpu_seconds=None,exclusive_fraction_two_cores=None)
         accounting['errors'].append('final accounting: '+str(exc))
