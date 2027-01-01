@@ -23,6 +23,12 @@ SAFE_STRINGS={
 }
 
 
+def capabilities_match(kind, value):
+    """Keep producer semantics; require the helper's exact ordered Docker list."""
+    if kind=='diagnostic-results-producer':return set(value or[])==set()
+    return type(value)is list and value==['CAP_CHOWN','CAP_DAC_OVERRIDE']
+
+
 def fingerprint(value):
     return hashlib.sha256(json.dumps(value,sort_keys=True,separators=(',',':')).encode()).hexdigest()
 
@@ -61,7 +67,8 @@ def evaluated(rule, expected, observed):
     """Mirror Python operations only for evidence; real guards remain in caller."""
     if observed is MISSING or expected is MISSING:return dict(matches=None,error='KeyError')
     try:
-        if rule=='set-or-empty':match=set(observed or[])==expected
+        if rule=='exact-capability-list':match=type(observed)is list and observed==expected
+        elif rule=='set-or-empty':match=set(observed or[])==expected
         elif rule=='contains':match=expected in observed
         elif rule=='truthy':match=bool(observed)
         elif rule=='falsy':match=not observed
@@ -97,7 +104,7 @@ def record(control, kind, phase, context, owner, meta, expected, expected_mounts
     """Close a unique bounded record before the caller's original assertion."""
     host=meta.get('HostConfig',{});config=meta.get('Config',{});mounts=meta.get('Mounts',MISSING)
     rows=[]
-    rules={'ReadonlyRootfs':'truthy','Privileged':'falsy','CapAdd':'set-or-empty','SecurityOpt':'contains'}
+    rules={'ReadonlyRootfs':'truthy','Privileged':'falsy','CapAdd':'set-or-empty'if kind=='diagnostic-results-producer'else'exact-capability-list','SecurityOpt':'contains'}
     for key in expected:
         if key not in LIMITS:continue
         rule=rules.get(key,'equality')if phase=='register-created'else'equality'
@@ -105,7 +112,7 @@ def record(control, kind, phase, context, owner, meta, expected, expected_mounts
         origin='source-constant'if phase=='register-created'else'created-request'
         if phase=='register-created'and key=='Memory':
             target=host.get('MemorySwap',MISSING);origin='same-object HostConfig.MemorySwap'
-        if phase=='register-created'and key=='CapAdd':target=set(target)
+        if phase=='register-created'and key=='CapAdd'and kind=='diagnostic-results-producer':target=set(target)
         if phase=='register-created'and key=='SecurityOpt':target='no-new-privileges'
         value=host.get(key,MISSING)
         rows.append(dict(key='HostConfig.'+key,rule=rule,expected_origin=origin,expected=typed(target,key,out),
@@ -168,7 +175,7 @@ def created(control, kind, contract, owner, meta, out):
     producer=kind=='diagnostic-results-producer'
     expected=dict(NetworkMode='none',ReadonlyRootfs=True,Privileged=False,PidsLimit=32,
          Memory=2147483648 if producer else 134217728,MemorySwap=2147483648 if producer else 134217728,
-         CapDrop=['ALL'],CapAdd=[]if producer else['CHOWN','DAC_OVERRIDE'],SecurityOpt=['no-new-privileges'])
+         CapDrop=['ALL'],CapAdd=[]if producer else['CAP_CHOWN','CAP_DAC_OVERRIDE'],SecurityOpt=['no-new-privileges'])
     if producer:expected.update(NanoCpus=2000000000,CpusetCpus='0-1')
     mounts={'/results':(str(out/'results'),True),'/native-tmp':(str(out/'container-tmp'),True)}if producer else{
         '/evidence/results':(str(out/'results'),True),'/evidence/container-tmp':(str(out/'container-tmp'),True)}
@@ -186,13 +193,13 @@ def controls(control, contract):
     root=Path(control).parent/'comparison-controls';root.mkdir()
     out=root/'owned-output';owner='derived-only'
     expected=dict(NetworkMode='none',ReadonlyRootfs=True,Privileged=False,PidsLimit=32,Memory=134217728,
-         MemorySwap=134217728,CapDrop=['ALL'],CapAdd=['CHOWN','DAC_OVERRIDE'],SecurityOpt=['no-new-privileges'])
+         MemorySwap=134217728,CapDrop=['ALL'],CapAdd=['CAP_CHOWN','CAP_DAC_OVERRIDE'],SecurityOpt=['no-new-privileges'])
     mounts=[dict(Type='bind',Source=str(out/tree),Destination='/evidence/'+tree,Mode='',RW=True,Propagation='rprivate')
             for tree in('results','container-tmp')]
     original=dict(Id='derived-only',Image='derived-only',State={},HostConfig=expected,
          Config=dict(User='0:0',Labels={'keenproxy.memory.owner':owner},Env=['DO_NOT_RECORD']),Mounts=mounts)
     cases=('match','mount-order','missing','null','empty-list','empty-string','caps-order','caps-prefix',
-           'bool-int','private-path','missing-mount-source')
+           'bool-int','private-path','missing-mount-source','caps-missing','caps-extra','caps-duplicate','caps-type')
     results={}
     for name in cases:
         observed=copy.deepcopy(original)
@@ -202,7 +209,11 @@ def controls(control, contract):
         elif name=='empty-list':observed['HostConfig']['CapDrop']=[]
         elif name=='empty-string':observed['HostConfig']['NetworkMode']=''
         elif name=='caps-order':observed['HostConfig']['CapAdd'].reverse()
-        elif name=='caps-prefix':observed['HostConfig']['CapAdd']=['CAP_CHOWN','CAP_DAC_OVERRIDE']
+        elif name=='caps-prefix':observed['HostConfig']['CapAdd']=['CHOWN','DAC_OVERRIDE']
+        elif name=='caps-missing':observed['HostConfig']['CapAdd'].pop()
+        elif name=='caps-extra':observed['HostConfig']['CapAdd'].append('CAP_NET_ADMIN')
+        elif name=='caps-duplicate':observed['HostConfig']['CapAdd'].append('CAP_CHOWN')
+        elif name=='caps-type':observed['HostConfig']['CapAdd']=tuple(observed['HostConfig']['CapAdd'])
         elif name=='bool-int':observed['HostConfig']['Privileged']=0
         elif name=='private-path':observed['Mounts'][0]['Source']='/private/DO_NOT_RECORD'
         elif name=='missing-mount-source':del observed['Mounts'][0]['Source']
@@ -227,13 +238,13 @@ def controls(control, contract):
             match=({m['Destination']:(m['Source'],m['RW'])for m in observed['Mounts']}==mapped and
                 h['NetworkMode']=='none'and h['ReadonlyRootfs']and not h['Privileged']and h['PidsLimit']==32 and
                 h['CapDrop']==['ALL']and h['Memory']==h['MemorySwap']==134217728 and
-                set(h['CapAdd']or[])=={'CHOWN','DAC_OVERRIDE'}and
+                capabilities_match('evidence-handoff',h['CapAdd'])and
                 'no-new-privileges'in h['SecurityOpt']and observed['Config']['User']=='0:0')
             if not match:raise RuntimeError('derived comparison refused')
             created_decision='match'
         except KeyError:created_decision='KeyError'
         except RuntimeError:created_decision='refused'
-        expected_created='match'if name in('match','mount-order','caps-order','bool-int')else(
+        expected_created='match'if name in('match','mount-order','bool-int')else(
             'KeyError'if name in('missing','missing-mount-source')else'refused')
         if created_decision!=expected_created or json.loads(created_path.read_text())!=created_value:
             raise RuntimeError('created comparison control decision or retention changed: '+name)

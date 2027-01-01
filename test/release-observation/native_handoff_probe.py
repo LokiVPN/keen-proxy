@@ -309,7 +309,7 @@ def register(control, kind, out, owner, container, image, shell):
     require(meta['State']['Status']=='created'and meta['Config']['Labels'].get('keenproxy.memory.owner')==owner and
             meta['Image']==image and meta['Config']['Entrypoint']==['python3']and
             meta['Config']['Cmd']==expected_cmd,'native created command or owner changed')
-    from comparison_evidence import created
+    from comparison_evidence import created,capabilities_match
     created(control,kind,contract,owner,meta,out)
     mounts={m['Destination']:(m['Source'],m['RW'])for m in meta['Mounts']}
     expected={'/results':(str(out/'results'),True),'/native-tmp':(str(out/'container-tmp'),True)}if kind==KINDS[0]else{
@@ -319,7 +319,7 @@ def register(control, kind, out, owner, container, image, shell):
     require(host['NetworkMode']=='none'and host['ReadonlyRootfs']and not host['Privileged']and host['PidsLimit']==32 and
             host['CapDrop']==['ALL']and host['Memory']==host['MemorySwap']==(2147483648 if kind==KINDS[0]else 134217728),
             'native isolation or limits changed')
-    require(set(host['CapAdd']or[])==(set()if kind==KINDS[0]else{'CHOWN','DAC_OVERRIDE'})and
+    require(capabilities_match(kind,host['CapAdd'])and
             'no-new-privileges'in host['SecurityOpt']and meta['Config']['User']=='0:0','native capabilities changed')
     if kind==KINDS[0]:require(host['NanoCpus']==2000000000 and host['CpusetCpus']=='0-1','native producer CPU limits changed')
     value=dict(kind=kind,out=str(out),owner=owner,container=meta['Id'],image=image,caller=caller,producer=producer,argv=argv,cwd=cwd,

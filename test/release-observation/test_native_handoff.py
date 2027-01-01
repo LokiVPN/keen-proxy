@@ -8,6 +8,7 @@ import tempfile
 import unittest
 
 from common import SOURCE
+from comparison_evidence import capabilities_match
 from launcher_boundary import reconcile
 from native_handoff_probe import MODE,programs,render
 
@@ -23,6 +24,20 @@ def child(pid,parent,start,cpu):
 
 
 class NativeHandoffContracts(unittest.TestCase):
+    def test_saved_helper_capabilities_require_exact_list(self):
+        # Both real created helpers in run 53109497234 returned this pair.
+        observed=['CAP_CHOWN','CAP_DAC_OVERRIDE']
+        self.assertTrue(capabilities_match('evidence-handoff',observed))
+        invalid=[['CHOWN','DAC_OVERRIDE'],observed[:1],observed+['CAP_NET_ADMIN'],
+                 observed+[observed[0]],list(reversed(observed)),tuple(observed),
+                 set(observed),'CAP_CHOWN',None,{},True,[]]
+        for value in invalid:
+            with self.subTest(value=value):
+                self.assertFalse(capabilities_match('evidence-handoff',value))
+        for value in (None,[]):
+            self.assertTrue(capabilities_match('diagnostic-results-producer',value))
+        self.assertFalse(capabilities_match('diagnostic-results-producer',observed))
+
     def test_invalid_mode_stops_before_native_output_or_docker(self):
         frozen=subprocess.check_output(['git','show',SOURCE+':test/memory/run.sh'],text=True)
         with tempfile.TemporaryDirectory()as directory:
