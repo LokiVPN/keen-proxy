@@ -7,14 +7,15 @@ import subprocess
 
 SOURCE = 'de56664399e030650afabb9a75e995e790bf5459'
 BRANCH = 'refs/heads/chore/awg-amd64-observation'
-PREVIOUS = '13ce3507b72605e2c9c91c6891253a28cada42b9'
+PREVIOUS = '145fbd9a3996748a98e3c886328d79f61b69eae1'
 DAEMON = '3b233e1daf4fe83ec218a3fb63509cc69c93d8fd37230aaab38b1a2f4c22701b'
 SERVER = '5eff1f3b674d7b8fdbc5d73bd1661e3c5abb4626eb1e22cae52e4db69671f066'
 
 
 def release_repository():
     """Use the tagged bootstrap's canonical publisher, without a second copy."""
-    bootstrap = subprocess.check_output(['git', 'show', SOURCE+':tools/bootstrap.sh'], text=True)
+    checkout = Path(__file__).resolve().parents[2]
+    bootstrap = subprocess.check_output(['git', '-C', str(checkout), 'show', SOURCE+':tools/bootstrap.sh'], text=True)
     found = re.findall(r'^releases=https://github\.com/([A-Za-z0-9_.-]+/keen-proxy)/releases$', bootstrap, re.MULTILINE)
     if len(found) != 1:
         raise RuntimeError('canonical tagged release repository is unavailable')
@@ -42,10 +43,18 @@ def admission():
     require(event.get('before') == PREVIOUS and event.get('after') == os.environ.get('GITHUB_SHA') and
             event.get('created') is False and event.get('deleted') is False and event.get('forced') is False,
             'only the single authorized successor push is admitted')
-    parents = subprocess.check_output(['git', 'rev-list', '--parents', '-1', 'HEAD'], text=True).split()
+    checkout = Path(__file__).resolve().parents[2]
+    require(os.environ.get('GITHUB_WORKSPACE') and
+            checkout == Path(os.environ['GITHUB_WORKSPACE']).resolve(), 'admission checkout binding changed')
+    git = ['git', '-C', str(checkout)]
+    require(Path(subprocess.check_output(git+['rev-parse', '--show-toplevel'], text=True).strip()).resolve() == checkout,
+            'admission checkout root changed')
+    parents = subprocess.check_output(git+['rev-list', '--parents', '-1', 'HEAD'], text=True).split()
     require(parents == [os.environ.get('GITHUB_SHA'), PREVIOUS], 'diagnostic must directly follow the previous overlay')
-    subprocess.run(['git', 'merge-base', '--is-ancestor', SOURCE, 'HEAD'], check=True)
-    changed = subprocess.check_output(['git', 'diff', '--name-status', SOURCE, 'HEAD'], text=True).splitlines()
+    require(subprocess.check_output(git+['show', os.environ['GITHUB_SHA']+':test/release-observation/common.py']) ==
+            Path(__file__).read_bytes(), 'admission module differs from the CI commit')
+    subprocess.run(git+['merge-base', '--is-ancestor', SOURCE, 'HEAD'], check=True)
+    changed = subprocess.check_output(git+['diff', '--name-status', SOURCE, 'HEAD'], text=True).splitlines()
     for row in changed:
         status, path = row.split('\t', 1)
         require(status == 'A' and (path.startswith('test/release-observation/') or

@@ -225,14 +225,68 @@ def render(frozen, source, control, program, image):
 
 
 def selected(control):
-    """Never infer this mode from unrelated inherited settings."""
+    """Bind the candidate checkout and frozen copy separately, without chdir."""
+    from common import SOURCE
     require(os.environ.get('KEENPROXY_NO_LOAD')=='1'and os.environ.get('KEENPROXY_NATIVE_HANDOFF_MODE')==MODE,
             'native handoff explicit selection required')
+    require(control.is_absolute()and control==control.resolve(),'native control path changed')
+    own_root(control.parent)
+    require(control.stat().st_uid==os.getuid(),'native control owner changed')
     contract=read(control/'contract.json')
+    checkout=Path(__file__).resolve().parents[2];context=contract['context']
+    require(contract['diagnostic_checkout']==str(checkout)==str(Path(os.environ['GITHUB_WORKSPACE']).resolve())and
+            context['sha']==os.environ['GITHUB_SHA']and context['run_id']==os.environ['GITHUB_RUN_ID']and
+            context['attempt']==os.environ['GITHUB_RUN_ATTEMPT'], 'native diagnostic checkout context changed')
+    source=control.parent/'preparation/source'
+    require(contract['source']==SOURCE and contract['source_root']==str(source)==str(source.resolve())and
+            contract['driver']==str(source/'test/memory/run.sh')and source.stat().st_uid==os.getuid(),
+            'native selected source binding changed')
+    require(query('git','-C',str(source),'rev-parse','HEAD')==SOURCE and
+            query('git','-C',str(source),'rev-parse','--show-toplevel')==str(source),
+            'native selected frozen checkout changed')
+    require(digest(Path(__file__).read_bytes())==digest(subprocess.check_output(
+            ['git','-C',str(checkout),'show',context['sha']+':test/release-observation/native_handoff_probe.py'])),
+            'native probe differs from the CI commit')
     require(contract['mode']==MODE and digest(Path(__file__).read_bytes())==contract['probe_sha256']and
             digest(Path(contract['driver']).read_bytes())==contract['driver_sha256'],
             'native handoff prepared source changed')
+    for relative,field in (('test/memory/run.sh','frozen_driver_sha256'),('Makefile','makefile_sha256'),
+                           ('test/memory/Dockerfile','dockerfile_sha256')):
+        frozen=digest(subprocess.check_output(['git','-C',str(checkout),'show',SOURCE+':'+relative]))
+        require(frozen==contract[field]and(relative=='test/memory/run.sh'or
+                digest((source/relative).read_bytes())==frozen),'native selected frozen hash changed')
     return contract
+
+
+def ingress_regression(control, environment, rows):
+    """Exercise the real selected cwd; restore each derived input before launch."""
+    from make_prefix_probe import owned
+    original=(control/'contract.json').read_bytes();contract=read(control/'contract.json')
+    root=control.parent/'ingress-regression';root.mkdir()
+    source=Path(contract['source_root']);results={}
+    cases={'positive':None,'source':'native diagnostic checkout context changed',
+           'sha':'only the single authorized successor push is admitted',
+           'copy':'native selected source binding changed','frozen-source':'native selected source binding changed',
+           'driver-hash':'native handoff prepared source changed'}
+    try:
+        for name,reason in cases.items():
+            supplied=copy.deepcopy(contract);env=dict(environment)
+            if name=='source':supplied['diagnostic_checkout']=str(source)
+            elif name=='sha':env['GITHUB_SHA']='0'*40
+            elif name=='copy':supplied['source_root']=contract['diagnostic_checkout']
+            elif name=='frozen-source':supplied['source']='0'*40
+            elif name=='driver-hash':supplied['driver_sha256']='0'*64
+            save(root/(name+'-contract.json'),supplied);save(control/'contract.json',supplied)
+            row=owned([sys.executable,'-B',str(Path(__file__).resolve()),'check-admission',str(control)],
+                 source,env,root/(name+'.log'),contract['context'],rows)
+            require(row['wait4']['status']==(0 if reason is None else 256),'native ingress regression exit changed: '+name)
+            if reason is not None:require(reason in(root/(name+'.log')).read_text(),'native ingress regression reason changed: '+name)
+            results[name]=dict(derived_input=reason is not None,reason=reason,owned=row)
+    finally:
+        temporary=control/'contract.restore';temporary.write_bytes(original);temporary.replace(control/'contract.json')
+    selected(control)
+    save(root/'results.json',dict(cwd=str(source),checkout=contract['diagnostic_checkout'],cases=results,
+         restored_sha256=digest((control/'contract.json').read_bytes()),original_sha256=digest(original),cpu_already_inside_L=True))
 
 
 def register(control, kind, out, owner, container, image, shell):
@@ -327,7 +381,7 @@ def controller(control):
     """Own both tracers outside the shell tree; their CPU is enclosed once."""
     from normalization_identity import capture
     from launcher_boundary import wait_child
-    contract=read(control/'contract.json');context=contract['context']
+    contract=selected(control);context=contract['context']
     require(os.getppid()==context['launcher_identity']['pid'],'native controller foreign parent')
     save(control/'controller-ready.json',capture(os.getpid()));wait_file(control/'controller-release',control)
     for kind in KINDS:
@@ -502,12 +556,14 @@ def worker(root, image_path):
     program,original=programs(frozen,context['invocation']);staged=render(frozen,source,control,program,image)
     driver.write_text(staged);driver.chmod(0o444)
     contract=dict(mode=MODE,context=context,source=SOURCE,source_root=str(source),driver=str(driver),
+         diagnostic_checkout=str(Path(__file__).resolve().parents[2]),
          driver_sha256=digest(driver.read_bytes()),probe_sha256=digest(Path(__file__).read_bytes()),programs=program,original_inline_sha256=digest(original.encode()),
          measured_inline_sha256=digest(program[KINDS[1]].encode()),requests={},
          frozen_driver_sha256=digest(frozen.encode()),makefile_sha256=digest((source/'Makefile').read_bytes()),
          dockerfile_sha256=digest((source/'test/memory/Dockerfile').read_bytes()),image=image)
     save(control/'contract.json',contract)
     selected(control)
+    ingress_regression(control,environment,rows)
     began=time.monotonic_ns();manager=subprocess.Popen([sys.executable,'-B',str(Path(__file__).resolve()),'controller',str(control)],env=environment)
     independent=None;driver_row=None
     try:
@@ -594,6 +650,11 @@ def main():
         supervise(Path(sys.argv[2]),sys.argv[3],int(sys.argv[4]),Path(sys.argv[5]),Path(sys.argv[6]));return 0
     from common import admission
     admission();require(os.environ.get('KEENPROXY_NO_LOAD')=='1','native load forbidden')
+    if len(sys.argv)>1 and sys.argv[1]=='check-admission':
+        contract=selected(Path(sys.argv[2]))
+        require(str(Path.cwd())==contract['source_root'],'native ingress caller cwd changed')
+        print(json.dumps(dict(checkout=contract['diagnostic_checkout'],source=contract['source_root'],sha=contract['context']['sha'])))
+        return 0
     if len(sys.argv)>1 and sys.argv[1]=='register':
         register(Path(sys.argv[2]),sys.argv[3],Path(sys.argv[4]),sys.argv[5],sys.argv[6],sys.argv[7],int(sys.argv[8]));return 0
     if len(sys.argv)>1 and sys.argv[1]=='controller':return controller(Path(sys.argv[2]))
