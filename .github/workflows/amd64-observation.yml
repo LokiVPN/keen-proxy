@@ -21,7 +21,7 @@ jobs:
       github.repository_id == '1467580052' &&
       github.ref == 'refs/heads/chore/awg-amd64-observation' &&
       github.event_name == 'push' && github.event.deleted == false &&
-      github.event.before == 'e266f3ce3460932e55669dbd5d055ce744966184' &&
+      github.event.before == 'd058fcaa4ddab53c3d0f2867a18b1080ce25a853' &&
       github.event.created == false && github.event.forced == false && github.run_attempt == 1
     runs-on: ubuntu-24.04
     timeout-minutes: 10

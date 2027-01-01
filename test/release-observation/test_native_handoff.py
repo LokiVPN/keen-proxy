@@ -8,7 +8,7 @@ import tempfile
 import unittest
 
 from common import SOURCE
-from comparison_evidence import capabilities_match
+from comparison_evidence import capabilities_match,mount_cases,mounts_match
 from launcher_boundary import reconcile
 from native_handoff_probe import MODE,programs,render
 
@@ -24,6 +24,16 @@ def child(pid,parent,start,cpu):
 
 
 class NativeHandoffContracts(unittest.TestCase):
+    def test_complete_saved_mount_pair_and_invalid_variants(self):
+        # Full run 53111437689 entry schema/order; only own Source paths relocated.
+        pair=[dict(Type='bind',Source='/owned/results',Destination='/results',Mode='',RW=True,Propagation='rprivate'),
+              dict(Type='bind',Source='/owned/container-tmp',Destination='/native-tmp',Mode='',RW=True,Propagation='rprivate')]
+        for name,left,right,wanted in mount_cases(pair):
+            with self.subTest(name=name):
+                before=copy.deepcopy((left,right))
+                self.assertIs(mounts_match(left,right),wanted)
+                self.assertEqual((left,right),before)
+
     def test_saved_helper_capabilities_require_exact_list(self):
         # Both real created helpers in run 53109497234 returned this pair.
         observed=['CAP_CHOWN','CAP_DAC_OVERRIDE']

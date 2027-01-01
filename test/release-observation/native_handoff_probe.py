@@ -353,10 +353,10 @@ def supervise(control, kind, pid, ready, output):
             meta['Config']['Entrypoint']==request['created']['entrypoint']and
             meta['Config']['User']==request['created']['user']and
             meta['Config']['Cmd']==request['created']['cmd'],'native live container changed')
-    from comparison_evidence import live
+    from comparison_evidence import live,mounts_match
     live(control,kind,contract,request,meta)
     require(all(meta['HostConfig'][key]==value for key,value in request['limits'].items())and
-            meta['Mounts']==request['created']['mounts'],'native live isolation or mounts changed')
+            mounts_match(request['created']['mounts'],meta['Mounts']),'native live isolation or mounts changed')
     identity=capture(pid);guest=read(Path(request['out'])/'results'/('entry-'+kind+'.json'))
     require(identity['nspid'][-1]==guest['pid']==1 and identity['starttime']==int(guest['stat'].rsplit(')',1)[1].split()[19])and
             identity['pidns']==guest['pidns']and identity['netns']==guest['netns']and

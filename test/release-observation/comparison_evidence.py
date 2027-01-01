@@ -29,6 +29,61 @@ def capabilities_match(kind, value):
     return type(value)is list and value==['CAP_CHOWN','CAP_DAC_OVERRIDE']
 
 
+def same_json(left, right):
+    """Compare every JSON key/value recursively, including exact value types."""
+    if type(left)is not type(right):return False
+    if type(left)is dict:
+        return all(type(k)is str for k in left)and all(type(k)is str for k in right)and left.keys()==right.keys()and all(same_json(left[k],right[k])for k in left)
+    if type(left)is list:
+        return len(left)==len(right)and all(same_json(a,b)for a,b in zip(left,right))
+    return type(left)in(str,int,float,bool,type(None))and left==right
+
+
+def mounts_match(expected, observed):
+    """Allow only a permutation of the complete two unique owned mount entries."""
+    for rows in(expected,observed):
+        if type(rows)is not list or len(rows)!=2:return False
+        destinations=[]
+        for row in rows:
+            if type(row)is not dict:return False
+            destination=row.get('Destination')
+            if type(destination)is not str or not destination or destination in destinations:return False
+            destinations.append(destination)
+    left={row['Destination']:row for row in expected}
+    right={row['Destination']:row for row in observed}
+    return left.keys()==right.keys()and all(same_json(left[k],right[k])for k in left)
+
+
+def mount_cases(pair):
+    """Derived full-entry controls; no case changes a real container or fixture."""
+    yield 'original',copy.deepcopy(pair),copy.deepcopy(pair),True
+    yield 'reversed',copy.deepcopy(pair),list(reversed(copy.deepcopy(pair))),True
+    for side in(0,1):
+        for fault in('duplicate','missing','extra','destination-missing','destination-empty','destination-type','destination-value',
+                     'source-value','source-type','rw-value','rw-type','mode','propagation','type','field-added',
+                     'field-removed','entry-type','list-type'):
+            rows=[copy.deepcopy(pair),copy.deepcopy(pair)];target=rows[side]
+            if fault=='duplicate':target[1]=copy.deepcopy(target[0])
+            elif fault=='missing':target.pop()
+            elif fault=='extra':target.append(copy.deepcopy(target[0]))
+            elif fault=='destination-missing':del target[0]['Destination']
+            elif fault=='destination-empty':target[0]['Destination']=''
+            elif fault=='destination-type':target[0]['Destination']=None
+            elif fault=='destination-value':target[0]['Destination']='/unowned'
+            elif fault=='source-value':target[0]['Source']='/private/DO_NOT_RECORD'
+            elif fault=='source-type':target[0]['Source']=1
+            elif fault=='rw-value':target[0]['RW']=False
+            elif fault=='rw-type':target[0]['RW']=1
+            elif fault=='mode':target[0]['Mode']='ro'
+            elif fault=='propagation':target[0]['Propagation']='private'
+            elif fault=='type':target[0]['Type']='volume'
+            elif fault=='field-added':target[0]['Unexpected']='DO_NOT_RECORD'
+            elif fault=='field-removed':del target[0]['Mode']
+            elif fault=='entry-type':target[0]=[]
+            else:rows[side]=tuple(target)
+            yield str(side)+'-'+fault,rows[0],rows[1],False
+
+
 def fingerprint(value):
     return hashlib.sha256(json.dumps(value,sort_keys=True,separators=(',',':')).encode()).hexdigest()
 
@@ -67,7 +122,8 @@ def evaluated(rule, expected, observed):
     """Mirror Python operations only for evidence; real guards remain in caller."""
     if observed is MISSING or expected is MISSING:return dict(matches=None,error='KeyError')
     try:
-        if rule=='exact-capability-list':match=type(observed)is list and observed==expected
+        if rule=='full-mounts-by-destination':match=mounts_match(expected,observed)
+        elif rule=='exact-capability-list':match=type(observed)is list and observed==expected
         elif rule=='set-or-empty':match=set(observed or[])==expected
         elif rule=='contains':match=expected in observed
         elif rule=='truthy':match=bool(observed)
@@ -78,7 +134,7 @@ def evaluated(rule, expected, observed):
 
 
 def mount_differences(expected, observed, out):
-    """Index-sensitive field differences for the unchanged live list equality."""
+    """Preserve positional differences alongside the destination-keyed verdict."""
     differences=[]
     if not isinstance(expected,list)or not isinstance(observed,list):return differences
     for index in range(max(len(expected),len(observed))):
@@ -141,8 +197,8 @@ def record(control, kind, phase, context, owner, meta, expected, expected_mounts
         safe_expected=[dict(Destination=key,Source=value[0],RW=value[1])for key,value in expected_mounts.items()]
         mount_rule='destination-map-source-rw-equality'
     else:
-        safe_expected=expected_mounts;mount_result=evaluated('equality',expected_mounts,mounts)
-        mount_rule='python-list-dict-equality'
+        safe_expected=expected_mounts;mount_result=evaluated('full-mounts-by-destination',expected_mounts,mounts)
+        mount_rule='full-mounts-by-destination'
         differences=mount_differences(expected_mounts,mounts,out)
     rows.append(dict(key='Mounts',rule=mount_rule,expected=typed(safe_expected,'Mounts',out),
          observed=typed(mounts,'Mounts',out),**mount_result))
@@ -219,14 +275,14 @@ def controls(control, contract):
         elif name=='missing-mount-source':del observed['Mounts'][0]['Source']
         path,value=record(root,'evidence-handoff','supervise-live',contract['context'],owner,observed,expected,mounts,out,True)
         try:
-            match=all(observed['HostConfig'][key]==v for key,v in expected.items())and observed['Mounts']==mounts
+            match=all(observed['HostConfig'][key]==v for key,v in expected.items())and mounts_match(mounts,observed['Mounts'])
             if not match:raise RuntimeError('derived comparison refused')
             decision='match'
         except KeyError:decision='KeyError'
         except RuntimeError:decision='refused'
         data=json.loads(path.read_text())
         if data!=value or 'DO_NOT_RECORD'in path.read_text():raise RuntimeError('comparison evidence retention or redaction failed')
-        expected_decision='match'if name in('match','bool-int')else'KeyError'if name=='missing'else'refused'
+        expected_decision='match'if name in('match','mount-order','bool-int')else'KeyError'if name=='missing'else'refused'
         if decision!=expected_decision:raise RuntimeError('comparison control decision changed: '+name)
         if (decision=='match')!=(not value['false_keys']and not value['unavailable_keys']):
             raise RuntimeError('comparison control evidence decision changed: '+name)
@@ -253,5 +309,15 @@ def controls(control, contract):
             raise RuntimeError('created comparison evidence decision changed: '+name)
         results[name]=dict(live_decision=decision,live_file=path.name,created_decision=created_decision,
              created_file=created_path.name,false_keys=value['false_keys'],unavailable_keys=value['unavailable_keys'])
+    mount_results={}
+    for name,left,right,wanted in mount_cases(mounts):
+        observed=copy.deepcopy(original);observed['Mounts']=right
+        path,value=record(root,'evidence-handoff','supervise-live',contract['context'],owner,observed,expected,left,out,True)
+        if mounts_match(left,right)is not wanted:raise RuntimeError('full mount comparison decision changed: '+name)
+        row=next(r for r in value['comparisons']if r['key']=='Mounts')
+        if row['matches']is not wanted or json.loads(path.read_text())!=value or 'DO_NOT_RECORD'in path.read_text():
+            raise RuntimeError('full mount comparison evidence or redaction changed: '+name)
+        mount_results[name]=dict(file=path.name,matches=wanted,derived_only=True)
+    with(root/'mount-results.json').open('x')as stream:json.dump(mount_results,stream,indent=2)
     summary=root/'results.json'
     with summary.open('x')as stream:json.dump(dict(derived_only=True,cpu_already_inside_L=True,cases=results),stream,indent=2)
