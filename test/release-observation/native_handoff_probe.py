@@ -309,6 +309,8 @@ def register(control, kind, out, owner, container, image, shell):
     require(meta['State']['Status']=='created'and meta['Config']['Labels'].get('keenproxy.memory.owner')==owner and
             meta['Image']==image and meta['Config']['Entrypoint']==['python3']and
             meta['Config']['Cmd']==expected_cmd,'native created command or owner changed')
+    from comparison_evidence import created
+    created(control,kind,contract,owner,meta,out)
     mounts={m['Destination']:(m['Source'],m['RW'])for m in meta['Mounts']}
     expected={'/results':(str(out/'results'),True),'/native-tmp':(str(out/'container-tmp'),True)}if kind==KINDS[0]else{
         '/evidence/results':(str(out/'results'),True),'/evidence/container-tmp':(str(out/'container-tmp'),True)}
@@ -351,6 +353,8 @@ def supervise(control, kind, pid, ready, output):
             meta['Config']['Entrypoint']==request['created']['entrypoint']and
             meta['Config']['User']==request['created']['user']and
             meta['Config']['Cmd']==request['created']['cmd'],'native live container changed')
+    from comparison_evidence import live
+    live(control,kind,contract,request,meta)
     require(all(meta['HostConfig'][key]==value for key,value in request['limits'].items())and
             meta['Mounts']==request['created']['mounts'],'native live isolation or mounts changed')
     identity=capture(pid);guest=read(Path(request['out'])/'results'/('entry-'+kind+'.json'))
@@ -564,6 +568,8 @@ def worker(root, image_path):
     save(control/'contract.json',contract)
     selected(control)
     ingress_regression(control,environment,rows)
+    from comparison_evidence import controls
+    controls(control,contract)
     began=time.monotonic_ns();manager=subprocess.Popen([sys.executable,'-B',str(Path(__file__).resolve()),'controller',str(control)],env=environment)
     independent=None;driver_row=None
     try:
