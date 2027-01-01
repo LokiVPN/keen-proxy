@@ -13,15 +13,14 @@ concurrency:
 
 jobs:
   validate:
-    name: Failed-role CPU accounting on saved data (no workload)
+    name: Owned two-namespace inet_diag phases (no application)
     permissions:
       contents: read
-      actions: read
     if: >-
       github.repository_id == '1467580052' &&
       github.ref == 'refs/heads/chore/awg-amd64-observation' &&
       github.event_name == 'push' && github.event.deleted == false &&
-      github.event.before == '2d682bafda03153fa4e3645ba8be4535be0c0d81' &&
+      github.event.before == '6309c5772de690a8b2d438150dd9893b65fceed6' &&
       github.event.created == false && github.event.forced == false && github.run_attempt == 1
     runs-on: ubuntu-24.04
     timeout-minutes: 10
@@ -30,21 +29,21 @@ jobs:
         with:
           fetch-depth: 0
           persist-credentials: false
-      - name: Verify saved failed-role CPU and preserved admission refusals
-        env:
-          GITHUB_TOKEN: ${{ github.token }}
+      - name: Verify admission, parser instrumentation and bounded replay controls
         run: |
           python3 -B -c 'import sys; sys.path.insert(0,"test/release-observation"); from common import admission; admission()'
-          python3 -B -m unittest discover -s test/release-observation -p 'test_failed_role_accounting.py' -v
-          python3 -B -m unittest discover -s test/release-observation -p 'test_final_accounting.py' -v
-          python3 -B -m unittest discover -s test/release-observation -p 'test_observation_quality.py' -v
+          python3 -B -m unittest discover -s test/release-observation -p 'test_netlink_diagnostic.py' -v
           python3 -B -m py_compile test/release-observation/*.py
           make check-language
-      - name: Preserve saved source and accounting replay
+      - name: Measure real owned namespace collectors and replay their original datagrams
+        run: |
+          mkdir -p "$RUNNER_TEMP/phase-audit"
+          /usr/bin/time -v -o "$RUNNER_TEMP/phase-audit/external-meter-time.txt" python3 -B test/release-observation/launcher_boundary.py --output "$RUNNER_TEMP/phase-audit/measurement" test/release-observation/netlink_phase_probe.py "$RUNNER_TEMP/phase-audit/netlink"
+      - name: Preserve full bounded inputs, identities and final CPU receipts
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: failed-role-accounting-${{ github.run_id }}-${{ github.run_attempt }}
+          name: netlink-phases-${{ github.run_id }}-${{ github.run_attempt }}
           retention-days: 14
           if-no-files-found: error
           path: ${{ runner.temp }}/phase-audit/
