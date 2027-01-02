@@ -239,7 +239,7 @@ def outcome(key,op,kind,size,exc,at):
     c=_connections[key]
     record('outcome',direction=kind,connection=key,operation=op,
            outcome='exception'if exc else 'success',size=size,io_at_ns=at,
-           exception=type(exc).__name__if exc else None,errno=getattr(exc,'errno',None),
+           exception=type(exc).__name__ if exc else None,errno=getattr(exc,'errno',None),
            frontier=c['completed'],identity=identity(c['socket']),io_started_ns=c['io_starts'][op])
 
 

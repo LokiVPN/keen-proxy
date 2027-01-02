@@ -10,7 +10,7 @@ import sys
 
 SOURCE='6c52e7e18249f5af9bce028cf55bc4f546c4c1bd'
 BRANCH='refs/heads/test/awg-preerror-state'
-PREVIOUS='158da4a1cf77ceeb7a170b0c1af2d45620bf86b2'
+PREVIOUS='dc509aee60843b7a909de0715904930c85d8218a'
 HERE=Path(__file__).resolve().parent
 
 
@@ -71,7 +71,8 @@ class Erase(ast.NodeTransformer):
             return None
         return self.generic_visit(node)
     def visit_Assign(self,node):
-        return None if self.hook(node.value)else self.generic_visit(node)
+        if self.hook(node.value)and node.value.func.attr not in ('recv','send'):return None
+        return self.generic_visit(node)
     def visit_Call(self,node):
         if self.hook(node)and node.func.attr=='run_main':
             return ast.Call(func=node.args[0],args=[],keywords=[])
