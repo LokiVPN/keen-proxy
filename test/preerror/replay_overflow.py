@@ -18,7 +18,8 @@ import consume
 from test_consume import inputs,journal
 
 SOURCE='6c52e7e18249f5af9bce028cf55bc4f546c4c1bd'
-PREVIOUS='ad19fc3d5d637ed73f776d301906955dea7b65c1'
+INPUT_SHA='ad19fc3d5d637ed73f776d301906955dea7b65c1'
+PREVIOUS='22446508c7e96257f0ccceb897bc5ad224511d5a'
 RUN=53333349055
 ARTIFACT=18479837070
 SIZE=2897736
@@ -49,7 +50,7 @@ def admission():
     require(git('rev-list','--parents','-1','HEAD').decode().split()==[sha,PREVIOUS],'wrong direct predecessor')
     require(event.get('before')==PREVIOUS and event.get('after')==sha and event.get('created')is False and event.get('forced')is False and event.get('deleted')is False,'wrong successor event')
     require(not git('status','--porcelain'),'dirty checkout')
-    allowed={'test/preerror/consume.py','test/preerror/test_overflow.py','test/preerror/replay_overflow.py','test/preerror/README.md','.github/workflows/preerror-state.yml'}
+    allowed={'test/preerror/replay_overflow.py','.github/workflows/preerror-state.yml'}
     changes=set(git('diff','--name-only',PREVIOUS,sha).decode().splitlines())
     require(changes and changes<=allowed,'outside saved-data correction')
 
@@ -68,9 +69,9 @@ def main(destination):
     admission();destination.mkdir()
     metadata=json.loads(api('actions/artifacts/'+str(ARTIFACT)))
     run=json.loads(api('actions/runs/'+str(RUN)+'/attempts/1'))
-    require(run['repository']['id']==1467580052 and run['head_sha']==PREVIOUS and run['run_attempt']==1 and run['status']=='completed','source run binding mismatch')
+    require(run['repository']['id']==1467580052 and run['head_sha']==INPUT_SHA and run['run_attempt']==1 and run['status']=='completed','source run binding mismatch')
     w=metadata['workflow_run']
-    require(w['id']==RUN and w['head_sha']==PREVIOUS and w['repository_id']==w['head_repository_id']==1467580052 and w['head_branch']=='test/awg-preerror-state','artifact source binding mismatch')
+    require(w['id']==RUN and w['head_sha']==INPUT_SHA and w['repository_id']==w['head_repository_id']==1467580052 and w['head_branch']=='test/awg-preerror-state','artifact source binding mismatch')
     require(metadata['id']==ARTIFACT and metadata['name']=='preerror-diagnostic-53333349055-1'and not metadata['expired'],'artifact identity changed')
     require(metadata['size_in_bytes']==SIZE and metadata['digest']=='sha256:'+DIGEST,'source metadata size/digest mismatch')
     raw=api('actions/artifacts/'+str(ARTIFACT)+'/zip')
@@ -96,7 +97,7 @@ def main(destination):
     require(needed<=records.keys(),'required original members missing')
     (destination/'member-integrity.json').write_text(json.dumps(manifest,indent=2)+'\n')
     # Import exactly the frozen consumer only after authenticating all inputs.
-    before_bytes=git('show',PREVIOUS+':test/preerror/consume.py')
+    before_bytes=git('show',INPUT_SHA+':test/preerror/consume.py')
     private=destination.parent/('before-consumer-'+os.environ['GITHUB_RUN_ID']+'.py')
     with private.open('xb')as f:f.write(before_bytes)
     spec=importlib.util.spec_from_file_location('frozen_before_consumer',private)
@@ -135,17 +136,35 @@ def main(destination):
     # Positive controls are explicit: complete synthetic native data, and the
     # complete REAL fixture identity / both original Go snapshot datasets.
     require(len(before.native(journal())['connections'])==len(consume.native(journal())['connections'])==32,'complete native positive changed')
-    require(consume.association(*inputs())['association_verified'],'complete synthetic association failed')
+    require(before.association(*inputs())['association_verified']and consume.association(*inputs())['association_verified'],'complete synthetic association failed')
     fixture=records['runtime/preerror-fixture.jsonl'];consume.validate_run_records(fixture)
     bindings={r['role']:r for r in fixture if r.get('kind')=='go_binding'}
-    real_go={role:len(consume.gvisor(records['runtime/preerror-'+role+'/gvisor.jsonl'],bindings[role]))for role in ('keenproxy','sbserver')}
-    require(real_go=={'keenproxy':32,'sbserver':32},'full original Go positive failed')
+    # Preserve the original state validator's decisions, including invalid
+    # signed queue values. Do not normalize a real negative into a positive.
+    real_go={}
+    for role in ('keenproxy','sbserver'):
+        frames=records['runtime/preerror-'+role+'/gvisor.jsonl'];binding=bindings[role]
+        outcomes=[]
+        for module in (before,consume):
+            try:outcomes.append({'accepted':True,'generations':len(module.gvisor(frames,binding))})
+            except ValueError as exc:outcomes.append({'accepted':False,'reason':str(exc)})
+        require(outcomes[0]==outcomes[1],'unrelated gVisor decision changed')
+        invalid=[]
+        for frame in frames:
+            for row in frame['rows']:
+                if row['Stream']<0:continue
+                for key in ('RcvNxt','RcvAcc','SndUna','SndNxt','SendUsed','RecvUsed'):
+                    if type(row.get(key))is not int or row[key]<0:
+                        invalid.append({'frame_seq':frame['seq'],'endpoint':row['Endpoint'],'stream':row['Stream'],'field':key,'value':row.get(key)})
+        real_go[role]={'before':outcomes[0],'after':outcomes[1],'invalid_field_count':len(invalid),'first_invalid_fields':invalid[:3]}
+    require(real_go['sbserver']['after']=={'accepted':True,'generations':32},'full real helper positive failed')
+    require(not real_go['keenproxy']['after']['accepted']and real_go['keenproxy']['after']['reason']=='missing gVisor state','original daemon refusal changed')
     source=records['result.json'];require(source['stress_runs']==1 and source['original_stress_exit']==0,'original workload result changed')
     require(hashlib.sha256(original.read_bytes()).hexdigest()==DIGEST,'original bytes changed during replay')
-    report={'input_id':ARTIFACT,'input_sha256':DIGEST,'source_sha':PREVIOUS,'head':os.environ['GITHUB_SHA'],
+    report={'input_id':ARTIFACT,'input_sha256':DIGEST,'source_sha':INPUT_SHA,'head':os.environ['GITHUB_SHA'],
             'before_consumer_sha256':hashlib.sha256(before_bytes).hexdigest(),'journals':results,'mutations':cases,
             'complete_native_positive':'synthetic 32-stream contract data; no original tail invented',
-            'complete_real_go_generations':real_go,'complete_real_fixture_identity_rows':len(fixture),
+            'unchanged_real_go_decisions':real_go,'complete_real_fixture_identity_rows':len(fixture),
             'original_stress_exit':source['original_stress_exit'],'original_stress_runs':source['stress_runs'],
             'new_stress_runs':0,'new_daemon_executions':0,'full_original_native_coverage':False,
             'global_cpu_admitted':False,'original_timeout_cause_resolved':False,

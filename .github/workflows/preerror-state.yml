@@ -19,7 +19,7 @@ jobs:
       github.repository_id == '1467580052' &&
       github.ref == 'refs/heads/test/awg-preerror-state' &&
       github.event_name == 'push' && github.event.created == false &&
-      github.event.before == 'ad19fc3d5d637ed73f776d301906955dea7b65c1' &&
+      github.event.before == '22446508c7e96257f0ccceb897bc5ad224511d5a' &&
       github.event.deleted == false && github.event.forced == false && github.run_attempt == 1
     runs-on: ubuntu-24.04
     timeout-minutes: 10
