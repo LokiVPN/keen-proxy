@@ -123,7 +123,7 @@ func preerrorLoop() {
   if len(rows)>256 { enc.Encode(map[string]any{"error":"endpoint cap exceeded"}); return }
   syscall.Getrusage(syscall.RUSAGE_THREAD,&usage)
   cpu:=usage.Utime.Nano()+usage.Stime.Nano()-baseCPU
-  if err:=enc.Encode(map[string]any{"pid":os.Getpid(),"starttime":starttime,"tid":syscall.Gettid(),"namespace":ns,
+  if err:=enc.Encode(map[string]any{"run_id":os.Getenv("KEENPROXY_PREERROR_RUN"),"pid":os.Getpid(),"starttime":starttime,"tid":syscall.Gettid(),"namespace":ns,
     "seq":seq,"started_ns":start,"finished_ns":peMono(),
     "elapsed_ns":time.Since(began).Nanoseconds(),"thread_cpu_ns":cpu,"rows":rows});err!=nil{return}
   <-ticker.C

@@ -10,6 +10,7 @@ import sys
 
 SOURCE='6c52e7e18249f5af9bce028cf55bc4f546c4c1bd'
 BRANCH='refs/heads/test/awg-preerror-state'
+PREVIOUS='158da4a1cf77ceeb7a170b0c1af2d45620bf86b2'
 HERE=Path(__file__).resolve().parent
 
 
@@ -42,6 +43,7 @@ def instrument(name,text):
           '    errors, seq, next_publish = [], 0, 0.0\n    _pre.start(Path(stop_path).parent, "client")\n    _pre.client_bind(sockets)\n')
         # bind_states precedes run_client: save native identities at run start.
         text=text.replace('        _pre.safe(_pre.open_connection, sock, index)\n','')
+        text=replace(text,'        sys.exit(main())','        sys.exit(_pre.run_main(main))')
         text=replace(text,'    close_at = close_all(sockets, errors)\n',
           '    _pre.safe(_pre.before_close)\n    close_at = close_all(sockets, errors)\n')
         text=replace(text,'    pid = identity["pid"]\n','    pid = identity["pid"]\n    _pre.safe(_pre.bind_go, fixture.daemon, server)\n    _pre.safe(_pre.record, "window_begin")\n')
@@ -50,6 +52,8 @@ def instrument(name,text):
           '        _pre.safe(_pre.record, "window_end")\n        error = exc\n        result["error"] = str(exc)')
         text=replace(text,'        directory.mkdir()\n        execute(fixture, result, run_state)',
           '        directory.mkdir()\n        _pre.start(directory, "fixture")\n        execute(fixture, result, run_state)')
+        text=replace(text,'            shutil.copytree(directory, output.with_suffix(".artifacts"))',
+          '            _pre.safe(_pre.finish)\n            shutil.copytree(directory, output.with_suffix(".artifacts"))')
     # Every original statement and value survives after erasing only our hooks.
     return 'import preerror_native as _pre\n'+text if not text.startswith('#!') else text.split('\n',1)[0]+'\nimport preerror_native as _pre\n'+text.split('\n',1)[1]
 
@@ -69,6 +73,8 @@ class Erase(ast.NodeTransformer):
     def visit_Assign(self,node):
         return None if self.hook(node.value)else self.generic_visit(node)
     def visit_Call(self,node):
+        if self.hook(node)and node.func.attr=='run_main':
+            return ast.Call(func=node.args[0],args=[],keywords=[])
         if self.hook(node)and node.func.attr in ('recv','send'):
             return ast.Call(func=ast.Attribute(value=node.args[0],attr=node.func.attr,ctx=ast.Load()),args=node.args[1:],keywords=[])
         if self.hook(node)and node.func.attr=='launch_args':return self.visit(node.args[2])
@@ -81,10 +87,14 @@ def prepare(out):
     root=HERE.parents[1]
     require(root==Path(os.environ['GITHUB_WORKSPACE']).resolve(),'checkout binding changed')
     head=os.environ['GITHUB_SHA']
-    require(subprocess.check_output(['git','rev-list','--parents','-1','HEAD'],cwd=root,text=True).split()==[head,SOURCE],'wrong head or direct parent')
+    require(subprocess.check_output(['git','rev-list','--parents','-1','HEAD'],cwd=root,text=True).split()==[head,PREVIOUS],'wrong head or direct parent')
     require(not subprocess.check_output(['git','status','--porcelain'],cwd=root),'dirty source checkout')
     event=json.loads(Path(os.environ['GITHUB_EVENT_PATH']).read_text())
     require(event.get('after')==head and not event.get('forced')and not event.get('deleted'),'wrong push event')
+    subprocess.run(['git','merge-base','--is-ancestor',SOURCE,head],cwd=root,check=True)
+    for line in subprocess.check_output(['git','diff','--name-status',SOURCE,head],cwd=root,text=True).splitlines():
+        status,path=line.split('\t',1)
+        require(status=='A'and(path.startswith('test/preerror/')or path=='.github/workflows/preerror-state.yml'),'outside diagnostic overlay')
     out.mkdir()
     src=out/'selected'
     subprocess.run(['git','clone','--quiet','--shared','--no-checkout',str(root),str(src)],check=True)
@@ -96,13 +106,22 @@ def prepare(out):
         require(ast.dump(Erase().visit(ast.parse(selected)))==ast.dump(ast.parse(original)),'original fixture AST changed')
         path.write_text(selected)
     shutil.copyfile(HERE/'native.py',src/'test/memory/preerror_native.py')
-    modules={}
-    for module,pin in [('github.com/sagernet/gvisor','6d84d10341a4'),('github.com/sagernet/sing-tun','9204da09505e')]:
+    modules={}; module_proofs={}
+    for module,pin,alias in [('github.com/sagernet/gvisor','6d84d10341a4','gvisor'),('github.com/sagernet/sing-tun','9204da09505e','sing-tun')]:
         item=json.loads(subprocess.check_output(['go','list','-m','-json',module],cwd=src,text=True))
         target=item.get('Replace',item)
         require(target['Version'].endswith(pin),'effective module pin changed')
-        subprocess.run(['go','mod','download',target['Path']+'@'+target['Version']],cwd=src,check=True)
-        item=json.loads(subprocess.check_output(['go','list','-m','-json',module],cwd=src,text=True));modules[module]=item['Replace']['Dir']
+        downloaded=json.loads(subprocess.check_output(['go','mod','download','-json',target['Path']+'@'+target['Version']],cwd=src,text=True))
+        sums=(src/'go.sum').read_text().splitlines()
+        require(target['Path']+' '+target['Version']+' '+downloaded['Sum']in sums,'module checksum is not in frozen source')
+        private=out/'modules'/alias
+        shutil.copytree(downloaded['Dir'],private)
+        modules[module]=str(private)
+        module_proofs[module]={'path':target['Path'],'version':target['Version'],'sum':downloaded['Sum'],'go_mod_sum':downloaded['GoModSum']}
+    aux=out/'diagnostic.mod'
+    shutil.copyfile(src/'go.mod',aux);shutil.copyfile(src/'go.sum',out/'diagnostic.sum')
+    for module,path in modules.items():
+        subprocess.run(['go','mod','edit','-modfile',str(aux),'-replace='+module+'='+path],cwd=src,check=True)
     replacements={}; provenance={}
     gv=Path(modules['github.com/sagernet/gvisor'])/'pkg/tcpip/transport/tcp'
     ep=gv/'endpoint.go'; text=ep.read_text()
@@ -117,7 +136,7 @@ def prepare(out):
     (out/'stack_gvisor.go').write_text(text);replacements[str(tun)]=str(out/'stack_gvisor.go')
     for key,value in replacements.items():provenance[Path(key).name]={'original_sha256':hashlib.sha256(Path(key).read_bytes()).hexdigest()if Path(key).exists()else None,'selected_sha256':hashlib.sha256(Path(value).read_bytes()).hexdigest()}
     (out/'overlay.json').write_text(json.dumps({'Replace':replacements}))
-    (out/'provenance.json').write_text(json.dumps({'source':SOURCE,'head':head,'fixture':pristine,'overlay':provenance,'original_ast_equal':True},indent=2))
+    (out/'provenance.json').write_text(json.dumps({'source':SOURCE,'head':head,'fixture':pristine,'modules':module_proofs,'aux_mod_sha256':hashlib.sha256(aux.read_bytes()).hexdigest(),'overlay':provenance,'original_ast_equal':True},indent=2))
     require(hashlib.sha256((src/'test/memory/run.sh').read_bytes()).hexdigest()==pristine['run.sh'],'driver changed')
     return src
 
