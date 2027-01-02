@@ -1,5 +1,6 @@
 """Bounded metadata around the original I/O; collection failure never masks I/O."""
 import json
+from bounded_journal import Writer
 import hashlib
 import fcntl
 import os
@@ -29,6 +30,9 @@ _receipts = []
 _local = threading.local()
 _resource_active = False
 _go = {}
+_writer = None
+_history_file = None
+_error_count = 0
 
 
 def identity(sock=None):
@@ -50,25 +54,24 @@ def record(kind, **values):
         _serial += 1
         if kind=='window_begin':_resource_active=True
         elif kind=='window_end':_resource_active=False
-        size = len(json.dumps(row)) + 1
-        if _serial > CAP or _written + size > BYTE_CAP-512:
-            if 'journal overflow' not in _errors:
+        if _writer is not None:
+            _writer.append(row)
+            _written = _writer.used
+            if _writer.lost and 'journal overflow' not in _errors:
                 _errors.append('journal overflow')
-                if _file is not None:_file.write(json.dumps({'kind':'overflow','seq':_serial})+'\n');_file.flush()
-            return
-        _written += size
-        if _file is not None: _file.write(json.dumps(row,separators=(',',':'))+'\n'); _file.flush()
 
 
 def safe(action, *args, **kwargs):
-    global _cpu
+    global _cpu, _error_count
     nested=getattr(_local,'inside',False)
     begin=time.thread_time_ns()if not nested else 0
     _local.inside=True
     try:
         return action(*args, **kwargs)
     except Exception as exc:
-        with _lock: _errors.append(type(exc).__name__)
+        with _lock:
+            _error_count += 1
+            if len(_errors)<64:_errors.append(type(exc).__name__)
     finally:
         _local.inside=nested
         if not nested:
@@ -147,11 +150,13 @@ def close_connection(key):
 
 
 def start(directory,role):
-    global _path,_thread,_file,_run_id
+    global _path,_thread,_file,_run_id,_writer,_history_file
     if _path is not None:return
     _run_id=hashlib.sha256(Path(directory).name.encode()).hexdigest()
     _path=Path(directory)/('preerror-'+role+'.jsonl')
-    _file=_path.open('x')
+    _file=_path.open('xb')
+    _history_file=_path.with_suffix('.history.jsonl').open('xb')
+    _writer=Writer(_file,_history_file,_run_id,role,limit=BYTE_CAP,row_cap=CAP)
     import atexit
     atexit.register(finish)
     install_wait4()
@@ -167,12 +172,14 @@ def finish():
     if _path is None or _file.closed:return
     _stop.set()
     if _thread is not None:_thread.join(timeout=2)
-    record('terminal',errors=list(_errors),diagnostic_scopes_cpu_ns=_cpu,
-           sampler_stopped=not _thread.is_alive(),identity=identity(),
-           process_cpu_ns=round((resource.getrusage(resource.RUSAGE_SELF).ru_utime+resource.getrusage(resource.RUSAGE_SELF).ru_stime)*1e9))
-    # Exclusive creation prevents overwriting or reusing an earlier journal.
-    _file.flush()
-    _file.close()
+    with _lock:
+        record('terminal',errors=list(_errors),caught_diagnostic_exceptions=_error_count,diagnostic_scopes_cpu_ns=_cpu,
+               sampler_stopped=_thread is not None and not _thread.is_alive(),identity=identity(),
+               process_cpu_ns=round((resource.getrusage(resource.RUSAGE_SELF).ru_utime+resource.getrusage(resource.RUSAGE_SELF).ru_stime)*1e9))
+        # Completion has its own prepaid reserve, even after the stream stops.
+        _writer.finish()
+        _file.close()
+        _history_file.close()
 
 
 def launch_args(directory,label,args):
@@ -240,7 +247,7 @@ def outcome(key,op,kind,size,exc,at):
     record('outcome',direction=kind,connection=key,operation=op,
            outcome='exception'if exc else 'success',size=size,io_at_ns=at,
            exception=type(exc).__name__ if exc else None,errno=getattr(exc,'errno',None),
-           frontier=c['completed'],identity=identity(c['socket']),io_started_ns=c['io_starts'][op])
+           frontier=c['completed'],identity=identity(c['socket']),io_started_ns=c['io_starts'].pop(op))
 
 
 def socket_key(sock):

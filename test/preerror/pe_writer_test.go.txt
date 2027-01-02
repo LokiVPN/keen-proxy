@@ -1,0 +1,38 @@
+package tcp
+
+import (
+ "bytes"
+ "encoding/json"
+ "os"
+ "path/filepath"
+ "testing"
+)
+
+func TestPreerrorWriterExactBoundaryAndReservedIdentity(t *testing.T) {
+ f,err:=os.OpenFile(filepath.Join(t.TempDir(),"journal"),os.O_CREATE|os.O_EXCL|os.O_RDWR,0600);if err!=nil{t.Fatal(err)};defer f.Close()
+ w:=&peWriter{file:f,identity:map[string]any{"run_id":"run","pid":12,"starttime":"7","tid":13,"namespace":15}}
+ const budget=16*1024*1024-4096
+ empty,_:=json.Marshal(map[string]string{"padding":""})
+ value:=map[string]string{"padding":string(bytes.Repeat([]byte("x"),budget-len(empty)-1))}
+ data,err:=json.Marshal(value);if err!=nil{t.Fatal(err)};data=append(data,'\n')
+ if n,err:=w.Write(data);err!=nil || n!=budget{t.Fatalf("exact fill %d %v",n,err)}
+ if n,err:=w.Write([]byte("\n"));err==nil || n!=0{t.Fatal("one extra byte accepted")}
+ t.Logf("accepted=%d completion=%d combined=%d",budget,w.used-budget,w.used)
+ after:=w.used
+ for i:=0;i<20;i++ {if _,err:=w.Write([]byte("late"));err==nil{t.Fatal("late write accepted")}}
+ if w.used!=after || w.used>16*1024*1024{t.Fatal("completion overwritten or byte limit changed")}
+ if _,err:=f.Seek(int64(budget),0);err!=nil{t.Fatal(err)}
+ var footer map[string]any;if err:=json.NewDecoder(f).Decode(&footer);err!=nil{t.Fatal(err)}
+ if footer["run_id"]!="run" || footer["reason"]!="byte cap exceeded" || footer["accepted_bytes"]!=float64(budget) || footer["attempted_bytes"]!=float64(1) || footer["accepted_frames"]!=float64(1) || footer["complete"]!=false{t.Fatalf("wrong completion: %v",footer)}
+}
+
+func TestPreerrorWriterEncoderNewlineAndRepeatedStop(t *testing.T) {
+ f,err:=os.OpenFile(filepath.Join(t.TempDir(),"journal"),os.O_CREATE|os.O_EXCL|os.O_RDWR,0600);if err!=nil{t.Fatal(err)};defer f.Close()
+ w:=&peWriter{file:f,identity:map[string]any{"run_id":"run"}}
+ value:=map[string]any{"text":"\n\\\""};raw,_:=json.Marshal(value)
+ if err:=json.NewEncoder(w).Encode(value);err!=nil{t.Fatal(err)}
+ if w.used!=len(raw)+1 || w.frames!=1{t.Fatal("separator not charged")}
+ if err:=w.stop("frame cap exceeded",0);err==nil{t.Fatal("failure disappeared")}
+ size:=w.used
+ if err:=w.stop("endpoint cap exceeded",0);err==nil || w.used!=size{t.Fatal("completion repeated")}
+}

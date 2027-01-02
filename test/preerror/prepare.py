@@ -10,7 +10,7 @@ import sys
 
 SOURCE='6c52e7e18249f5af9bce028cf55bc4f546c4c1bd'
 BRANCH='refs/heads/test/awg-preerror-state'
-PREVIOUS='dc509aee60843b7a909de0715904930c85d8218a'
+PREVIOUS='3c6c3ffa150d032c0d4896404ce5246981df19e6'
 HERE=Path(__file__).resolve().parent
 
 
@@ -107,6 +107,7 @@ def prepare(out):
         require(ast.dump(Erase().visit(ast.parse(selected)))==ast.dump(ast.parse(original)),'original fixture AST changed')
         path.write_text(selected)
     shutil.copyfile(HERE/'native.py',src/'test/memory/preerror_native.py')
+    shutil.copyfile(HERE/'bounded_journal.py',src/'test/memory/bounded_journal.py')
     modules={}; module_proofs={}
     for module,pin,alias in [('github.com/sagernet/gvisor','6d84d10341a4','gvisor'),('github.com/sagernet/sing-tun','9204da09505e','sing-tun')]:
         item=json.loads(subprocess.check_output(['go','list','-m','-json',module],cwd=src,text=True))

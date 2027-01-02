@@ -19,7 +19,7 @@ from test_consume import inputs,journal
 
 SOURCE='6c52e7e18249f5af9bce028cf55bc4f546c4c1bd'
 INPUT_SHA='ad19fc3d5d637ed73f776d301906955dea7b65c1'
-PREVIOUS='22446508c7e96257f0ccceb897bc5ad224511d5a'
+PREVIOUS='3c6c3ffa150d032c0d4896404ce5246981df19e6'
 RUN=53333349055
 ARTIFACT=18479837070
 SIZE=2897736
@@ -50,7 +50,7 @@ def admission():
     require(git('rev-list','--parents','-1','HEAD').decode().split()==[sha,PREVIOUS],'wrong direct predecessor')
     require(event.get('before')==PREVIOUS and event.get('after')==sha and event.get('created')is False and event.get('forced')is False and event.get('deleted')is False,'wrong successor event')
     require(not git('status','--porcelain'),'dirty checkout')
-    allowed={'test/preerror/replay_overflow.py','.github/workflows/preerror-state.yml'}
+    allowed={'test/preerror/'+name for name in ('replay_overflow.py','bounded_journal.py','native.py','consume.py','prepare.py','run.py','endpoint.go.in','test_bounded.py','test_native.py','pe_writer_test.go.txt','verify_journals.py','README.md')}|{'.github/workflows/preerror-state.yml'}
     changes=set(git('diff','--name-only',PREVIOUS,sha).decode().splitlines())
     require(changes and changes<=allowed,'outside saved-data correction')
 
@@ -159,10 +159,23 @@ def main(destination):
         real_go[role]={'before':outcomes[0],'after':outcomes[1],'invalid_field_count':len(invalid),'first_invalid_fields':invalid[:3]}
     require(real_go['sbserver']['after']=={'accepted':True,'generations':32},'full real helper positive failed')
     require(not real_go['keenproxy']['after']['accepted']and real_go['keenproxy']['after']['reason']=='missing gVisor state','original daemon refusal changed')
+    from bounded_journal import Writer
+    import io
+    written_prefixes={}
+    for role in ('client','echo'):
+        rows=records['runtime/preerror-'+role+'.jsonl']
+        prefix=rows[:next(i for i,row in enumerate(rows)if row.get('kind')=='overflow')]
+        stream,history=io.BytesIO(),io.BytesIO()
+        writer=Writer(stream,history,prefix[0]['run_id'],role)
+        for row in prefix:writer.append(row)
+        try:writer.finish()
+        except ValueError as exc:require(str(exc)=='missing terminal record','source tail refusal changed')
+        else:raise AssertionError('missing original completion was invented')
+        written_prefixes[role]={'source_prefix_rows':len(prefix),'exact_stream_bytes':len(stream.getvalue()),'history_retained_encoded_bytes':writer.ring_bytes,'history_samples':len(writer.ring),'sample_evictions':writer.evicted,'new_stream_lost':writer.lost,'metadata_lost':writer.metadata_lost,'missing_original_terminal_rejected':True,'original_missing_tail_not_reconstructed':True}
     source=records['result.json'];require(source['stress_runs']==1 and source['original_stress_exit']==0,'original workload result changed')
     require(hashlib.sha256(original.read_bytes()).hexdigest()==DIGEST,'original bytes changed during replay')
     report={'input_id':ARTIFACT,'input_sha256':DIGEST,'source_sha':INPUT_SHA,'head':os.environ['GITHUB_SHA'],
-            'before_consumer_sha256':hashlib.sha256(before_bytes).hexdigest(),'journals':results,'mutations':cases,
+            'before_consumer_sha256':hashlib.sha256(before_bytes).hexdigest(),'journals':results,'mutations':cases,'actual_prefix_writer_replay':written_prefixes,
             'complete_native_positive':'synthetic 32-stream contract data; no original tail invented',
             'unchanged_real_go_decisions':real_go,'complete_real_fixture_identity_rows':len(fixture),
             'original_stress_exit':source['original_stress_exit'],'original_stress_runs':source['stress_runs'],

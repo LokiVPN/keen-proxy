@@ -1,4 +1,4 @@
-name: Saved pre-error overflow classification (no workload)
+name: Bounded pre-error journals (saved data and compilation only)
 
 on:
   push:
@@ -9,17 +9,17 @@ permissions:
   actions: read
 
 concurrency:
-  group: saved-preerror-overflow
+  group: saved-preerror-journals
   cancel-in-progress: false
 
 jobs:
   replay:
-    name: Original ZIP overflow replay and rejection regressions (no sockets)
+    name: Byte boundaries, frozen history and compile-only components (no sockets)
     if: >-
       github.repository_id == '1467580052' &&
       github.ref == 'refs/heads/test/awg-preerror-state' &&
       github.event_name == 'push' && github.event.created == false &&
-      github.event.before == '22446508c7e96257f0ccceb897bc5ad224511d5a' &&
+      github.event.before == '3c6c3ffa150d032c0d4896404ce5246981df19e6' &&
       github.event.deleted == false && github.event.forced == false && github.run_attempt == 1
     runs-on: ubuntu-24.04
     timeout-minutes: 10
@@ -30,22 +30,30 @@ jobs:
         with:
           fetch-depth: 0
           persist-credentials: false
-      - name: Consumer and exact-control regressions without a workload
-        run: |
-          python3 -B -m unittest discover -s test/preerror -p test_consume.py -v
-          python3 -B -m unittest discover -s test/preerror -p test_overflow.py -v
-          make check-language
-      - name: Authenticate original ZIP and compare frozen versus corrected consumer
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7
+        with:
+          go-version-file: go.mod
+          cache: false
+      - name: Authenticate saved input, exercise actual writers and compile both components
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          mkdir -p "$RUNNER_TEMP/preerror-overflow"
-          python3 -B test/preerror/meter.py "$RUNNER_TEMP/preerror-overflow/external-wait4.json" python3 -B test/preerror/replay_overflow.py "$RUNNER_TEMP/preerror-overflow/replay"
-      - name: Preserve original ZIP, integrity and before-after decisions
+          mkdir -p "$RUNNER_TEMP/preerror-journals"
+          python3 -B test/preerror/meter.py "$RUNNER_TEMP/preerror-journals/external-wait4.json" python3 -B test/preerror/verify_journals.py "$RUNNER_TEMP/preerror-journals/verification"
+      - name: Preserve original ZIP, writer receipts, regressions and build evidence
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: preerror-overflow-replay-${{ github.run_id }}-${{ github.run_attempt }}
+          name: preerror-journals-${{ github.run_id }}-${{ github.run_attempt }}
           retention-days: 14
           if-no-files-found: error
-          path: ${{ runner.temp }}/preerror-overflow/
+          path: |
+            ${{ runner.temp }}/preerror-journals/external-wait4.json
+            ${{ runner.temp }}/preerror-journals/verification/*.json
+            ${{ runner.temp }}/preerror-journals/verification/*.log
+            ${{ runner.temp }}/preerror-journals/verification/*-info.txt
+            ${{ runner.temp }}/preerror-journals/verification/*-symbols.txt
+            ${{ runner.temp }}/preerror-journals/verification/boundaries/
+            ${{ runner.temp }}/preerror-journals/verification/go-writer/
+            ${{ runner.temp }}/preerror-journals/verification/replay/
+            ${{ runner.temp }}/preerror-journals/verification/prepared/provenance.json

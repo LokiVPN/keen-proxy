@@ -40,6 +40,7 @@ var pe = struct{
  endpoints map[*Endpoint]int
  streams map[*Endpoint]peMark
  count int
+ overflow bool
 }{endpoints:make(map[*Endpoint]int), streams:make(map[*Endpoint]peMark)}
 
 // PreerrorMark joins the first read of this endpoint to the unchanged pattern.
@@ -48,6 +49,7 @@ func (e *Endpoint) PreerrorMark(data []byte) {
  pe.Lock(); defer pe.Unlock()
  mark,ok:=pe.streams[e]
  if !ok {
+  if len(pe.streams)>=256 { pe.overflow=true; return }
   mark=peMark{stream:-1,valid:true}
   for i:=0;i<32;i++ { if byte(i*17+9)==data[0] { mark.stream=i } }
  }
@@ -68,7 +70,10 @@ func (e *Endpoint) preerrorView() (PreerrorView,bool) {
  if e.rcv==nil || e.snd==nil { return PreerrorView{},false }
  pe.Lock()
  id,ok:=pe.endpoints[e]
- if !ok { pe.count++; id=pe.count; pe.endpoints[e]=id }
+ if !ok {
+  if pe.count>=256 {pe.overflow=true; pe.Unlock(); return PreerrorView{},false}
+  pe.count++; id=pe.count; pe.endpoints[e]=id
+ }
  mark,marked:=pe.streams[e]; stream:=-1; if marked && mark.valid && mark.offset>=256 {stream=mark.stream}
  pe.Unlock()
  v:=PreerrorView{Endpoint:id,Stream:stream,PrefixSHA256:mark.digest,State:uint32(e.EndpointState()),
@@ -91,10 +96,24 @@ func StartPreerror(s *stack.Stack) {
 }
 func peMono() int64 { var t unix.Timespec; if unix.ClockGettime(unix.CLOCK_MONOTONIC,&t)!=nil {return -1}; return t.Nano() }
 
-type peWriter struct { file *os.File; used int }
+// peWriter charges the exact Encoder bytes, including its newline. A latched
+// failure emits one identity-bearing reserved completion, never a later frame.
+type peWriter struct { file *os.File; used,frames int; failed bool; identity map[string]any }
+func (w *peWriter) stop(reason string, attempted int) error {
+ if w.failed { return errors.New(reason) }; w.failed=true
+ value:=map[string]any{"kind":"gvisor_footer","version":2,"complete":false,"reason":reason,
+  "accepted_frames":w.frames,"accepted_bytes":w.used,"attempted_bytes":attempted}
+ for k,v:=range w.identity {value[k]=v}
+ data,err:=json.Marshal(value); if err!=nil {return err}; data=append(data,'\n')
+ if len(data)>4096 || w.used+len(data)>16*1024*1024 {return errors.New("completion reserve exceeded")}
+ n,err:=w.file.Write(data);w.used+=n;if err!=nil{return err};if n!=len(data){return io.ErrShortWrite}
+ return errors.New(reason)
+}
 func (w *peWriter) Write(data []byte)(int,error){
- if w.used+len(data)>16*1024*1024-128 {w.file.WriteString("{\"error\":\"byte cap exceeded\"}\n");return 0,errors.New("byte cap exceeded")}
- n,e:=w.file.Write(data);w.used+=n;return n,e
+ if w.failed {return 0,errors.New("journal already incomplete")}
+ if w.used+len(data)>16*1024*1024-4096 {return 0,w.stop("byte cap exceeded",len(data))}
+ n,err:=w.file.Write(data);w.used+=n
+ if err==nil && n!=len(data){err=io.ErrShortWrite};if err==nil{w.frames++};return n,err
 }
 
 func preerrorLoop() {
@@ -104,12 +123,13 @@ func preerrorLoop() {
  f,err:=os.OpenFile(filepath.Join(dir,"gvisor.jsonl"),os.O_WRONLY|os.O_CREATE|os.O_EXCL,0600)
  if err!=nil { return } // The consumer rejects missing or truncated output.
  defer f.Close()
- enc:=json.NewEncoder(&peWriter{file:f})
  startRaw,_:=os.ReadFile("/proc/self/stat"); startFields:=strings.Fields(string(startRaw)[strings.LastIndex(string(startRaw),") ")+2:]); starttime:=""; if len(startFields)>19 {starttime=startFields[19]}
  var initial syscall.Rusage; syscall.Getrusage(syscall.RUSAGE_THREAD,&initial); baseCPU:=initial.Utime.Nano()+initial.Stime.Nano()
  began:=time.Now(); var usage syscall.Rusage
  var ns uint64
  if info,err:=os.Stat("/proc/self/ns/net");err==nil { ns=info.Sys().(*syscall.Stat_t).Ino }
+ writer:=&peWriter{file:f,identity:map[string]any{"run_id":os.Getenv("KEENPROXY_PREERROR_RUN"),"pid":os.Getpid(),"starttime":starttime,"tid":syscall.Gettid(),"namespace":ns}}
+ enc:=json.NewEncoder(writer)
  ticker:=time.NewTicker(200*time.Millisecond); defer ticker.Stop()
  // Fixed predeclared caps cover the unchanged 90-second client safety bound.
  // Overflow is recorded as failure, never as a successful truncated capture.
@@ -120,7 +140,8 @@ func preerrorLoop() {
   for _,s:=range stacks { for _,ep:=range s.RegisteredEndpoints(){
    if e,ok:=ep.(*Endpoint);ok { if v,live:=e.preerrorView();live {rows=append(rows,v)} }
   } }
-  if len(rows)>256 { enc.Encode(map[string]any{"error":"endpoint cap exceeded"}); return }
+  pe.Lock(); overflow:=pe.overflow; pe.Unlock()
+  if len(rows)>256 || overflow { writer.stop("endpoint cap exceeded",0); return }
   syscall.Getrusage(syscall.RUSAGE_THREAD,&usage)
   cpu:=usage.Utime.Nano()+usage.Stime.Nano()-baseCPU
   if err:=enc.Encode(map[string]any{"run_id":os.Getenv("KEENPROXY_PREERROR_RUN"),"pid":os.Getpid(),"starttime":starttime,"tid":syscall.Gettid(),"namespace":ns,
@@ -128,5 +149,5 @@ func preerrorLoop() {
     "elapsed_ns":time.Since(began).Nanoseconds(),"thread_cpu_ns":cpu,"rows":rows});err!=nil{return}
   <-ticker.C
  }
- enc.Encode(map[string]any{"error":"frame cap exceeded"})
+ writer.stop("frame cap exceeded",0)
 }

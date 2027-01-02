@@ -80,7 +80,8 @@ def main():
             if not path.is_file():continue
             rel=path.relative_to(artifacts)
             allowed=(str(rel)in ('stress.json','server-active.json')or
-                     path.name in ('preerror-fixture.jsonl','preerror-client.jsonl','preerror-echo.jsonl')or
+                     path.name in ('preerror-fixture.jsonl','preerror-client.jsonl','preerror-echo.jsonl',
+                                   'preerror-fixture.history.jsonl','preerror-client.history.jsonl','preerror-echo.history.jsonl')or
                      str(rel)in ('preerror-keenproxy/gvisor.jsonl','preerror-sbserver/gvisor.jsonl'))
             if allowed:
                 if path.is_symlink()or path.stat().st_size>16*1024*1024:raise RuntimeError('unsafe or oversized evidence')
@@ -93,6 +94,8 @@ def main():
         for name in ('candidate-build.log','server-build.log','candidate-build-info.txt','sbserver-build-info.txt'):
             if (run/name).exists():shutil.copyfile(run/name,evidence/('runtime-'+name))
         try:
+            retained=consume.retained_intervals(selected)
+            (evidence/'retained-intervals.json').write_text(json.dumps(retained,indent=2)+'\n')
             association=consume.consume_directory(selected)
             result['live_association_verified']=association['association_verified']
         except (consume.Rejected,ValueError,TypeError,KeyError,OSError)as exc:

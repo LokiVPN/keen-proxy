@@ -3,6 +3,7 @@ import io
 import unittest
 from unittest.mock import patch
 import native
+from bounded_journal import Writer
 
 
 class Socket:
@@ -17,11 +18,11 @@ class Socket:
 class NativeTests(unittest.TestCase):
     def setUp(self):
         native._connections.clear();native._errors.clear();native._rows.clear()
-        native._serial=0;native._written=0;native._file=None
+        native._serial=0;native._written=0;native._file=None;native._writer=None
         self.proof=dict(pid=1,tid=2,starttime='3',namespace=4,fd=5,cookie=6,local_port=7,peer_port=8)
         self.identity=patch.object(native,'identity',return_value=self.proof);self.identity.start()
         self.sample=patch.object(native,'tcp_sample');self.sample.start()
-    def tearDown(self):self.identity.stop();self.sample.stop();native._file=None
+    def tearDown(self):self.identity.stop();self.sample.stop();native._file=None;native._writer=None
     def test_original_exception_is_preserved_and_not_counted_as_completed(self):
         error=TimeoutError(110,'timed out');sock=Socket(error)
         key=native.open_connection(sock)
@@ -46,10 +47,14 @@ class NativeTests(unittest.TestCase):
         native.received(other,pattern[:-1]+bytes([pattern[-1]^1]))
         self.assertIsNone(native._connections[other]['stream'])
     def test_overflow_is_explicit_in_the_retained_stream(self):
-        native._file=io.StringIO()
-        with patch.object(native,'CAP',1):
-            native.record('first');native.record('second')
-        self.assertIn('"kind": "overflow"',native._file.getvalue())
+        native._run_id='a'*64
+        native._file=io.BytesIO()
+        history=io.BytesIO()
+        native._writer=Writer(native._file,history,native._run_id,'test',row_cap=2)
+        native.record('first');native.record('second')
+        native.record('terminal',errors=[],sampler_stopped=True)
+        native._writer.finish()
+        self.assertIn(b'"lost":1',native._file.getvalue())
         self.assertIn('journal overflow',native._errors)
     def test_foreign_identity_rejects_capture_without_changing_io_outcome(self):
         sock=Socket();key=native.open_connection(sock)

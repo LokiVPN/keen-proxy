@@ -1,6 +1,7 @@
 """Independent evidence consumer; association, operation coverage and CPU differ."""
 import hashlib
 import json
+import bounded_journal
 from collections import Counter
 from pathlib import Path
 
@@ -39,9 +40,86 @@ def read_journal(path):
     need(not path.is_symlink()and path.is_file(),'missing journal')
     need(path.stat().st_size<=16*1024*1024,'journal byte limit')
     raw=path.read_bytes();need(raw.endswith(b'\n'),'incomplete journal tail')
+    first=json.loads(raw.split(b'\n',1)[0])
+    if first.get('kind')=='journal_header':
+        try:return bounded_journal.read_stream(raw)[0]
+        except ValueError as exc:raise Rejected(str(exc))from exc
     rows=[json.loads(line)for line in raw.splitlines()]
     need(0<len(rows)<=300001,'journal row limit')
+    if rows[-1].get('kind')=='gvisor_footer':
+        lines=raw.splitlines(keepends=True)
+        need(rows[-1].get('accepted_bytes')==sum(map(len,lines[:-1]))and rows[-1].get('accepted_frames')==len(rows)-1, 'gVisor completion byte boundary changed')
     return rows
+
+
+def saved_interval(stream_raw, history_raw):
+    """Validate retained observations without promoting them to full coverage.
+
+    The first actual failed I/O and its independent frontier are frozen. Time
+    outside the retained samples remains unknown, even with a valid envelope.
+    """
+    try:
+        accepted, footer = bounded_journal.read_stream(stream_raw, require_complete=False)
+        samples, history = bounded_journal.read_history(history_raw)
+    except ValueError as exc:
+        raise Rejected(str(exc))from exc
+    need(footer['run_id']==history['run_id'] and footer['role']==history['role'] and
+         footer['terminal']==history['terminal'] and footer['connections']==history['connections'], 'mixed journal and history')
+    need(history['full_stream_complete']is footer['complete'], 'history completeness changed')
+    need(history.get('metadata_lost')==0, 'history identity or intent overflow')
+    source={row['seq']:row for row in accepted}
+    opened={};mapped={};closed={}
+    for row in history['connections']:
+        need(integer(row.get('seq'))and row['seq']<footer['attempts']-1, 'history metadata outside source')
+        if row['seq']in source:need(row==source[row['seq']], 'history metadata contradicts retained source')
+        key=row.get('connection');kind=row.get('kind')
+        if kind=='go_binding':continue
+        need(integer(key), 'missing history generation')
+        if kind=='open':
+            need(key not in opened, 'duplicate history generation')
+            need(proof(row['identity'])not in [proof(v['identity'])for v in opened.values()], 'ambiguous history socket')
+            opened[key]=row
+        elif kind=='mapping':
+            need(key not in mapped and type(row.get('stream'))is int and row['stream']in STREAMS and row.get('prefix_sha256')==digest(row['stream']), 'ambiguous history pattern')
+            mapped[key]=row
+        elif kind=='close':closed[key]=row
+        else:raise Rejected('foreign history metadata')
+    need(len({row['stream']for row in mapped.values()})==len(mapped), 'ambiguous history mapping')
+    for key,row in mapped.items():
+        need(key in opened and proof(row['identity'])==proof(opened[key]['identity']), 'foreign mapping generation')
+    for row in samples:
+        key=row.get('connection')
+        need(key in opened and proof(row['identity'])==proof(opened[key]['identity']), 'foreign history generation')
+        need(integer(row.get('started_ns'))and row['started_ns']<=row.get('finished_ns',-1)<=row.get('monotonic_ns',-1), 'invalid history capture interval')
+        need(set(row.get('fields',{}))=={'state','unacked','bytes_sent','bytes_acked','bytes_received','notsent_bytes','snd_wnd','outq_bytes'}and all(integer(v)for v in row['fields'].values()), 'invalid history counters')
+        if key in closed:need(row['finished_ns']<=closed[key]['monotonic_ns'], 'history sample after close')
+    failure=history.get('failure');result={'saved_interval_verified':True,
+        'full_stream_complete':footer['complete'], 'full_admission':False,
+        'lost_records':footer['lost'], 'sample_count':len(samples),
+        'failed_operation_verified':False, 'whole_call_covered':False,
+        'before_first_and_after_last_sample':'unknown'}
+    if failure is None:return result
+    begin,end=failure.get('begin'),failure.get('outcome')
+    need(type(begin)is dict and type(end)is dict, 'missing frozen I/O intent')
+    need(begin.get('run_id')==end.get('run_id')==history['run_id'], 'foreign failed operation')
+    for row in (begin,end):
+        if row.get('seq')in source:need(row==source[row['seq']], 'frozen operation contradicts retained source')
+    key=begin.get('connection')
+    need(key in opened and end.get('connection')==key and begin.get('kind')=='begin'and end.get('kind')=='outcome', 'foreign failed connection')
+    need(proof(begin['identity'])==proof(end['identity'])==proof(opened[key]['identity']), 'foreign failed socket generation')
+    need(all(begin['identity'][k]==end['identity'][k]==opened[key]['identity'][k]for k in ('tid','thread_starttime')), 'foreign failed I/O thread')
+    need(integer(begin.get('operation'))and end.get('operation')==begin['operation']and begin.get('direction')in ('read','write')and end.get('direction')==begin['direction'], 'foreign failed operation number or direction')
+    need(end.get('outcome')=='exception'and end.get('exception')not in (None,'BlockingIOError','InterruptedError')and end.get('size')is None and integer(begin.get('size'))and integer(begin.get('frontier'))and end.get('frontier')==begin['frontier'], 'invalid failed outcome or frontier')
+    need(integer(begin.get('seq'))and begin['seq']<end.get('seq',-1)<footer['attempts']-1, 'failed sequence outside source')
+    need(integer(end.get('io_started_ns'))and begin['monotonic_ns']<=end['io_started_ns']<=end.get('io_at_ns',-1)<=end.get('monotonic_ns',-1), 'failed I/O times changed')
+    inside=[row for row in samples if row['connection']==key and row['started_ns']>=end['io_started_ns']and row['finished_ns']<end['io_at_ns']]
+    result.update(failed_operation_verified=True, connection=key, operation=begin['operation'],
+                  direction=begin['direction'], frontier=begin['frontier'],
+                  io_started_ns=end['io_started_ns'], io_at_ns=end['io_at_ns'],
+                  pre_error_samples=len(inside), first_sample_ns=min(row['started_ns']for row in inside)if inside else None,
+                  last_sample_ns=max(row['finished_ns']for row in inside)if inside else None)
+    # This receipt never substitutes for native(), association() or CPU gates.
+    return result
 
 
 def validate_run_records(rows):
@@ -144,6 +222,14 @@ def native(rows,publication=None):
 def gvisor(frames,binding):
     """One endpoint generation per stream, bound to the real process and namespace."""
     need(type(frames)is list and frames,'missing gVisor snapshots')
+    for frame in frames:
+        need(all(frame.get(k)==binding[k]for k in ('run_id','pid','starttime','namespace')), 'foreign gVisor process generation')
+    controls=[(index,frame)for index,frame in enumerate(frames)if frame.get('kind')=='gvisor_footer']
+    if controls:
+        need(len(controls)==1 and controls[0][0]==len(frames)-1, 'malformed gVisor completion')
+        index,control=controls[0]
+        need(set(control)=={'kind','version','complete','reason','accepted_frames','accepted_bytes','attempted_bytes','run_id','pid','starttime','tid','namespace'}and control['version']==2 and control['complete']is False and control['reason']in ('byte cap exceeded','endpoint cap exceeded','frame cap exceeded')and control['accepted_frames']==index and type(control['tid'])is int and control['tid']>0 and all(integer(control[k])for k in ('accepted_bytes','attempted_bytes'))and control['accepted_bytes']<=16*1024*1024-4096, 'malformed gVisor completion')
+        raise Rejected('producer gVisor overflow')
     endpoints={};seen={};last=-1
     for index,frame in enumerate(frames):
         need(not frame.get('error')and frame.get('seq')==index,'gVisor overflow, gap or duplicate')
@@ -304,10 +390,30 @@ def go_pre_error(joined,operation):
             'reason':'gVisor sequence-to-application-byte origin is not proven; unsampled gaps stay unknown'}
 
 
+def retained_intervals(directory):
+    """Read version-2 supplements at the same fixed gather entry point."""
+    root=Path(directory);result={}
+    for role in ('fixture','client','echo'):
+        path=root/('preerror-'+role+'.jsonl')
+        need(path.is_file()and not path.is_symlink()and path.stat().st_size<=bounded_journal.LIMIT, 'missing or oversized role journal')
+        with path.open('rb')as file:first=file.readline(8193)
+        if json.loads(first).get('kind')!='journal_header':continue
+        history=path.with_suffix('.history.jsonl')
+        try:
+            need(history.is_file()and not history.is_symlink()and history.stat().st_size<=bounded_journal.HISTORY, 'missing or oversized history')
+            need(path.stat().st_size+history.stat().st_size<=bounded_journal.LIMIT, 'combined journal byte limit')
+            result[role]=saved_interval(path.read_bytes(),history.read_bytes())
+        except (ValueError,KeyError,TypeError,OSError)as exc:
+            result[role]={'saved_interval_verified':False,'full_admission':False,'reason':str(exc)}
+    return result
+
+
 def consume_directory(directory):
     """Use only fixed owned artifact names; never infer a missing input."""
     root=Path(directory)
     need(root.is_dir()and not root.is_symlink(),'invalid artifact directory')
+    saved=retained_intervals(root)
+    need(all(value.get('saved_interval_verified')is True for value in saved.values()), 'invalid retained history')
     fixture=read_journal(root/'preerror-fixture.jsonl')
     need(all(row.get('seq')==i for i,row in enumerate(fixture)),'fixture journal gap')
     binding_rows=[r for r in fixture if r.get('kind')=='go_binding']
@@ -322,7 +428,7 @@ def consume_directory(directory):
     accounting=cpu([],None)
     return {'association_verified':True,'streams':32,'native_generations':64,
             'gvisor_generations':joined['gvisor_generation_count'],'timeouts':confirmed,
-            'accounting':accounting,'admitted':False}
+            'accounting':accounting,'retained_intervals':saved,'admitted':False}
 
 
 if __name__=='__main__':

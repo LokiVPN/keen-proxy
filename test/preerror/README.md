@@ -113,3 +113,44 @@ in for full operation evidence: eviction or capacity loss of any required proof
 still rejects full coverage. Existing retained bytes can test encoding and
 capacity decisions; they cannot prove the missing tail fits or establish new
 CPU savings. No limit, sampling rate or acceptance threshold is raised here.
+
+## Reserved completion and a separate frozen interval (version 2)
+
+Native role output now partitions its existing 16 MiB budget: 15 MiB for the
+full stream and 1 MiB for history. Each partition prepays 64 KiB for its encoded
+metadata and completion. The exact compact ASCII JSON bytes and newline are
+charged before writing. One of the existing 300,000 record slots is reserved for the terminal.
+The first lost full-stream record latches loss; shorter
+later records cannot reenter that stream. The reserved footer preserves the
+run identity, independent terminal and bounded connection summaries, counts,
+first loss boundary and accepted-body digest. Missing completion still rejects.
+
+History contains original TCP observations with an independent contiguous
+sample index, a bounded five-second ring, explicit eviction counts and bounded
+identity metadata. The first actual I/O exception (excluding transient
+`BlockingIOError` and `InterruptedError`) freezes the ring and its actual intent,
+outcome, original call times and completed-byte frontier. That capture is
+flushed before returning from the diagnostic callback; completion is appended
+separately, and a missing final footer still refuses admission. Later events cannot
+replace that operation. Capture, I/O and publication times remain distinct.
+A long call, missing intent, metadata overflow or insufficient interval does
+not acquire whole-call coverage. `consume.saved_interval` checks this receipt
+separately; it never supplies full association or CPU admission. Both files
+must survive the existing gather path. Original version-1 sources stay intact
+and retain all their previous rejection decisions.
+
+The Go writer similarly prepays a 4 KiB completion inside its unchanged 16 MiB
+file cap, charges actual Encoder output and emits a single identity-bearing
+failure receipt. It stops after loss. Endpoint, frame and byte overflows remain
+fatal. Ordinary process termination can still preclude a Go completion; this
+change does not manufacture a final sampler receipt or close a CPU boundary.
+Negative raw `SendUsed` remains an explicit state-validation refusal.
+
+This successor job authenticates the original ZIP, replays its unchanged
+prefixes without inventing missing terminals, exercises the actual writers
+and readers, and compiles both overlaid components. The isolated Go writer
+unit package uses the exact verbatim writer from the overlay. It creates only
+temporary files. No component, socket scenario or stress entry is executed.
+Its external wait4 covers verification/build work, not the earlier workload.
+Added history, serialization, stopping and gather costs require measurement on
+the real path before any conclusion about the unchanged 5% CPU criterion.
