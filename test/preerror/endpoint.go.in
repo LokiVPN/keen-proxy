@@ -1,0 +1,132 @@
+// Test-build-only periodic state access. Never installed in the module cache.
+package tcp
+
+import (
+ "encoding/json"
+ "crypto/sha256"
+ "encoding/hex"
+ "errors"
+ "strings"
+ "io"
+ "golang.org/x/sys/unix"
+ "os"
+ "path/filepath"
+ "runtime"
+ "sync"
+ "syscall"
+ "time"
+
+ "github.com/sagernet/gvisor/pkg/tcpip/stack"
+)
+
+// PreerrorView contains no packet data, headers, credentials or file contents.
+type PreerrorView struct {
+ Endpoint int
+ Stream int
+ PrefixSHA256 string
+ State uint32
+ LocalPort, RemotePort uint16
+ RcvNxt, RcvAcc, SndUna, SndNxt uint32
+ SendUsed, RecvUsed int
+}
+type preerrorWriter struct { dst io.Writer; endpoint *Endpoint }
+func (w *preerrorWriter) Write(b []byte)(int,error){
+ n,err:=w.dst.Write(b); if n>0 { w.endpoint.PreerrorMark(b[:n]) }; return n,err
+}
+type peMark struct{ stream,offset int; valid bool; prefix [256]byte; digest string }
+
+var pe = struct{
+ sync.Mutex
+ endpoints map[*Endpoint]int
+ streams map[*Endpoint]peMark
+ count int
+}{endpoints:make(map[*Endpoint]int), streams:make(map[*Endpoint]peMark)}
+
+// PreerrorMark joins the first read of this endpoint to the unchanged pattern.
+// Later chunks must never be reinterpreted as a new first byte.
+func (e *Endpoint) PreerrorMark(data []byte) {
+ pe.Lock(); defer pe.Unlock()
+ mark,ok:=pe.streams[e]
+ if !ok {
+  mark=peMark{stream:-1,valid:true}
+  for i:=0;i<32;i++ { if byte(i*17+9)==data[0] { mark.stream=i } }
+ }
+ for _,value:=range data {
+  if mark.offset>=256 { break }
+  if mark.stream<0 || value!=byte(mark.stream*17+mark.offset*31+9) { mark.valid=false }
+  mark.prefix[mark.offset]=value
+  mark.offset++
+ }
+ if mark.offset>=256 { e.preerrorReadDone=true; digest:=sha256.Sum256(mark.prefix[:]);mark.digest=hex.EncodeToString(digest[:]) }
+ pe.streams[e]=mark
+}
+
+func (e *Endpoint) preerrorView() (PreerrorView,bool) {
+ // Match the existing endpoint -> send queue -> receive queue lock order.
+ // Capture intervals disclose lock wait; no cached probe is called fresh.
+ e.mu.Lock(); defer e.mu.Unlock()
+ if e.rcv==nil || e.snd==nil { return PreerrorView{},false }
+ pe.Lock()
+ id,ok:=pe.endpoints[e]
+ if !ok { pe.count++; id=pe.count; pe.endpoints[e]=id }
+ mark,marked:=pe.streams[e]; stream:=-1; if marked && mark.valid && mark.offset>=256 {stream=mark.stream}
+ pe.Unlock()
+ v:=PreerrorView{Endpoint:id,Stream:stream,PrefixSHA256:mark.digest,State:uint32(e.EndpointState()),
+  LocalPort:e.TransportEndpointInfo.ID.LocalPort,RemotePort:e.TransportEndpointInfo.ID.RemotePort,
+  RcvNxt:uint32(e.rcv.RcvNxt),RcvAcc:uint32(e.rcv.RcvAcc),
+  SndUna:uint32(e.snd.SndUna),SndNxt:uint32(e.snd.SndNxt)}
+ e.sndQueueInfo.sndQueueMu.Lock(); v.SendUsed=e.sndQueueInfo.SndBufUsed; e.sndQueueInfo.sndQueueMu.Unlock()
+ e.rcvQueueMu.Lock(); v.RecvUsed=e.RcvBufUsed; e.rcvQueueMu.Unlock()
+ return v,true
+}
+
+var peOnce sync.Once
+var peStacksMu sync.Mutex
+var peStacks []*stack.Stack
+
+// StartPreerror is called only by the prepared test-build stack factory.
+func StartPreerror(s *stack.Stack) {
+ peStacksMu.Lock(); peStacks=append(peStacks,s); peStacksMu.Unlock()
+ peOnce.Do(func(){ go preerrorLoop() })
+}
+func peMono() int64 { var t unix.Timespec; if unix.ClockGettime(unix.CLOCK_MONOTONIC,&t)!=nil {return -1}; return t.Nano() }
+
+type peWriter struct { file *os.File; used int }
+func (w *peWriter) Write(data []byte)(int,error){
+ if w.used+len(data)>16*1024*1024-128 {w.file.WriteString("{\"error\":\"byte cap exceeded\"}\n");return 0,errors.New("byte cap exceeded")}
+ n,e:=w.file.Write(data);w.used+=n;return n,e
+}
+
+func preerrorLoop() {
+ runtime.LockOSThread(); defer runtime.UnlockOSThread()
+ dir:=os.Getenv("KEENPROXY_PREERROR_DIR")
+ if dir=="" { return }
+ f,err:=os.OpenFile(filepath.Join(dir,"gvisor.jsonl"),os.O_WRONLY|os.O_CREATE|os.O_EXCL,0600)
+ if err!=nil { return } // The consumer rejects missing or truncated output.
+ defer f.Close()
+ enc:=json.NewEncoder(&peWriter{file:f})
+ startRaw,_:=os.ReadFile("/proc/self/stat"); startFields:=strings.Fields(string(startRaw)[strings.LastIndex(string(startRaw),") ")+2:]); starttime:=""; if len(startFields)>19 {starttime=startFields[19]}
+ var initial syscall.Rusage; syscall.Getrusage(syscall.RUSAGE_THREAD,&initial); baseCPU:=initial.Utime.Nano()+initial.Stime.Nano()
+ began:=time.Now(); var usage syscall.Rusage
+ var ns uint64
+ if info,err:=os.Stat("/proc/self/ns/net");err==nil { ns=info.Sys().(*syscall.Stat_t).Ino }
+ ticker:=time.NewTicker(200*time.Millisecond); defer ticker.Stop()
+ // Fixed predeclared caps cover the unchanged 90-second client safety bound.
+ // Overflow is recorded as failure, never as a successful truncated capture.
+ for seq:=0;seq<1024;seq++ {
+  start:=peMono()
+  peStacksMu.Lock(); stacks:=append([]*stack.Stack(nil),peStacks...); peStacksMu.Unlock()
+  rows:=make([]PreerrorView,0,64)
+  for _,s:=range stacks { for _,ep:=range s.RegisteredEndpoints(){
+   if e,ok:=ep.(*Endpoint);ok { if v,live:=e.preerrorView();live {rows=append(rows,v)} }
+  } }
+  if len(rows)>256 { enc.Encode(map[string]any{"error":"endpoint cap exceeded"}); return }
+  syscall.Getrusage(syscall.RUSAGE_THREAD,&usage)
+  cpu:=usage.Utime.Nano()+usage.Stime.Nano()-baseCPU
+  if err:=enc.Encode(map[string]any{"pid":os.Getpid(),"starttime":starttime,"tid":syscall.Gettid(),"namespace":ns,
+    "seq":seq,"started_ns":start,"finished_ns":peMono(),
+    "elapsed_ns":time.Since(began).Nanoseconds(),"thread_cpu_ns":cpu,"rows":rows});err!=nil{return}
+  <-ticker.C
+ }
+ enc.Encode(map[string]any{"error":"frame cap exceeded"})
+}
