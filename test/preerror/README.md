@@ -81,3 +81,35 @@ could establish live association. Compilation does not certify memory. No
 result here certifies AWG resource admission, solves the old master timeout,
 or authorizes a release. Keep 32 streams, 320 MiB Go, 384 MiB RSS, file/volume
 caps, timeouts, the full 5% criterion and every original failure unchanged.
+
+## Saved overflow correction
+
+The current workflow replaces the diagnostic invocation with saved-input tests
+only. It has no build, daemon, socket, stress or Release entry point. It obtains
+the original artifact through read-only Actions API, verifies its repository,
+run/attempt/head, byte size, SHA256 and every member's CRC/size before replay.
+The original ZIP bytes are retained unchanged. The frozen prior consumer and
+the corrected consumer process the same input.
+
+Only the exact producer control `{kind: overflow, seq: positive integer}` in
+its original first-overflow position gets a fatal overflow classification.
+Ordinary rows still require the common run identity, including rows after the
+control. Extra/missing control fields, bool/float/negative sequence values,
+duplicates and prefix loss cannot turn an incomplete journal into a positive.
+No missing identity is filled and no control is removed for full validation.
+
+Derived-copy regressions cover these failures. The complete native positive
+control is explicitly synthetic 32-stream contract data; the original native
+tails do not exist and are never reconstructed. The complete original Go
+snapshot files and fixture identity journal provide separate real positive
+controls. Neither a partial connection association nor a corrected error name
+admits the original full operation history, resource budget or release.
+
+For a later producer change, charge the exact compact encoded bytes once and
+reserve bounded completion/control space before accepting more records. Keep
+an independent compact all-operation ledger and a separately bounded snapshot
+prehistory, freezing the latter on a real error. A ring must not silently stand
+in for full operation evidence: eviction or capacity loss of any required proof
+still rejects full coverage. Existing retained bytes can test encoding and
+capacity decisions; they cannot prove the missing tail fits or establish new
+CPU savings. No limit, sampling rate or acceptance threshold is raised here.

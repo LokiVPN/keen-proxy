@@ -44,10 +44,34 @@ def read_journal(path):
     return rows
 
 
+def validate_run_records(rows):
+    """A minimal overflow is a fatal control, never an unlabeled data record.
+
+    Validate every ordinary identity even when overflow is present, so mixed
+    data cannot hide behind a valid control. Only the producer's exact schema
+    and first-overflow position receive this classification; nothing is filled.
+    """
+    need(type(rows)is list and rows,'missing journal rows')
+    need(all(type(row)is dict for row in rows),'invalid journal record')
+    controls=[]
+    for index,row in enumerate(rows):
+        if row.get('kind')=='overflow':
+            need(set(row)=={'kind','seq'}and type(row['seq'])is int and row['seq']>0,'malformed overflow control')
+            controls.append(index)
+    need(len(controls)<=1,'malformed overflow count')
+    ordinary=[row for i,row in enumerate(rows)if i not in controls]
+    run=ordinary[0].get('run_id')if ordinary else None
+    need(type(run)is str and len(run)==64 and all(row.get('run_id')==run for row in ordinary),'foreign run identity')
+    if controls:
+        index=controls[0]
+        need(rows[index]['seq']==index+1 and all(row.get('seq')==i for i,row in enumerate(rows[:index])),'malformed overflow position or prefix')
+        raise Rejected('producer journal overflow')
+    return run
+
+
 def native(rows,publication=None):
     """Reconcile independent terminal counts with each real I/O intent/outcome."""
-    need(type(rows)is list and rows,'missing journal rows')
-    run=rows[0].get('run_id');need(type(run)is str and len(run)==64 and all(r.get('run_id')==run for r in rows),'foreign run identity')
+    run=validate_run_records(rows)
     need(all(row.get('seq')==i for i,row in enumerate(rows)),'journal gap or duplicate')
     need(rows[-1].get('kind')=='terminal','missing terminal record')
     need(not rows[-1].get('errors')and rows[-1].get('sampler_stopped')is True,'producer incomplete')
